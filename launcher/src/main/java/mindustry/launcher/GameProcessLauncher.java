@@ -153,6 +153,9 @@ public final class GameProcessLauncher{
         cmd.add(javaCmd);
         cmd.add("-XX:+ShowCodeDetailsInExceptionMessages");
         cmd.add(errorFlag);
+        if(useSteam){
+            cmd.add("-Dmindustry.steam=true");
+        }
         cmd.add("-jar");
         cmd.add(jarPath);
 

@@ -3012,5 +3012,32 @@ public class MultiCoreTests{
         }
     }
 
+    @Test
+    void testRuntimeSteamPropertyOptIn(){
+        String prevSteam = System.getProperty("mindustry.steam");
+        String prevNoSteam = System.getProperty("mindustry.nosteam");
+        String prevNoSteamShort = System.getProperty("nosteam");
+        try{
+            System.clearProperty("mindustry.steam");
+            System.clearProperty("mindustry.nosteam");
+            System.clearProperty("nosteam");
+            mindustry.core.Version.init();
+            assertFalse(mindustry.core.Version.isSteam);
+
+            System.setProperty("mindustry.steam", "true");
+            mindustry.core.Version.init();
+            assertTrue(mindustry.core.Version.isSteam);
+
+            System.setProperty("mindustry.nosteam", "true");
+            mindustry.core.Version.init();
+            assertFalse(mindustry.core.Version.isSteam);
+        }finally{
+            if(prevSteam == null) System.clearProperty("mindustry.steam"); else System.setProperty("mindustry.steam", prevSteam);
+            if(prevNoSteam == null) System.clearProperty("mindustry.nosteam"); else System.setProperty("mindustry.nosteam", prevNoSteam);
+            if(prevNoSteamShort == null) System.clearProperty("nosteam"); else System.setProperty("nosteam", prevNoSteamShort);
+            mindustry.core.Version.init();
+        }
+    }
+
     private record BenchResult(double totalMs, double buildMs, double unitMs, double bulletMs, double powerMs, double physWaitMs, double miscMs){}
 }

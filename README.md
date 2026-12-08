@@ -27,6 +27,7 @@ Heavy-base rendering (`RenderProfiler`, ~2.6k visible blocks): **~2.18 ms/frame*
   - **Desktop Client:** `java -jar Mindustry.jar`
   - **Dedicated Server:** `java -jar server-release.jar`
   - **Launcher:** `java -jar MindustryS-Launcher.jar`
+  - **Steam Compatibility:** Steam owners can launch `Mindustry.jar` in Steam mode via `MindustryS-Launcher.jar` (uses your own Steam installation's `steam_api` library at runtime; no Valve binaries are distributed).
 
 ## Building from Source
 

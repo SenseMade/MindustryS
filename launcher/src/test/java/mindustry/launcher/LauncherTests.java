@@ -138,6 +138,7 @@ public class LauncherTests{
             javaExe.toString(),
             "-XX:+ShowCodeDetailsInExceptionMessages",
             "-XX:ErrorFile=" + steamDir.toAbsolutePath().resolve("saves").resolve("hs_err_pid%p.log"),
+            "-Dmindustry.steam=true",
             "-jar",
             gameJar.toAbsolutePath().toString()
         ), steamAffinityPb.command());
@@ -147,6 +148,7 @@ public class LauncherTests{
         assertEquals(cacheDir.toFile(), standalonePb.directory());
         assertNull(standalonePb.environment().get("SteamAppId"));
         assertEquals(javaExe.toString(), standalonePb.command().get(0));
+        assertFalse(standalonePb.command().contains("-Dmindustry.steam=true"));
     }
 
     @Test
@@ -217,6 +219,7 @@ public class LauncherTests{
         assertTrue(patched.contains("-D" + SteamHandoffManager.PROP_RESTORE_BACKUP + "="));
         assertTrue(patched.contains("-D" + SteamHandoffManager.PROP_RESTORE_MARKER + "="));
         assertTrue(patched.contains("-D" + SteamHandoffManager.PROP_AFFINITY + "=00FF"));
+        assertTrue(patched.contains("-D" + SteamHandoffManager.PROP_STEAM + "=true"));
     }
 
     @Test

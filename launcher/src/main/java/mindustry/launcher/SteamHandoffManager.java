@@ -16,6 +16,7 @@ public final class SteamHandoffManager{
     public static final String PROP_RESTORE_MARKER = "mindustry.multicore.restore.marker";
     public static final String PROP_RESTORE_PENDING = "mindustry.multicore.restore.pending";
     public static final String PROP_AFFINITY = "mindustry.multicore.affinity";
+    public static final String PROP_STEAM = "mindustry.steam";
 
     public static final String BACKUP_FILE_NAME = "mindustry-json-vanilla.bak";
     public static final String PENDING_FILE_NAME = "steam-handoff-pending.properties";
@@ -240,6 +241,7 @@ public final class SteamHandoffManager{
         if(affinityHexMask != null && !affinityHexMask.trim().isEmpty()){
             extraVmArgs.add("-D" + PROP_AFFINITY + "=" + affinityHexMask.trim());
         }
+        extraVmArgs.add("-D" + PROP_STEAM + "=true");
 
         int[] vmArgsSpan = findJsonArraySpan(result, "vmArgs");
         if(vmArgsSpan != null){

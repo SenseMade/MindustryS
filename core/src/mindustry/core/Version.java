@@ -40,7 +40,9 @@ public class Version{
         modifier = map.get("modifier");
         commitHash = map.get("commitHash", "unknown");
         buildDate = map.get("buildDate", "unknown");
-        isSteam = modifier.contains("steam");
+        boolean forceSteam = Boolean.getBoolean("mindustry.steam");
+        boolean disableSteam = OS.hasProp("nosteam") || OS.hasProp("mindustry.nosteam");
+        isSteam = !disableSteam && (modifier.contains("steam") || forceSteam);
         if(map.get("build").contains(".")){
             String[] split = map.get("build").split("\\.");
             try{

@@ -36,6 +36,7 @@ import java.nio.file.*;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.*;
+import java.util.jar.*;
 
 import static mindustry.Vars.*;
 
@@ -249,7 +250,7 @@ public class DesktopLauncher extends ClientLauncher{
             });
 
             try{
-                SteamAPI.loadLibraries();
+                loadSteamLibraries();
 
                 if(!SteamAPI.init()){
                     loadError = true;
@@ -267,6 +268,105 @@ public class DesktopLauncher extends ClientLauncher{
                 Log.err("Failed to load Steam native libraries.");
                 logSteamError(e);
             }
+        }
+    }
+
+    void loadSteamLibraries() throws SteamException{
+        try{
+            SteamAPI.loadLibraries();
+        }catch(Throwable firstError){
+            if(!tryLoadExternalSteamLibraries()){
+                if(firstError instanceof SteamException se){
+                    throw se;
+                }
+                throw new SteamException(firstError);
+            }
+        }
+    }
+
+    private boolean tryLoadExternalSteamLibraries(){
+        String steamLib;
+        String frogLib;
+        if(OS.isWindows){
+            steamLib = "steam_api64.dll";
+            frogLib = "frogworks64.dll";
+        }else if(OS.isMac){
+            steamLib = "libsteam_api.dylib";
+            frogLib = "libfrogworks.dylib";
+        }else{
+            steamLib = "libsteam_api.so";
+            frogLib = "libfrogworks.so";
+        }
+
+        try{
+            java.nio.file.Path tempDir = java.nio.file.Files.createTempDirectory("mindustrys-steam-");
+            tempDir.toFile().deleteOnExit();
+
+            java.nio.file.Path steamApiPath = resolveExternalSteamApiLibrary(steamLib, tempDir);
+            if(steamApiPath == null){
+                return false;
+            }
+
+            java.nio.file.Path frogworksPath = extractResourceLibrary(frogLib, tempDir);
+            if(frogworksPath == null){
+                return false;
+            }
+
+            System.load(steamApiPath.toAbsolutePath().toString());
+            System.load(frogworksPath.toAbsolutePath().toString());
+            SteamAPI.skipLoadLibraries();
+            return true;
+        }catch(Throwable ignored){
+            return false;
+        }
+    }
+
+    private static @Nullable java.nio.file.Path resolveExternalSteamApiLibrary(String steamLib, java.nio.file.Path tempDir){
+        File loose = new File(steamLib);
+        if(loose.isFile()){
+            return loose.toPath();
+        }
+
+        java.nio.file.Path selfJar = null;
+        try{
+            var codeSource = DesktopLauncher.class.getProtectionDomain().getCodeSource();
+            if(codeSource != null && codeSource.getLocation() != null){
+                selfJar = Paths.get(codeSource.getLocation().toURI()).toAbsolutePath().normalize();
+            }
+        }catch(Throwable ignored){
+        }
+
+        String[] candidateJars = {"jre/desktop.jar", "desktop.jar", "jre/Mindustry.jar", "Mindustry.jar"};
+        for(String candidate : candidateJars){
+            File jarFile = new File(candidate);
+            if(!jarFile.isFile()) continue;
+            java.nio.file.Path jarPath = jarFile.toPath().toAbsolutePath().normalize();
+            if(selfJar != null && jarPath.equals(selfJar)) continue;
+
+            try(JarFile jf = new JarFile(jarFile)){
+                JarEntry entry = jf.getJarEntry(steamLib);
+                if(entry == null) continue;
+                java.nio.file.Path out = tempDir.resolve(steamLib);
+                try(InputStream in = jf.getInputStream(entry)){
+                    java.nio.file.Files.copy(in, out, StandardCopyOption.REPLACE_EXISTING);
+                }
+                out.toFile().deleteOnExit();
+                return out;
+            }catch(Throwable ignored){
+            }
+        }
+        return null;
+    }
+
+    private static @Nullable java.nio.file.Path extractResourceLibrary(String libName, java.nio.file.Path tempDir){
+        try(InputStream in = DesktopLauncher.class.getResourceAsStream("/" + libName)){
+            if(in == null) return null;
+            java.nio.file.Path out = tempDir.resolve(libName);
+            java.nio.file.Files.copy(in, out, StandardCopyOption.REPLACE_EXISTING);
+            out.toFile().deleteOnExit();
+            return out;
+        }catch(Throwable ignored){
+            return null;
         }
     }
 
