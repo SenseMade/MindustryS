@@ -54,6 +54,7 @@ tasks.register('dist', Jar){
     if(!versionModifier.contains("steam")){
         exclude("**steam**.so", "**steam**.dll", "**steam**.dylib")
     }
+    exclude("**sdkencryptedappticket**", "**frogworks-server**")
 
     archiveFileName = "${appName}.jar"
 
