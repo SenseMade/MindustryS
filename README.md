@@ -7,14 +7,14 @@ A performance-focused fork of **[Anuken/Mindustry](https://github.com/Anuken/Min
 - **OpenGL 3.3+ GPU Instancing & Static Caching:** Hardware-instanced rendering for high-volume world layers (conveyors, ducts, conduits, turrets & parts, unit bands, power lasers, bridges, pumps, basic bullets) plus expanded `drawCached` static chunks, with automatic fallback to `SpriteBatch` on older GPUs.
 - **Zero-Allocation Spatial Indexing:** Flat `SpatialGridQuadTree` and 16×16 chunked `TileSpatialIndex` replacing recursive `QuadTree` allocations.
 - **Adaptive Effect Deduplication:** Startup-probed (`EffectSizeProber`), visual-size-aware staggered dual-grid effect deduplication to prevent late-game particle lag without dropping gameplay-critical effects.
-- **Integrated Desktop QoL & Launcher:** World/HUD overlays (`ForkQoL`), logic autocomplete, unlimited schematic sizes, audio/taskbar QoL, and `Mindustry-MultiCore-Launcher` with P-core affinity and SHA-256 verified auto-updates.
+- **Integrated Desktop QoL & Launcher:** World/HUD overlays (`ForkQoL`), logic autocomplete, unlimited schematic sizes, audio/taskbar QoL, and `MindustryS-Launcher` with P-core affinity and SHA-256 verified auto-updates.
 
 ### Requirements & Running
 - **Java 17+** required. **OpenGL 3.3+** recommended for GPU instancing (automatically falls back to `SpriteBatch` when unavailable).
 - **Back up your saves** before running a custom fork.
 - **Desktop Client:** `java -jar Mindustry.jar`
 - **Dedicated Server:** `java -jar server-release.jar`
-- **Multi-Core Launcher:** `java -jar Mindustry-MultiCore-Launcher.jar`
+- **Launcher:** `java -jar MindustryS-Launcher.jar`
 
 ### Building from Source
 - Desktop JAR: `./gradlew desktop:dist` (`gradlew.bat desktop:dist` on Windows)

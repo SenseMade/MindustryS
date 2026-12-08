@@ -11,7 +11,7 @@ dependencies{
 }
 
 jar{
-    archiveFileName = 'Mindustry-MultiCore-Launcher.jar'
+    archiveFileName = 'MindustryS-Launcher.jar'
     manifest{
         attributes 'Main-Class': 'mindustry.launcher.MultiCoreLauncher'
     }
