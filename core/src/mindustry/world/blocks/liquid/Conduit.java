@@ -170,27 +170,83 @@ public class Conduit extends LiquidBlock implements Autotiler{
         public void draw(boolean under){
             int r = this.rotation;
 
-            if(under) Draw.color(botColor);
+            if(!under){
+                boolean instanced = renderer != null && renderer.instanced.isActive();
+                for(int i = 0; i < 4; i++){
+                    if((blending & (1 << i)) != 0){
+                        int dir = r - i;
+                        drawDynamicAt(
+                            x + Geometry.d4x(dir) * tilesize * 0.75f,
+                            y + Geometry.d4y(dir) * tilesize * 0.75f,
+                            0, i == 0 ? r : dir,
+                            i != 0 ? SliceMode.bottom : SliceMode.top,
+                            true, instanced
+                        );
+                    }
+                }
+                drawDynamicAt(x, y, blendbits, r, SliceMode.none, false, instanced);
+                return;
+            }
+
+            Draw.color(botColor);
 
             //draw extra conduits facing this one for tiling purposes
             Draw.z(Layer.blockUnder);
             for(int i = 0; i < 4; i++){
                 if((blending & (1 << i)) != 0){
                     int dir = r - i;
-                    drawAt(x + Geometry.d4x(dir) * tilesize*0.75f, y + Geometry.d4y(dir) * tilesize*0.75f, 0, i == 0 ? r : dir, i != 0 ? SliceMode.bottom : SliceMode.top, under);
+                    drawAt(x + Geometry.d4x(dir) * tilesize*0.75f, y + Geometry.d4y(dir) * tilesize*0.75f, 0, i == 0 ? r : dir, i != 0 ? SliceMode.bottom : SliceMode.top, true);
                 }
             }
 
             Draw.z(Layer.block);
 
             Draw.scl(xscl, yscl);
-            drawAt(x, y, blendbits, r, SliceMode.none, under);
+            drawAt(x, y, blendbits, r, SliceMode.none, true);
             Draw.reset();
-
-            if(!under) return;
 
             if(capped && capRegion.found()) Draw.rect(capRegion, x, y, rotdeg());
             if(backCapped && capRegion.found()) Draw.rect(capRegion, x, y, rotdeg() + 180);
+        }
+
+        protected void drawDynamicAt(float px, float py, int bits, int rotation, SliceMode slice, boolean underLayer, boolean instanced){
+            float angle = rotation * 90f;
+            int offset = yscl == -1 ? 3 : 0;
+
+            Liquid cur = liquids.current();
+            int frame = cur.getAnimationFrame();
+            int gas = cur.gas ? 1 : 0;
+            float ox = 0f, oy = 0f;
+            int wrapRot = (rotation + offset) % 4;
+            TextureRegion liquidr = bits == 1 && padCorners ? rotateRegions[wrapRot][gas][frame] : renderer.fluidFrames[gas][frame];
+
+            if(bits == 1 && padCorners){
+                ox = rotateOffsets[wrapRot][0];
+                oy = rotateOffsets[wrapRot][1];
+            }
+
+            if(smoothLiquid >= 1f / 255f){
+                TextureRegion liqSlice = sliced(liquidr, slice);
+                Color col = cur.color;
+                boolean addedLiq = instanced && (underLayer
+                    ? renderer.instanced.addBlockUnder(liqSlice, px + ox, py + oy, 0f, col.r, col.g, col.b, smoothLiquid)
+                    : renderer.instanced.addBlockBase(liqSlice, px + ox, py + oy, 0f, col.r, col.g, col.b, smoothLiquid));
+                if(!addedLiq){
+                    Draw.z(underLayer ? Layer.blockUnder : Layer.block);
+                    Drawf.liquid(liqSlice, px + ox, py + oy, smoothLiquid, col.write(Tmp.c1).a(1f));
+                }
+            }
+
+            TextureRegion topSlice = sliced(topRegions[bits], slice);
+            boolean addedTop = instanced && (underLayer
+                ? renderer.instanced.addConduitUnderTop(topSlice, px, py, angle)
+                : renderer.instanced.addConduitTop(topSlice, px, py, xscl, yscl, angle));
+            if(!addedTop){
+                Draw.z(underLayer ? Layer.blockUnder : Layer.block);
+                if(!underLayer) Draw.scl(xscl, yscl);
+                Draw.rect(topSlice, px, py, angle);
+                if(!underLayer) Draw.scl(1f, 1f);
+            }
         }
 
         protected void drawAt(float x, float y, int bits, int rotation, SliceMode slice, boolean under){

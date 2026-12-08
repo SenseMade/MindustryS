@@ -22,6 +22,11 @@ public class DrawBlock{
 
     }
 
+    /** @return whether this drawer uses GPU instancing (or draws on a higher layer) so DrawMulti can preserve Z-order. */
+    public boolean supportsInstancedBlockLayer(){
+        return false;
+    }
+
     /** Draws the block itself. */
     public void draw(Building build){
 

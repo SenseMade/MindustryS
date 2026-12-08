@@ -6,6 +6,7 @@ import arc.math.*;
 import arc.struct.*;
 import arc.util.*;
 import mindustry.annotations.Annotations.*;
+import mindustry.async.*;
 import mindustry.entities.*;
 import mindustry.gen.*;
 import mindustry.graphics.*;
@@ -73,10 +74,31 @@ public class RepairTower extends Block{
 
             boolean any = false;
             if(efficiency > 0){
-                for(var target : targets){
-                    if(target.damaged()){
-                        target.heal(healAmount * edelta());
-                        any = true;
+                float amount = healAmount * edelta();
+                if(ParallelContext.isInParallelPass()){
+                    for(int i = 0, n = targets.size; i < n; i++){
+                        if(targets.get(i).damaged()){
+                            any = true;
+                            break;
+                        }
+                    }
+                    if(any){
+                        ParallelContext.defer(() -> {
+                            if(!isValid()) return;
+                            for(int i = 0, n = targets.size; i < n; i++){
+                                Unit target = targets.get(i);
+                                if(target.isAdded() && !target.dead() && target.damaged()){
+                                    target.heal(amount);
+                                }
+                            }
+                        });
+                    }
+                }else{
+                    for(var target : targets){
+                        if(target.damaged()){
+                            target.heal(amount);
+                            any = true;
+                        }
                     }
                 }
             }

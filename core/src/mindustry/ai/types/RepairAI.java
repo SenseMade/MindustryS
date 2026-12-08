@@ -2,6 +2,7 @@ package mindustry.ai.types;
 
 import arc.util.*;
 import mindustry.ai.*;
+import mindustry.async.*;
 import mindustry.entities.*;
 import mindustry.entities.units.*;
 import mindustry.gen.*;
@@ -13,6 +14,15 @@ public class RepairAI extends AIController{
     @Nullable Teamc avoid;
     float retreatTimer;
     Building damagedTarget;
+
+    @Override
+    public void updateUnit(){
+        if(ParallelContext.isInParallelPass()){
+            ParallelContext.defer(super::updateUnit);
+            return;
+        }
+        super.updateUnit();
+    }
 
     @Override
     public void updateMovement(){

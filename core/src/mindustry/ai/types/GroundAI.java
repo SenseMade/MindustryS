@@ -4,6 +4,7 @@ import arc.math.*;
 import arc.util.*;
 import mindustry.*;
 import mindustry.ai.*;
+import mindustry.async.*;
 import mindustry.entities.*;
 import mindustry.entities.units.*;
 import mindustry.gen.*;
@@ -66,13 +67,24 @@ public class GroundAI extends AIController{
                 stuckTime += Time.delta;
                 if(stuckTime - Time.delta < stuckThreshold && stuckTime >= stuckThreshold){
                     float radius = unit.hitSize * Vars.unitCollisionRadiusScale * 2f;
-                    Units.nearby(unit.team, unit.x, unit.y, radius, other -> {
-                        if(other != unit && other.controller() instanceof GroundAI ai && other.within(unit.x, unit.y, radius + other.hitSize * unitCollisionRadiusScale)){
-                            ai.stuckX = other.x;
-                            ai.stuckY = other.y;
-                            ai.stuckTime = Math.max(1f, stuckRange * 2f / other.type.speed) + 1f;
-                        }
-                    });
+                    if(ParallelContext.isInParallelPass()){
+                        float ux = unit.x, uy = unit.y;
+                        ParallelContext.defer(() -> Units.nearby(unit.team, ux, uy, radius, other -> {
+                            if(other != unit && other.controller() instanceof GroundAI ai && other.within(ux, uy, radius + other.hitSize * unitCollisionRadiusScale)){
+                                ai.stuckX = other.x;
+                                ai.stuckY = other.y;
+                                ai.stuckTime = Math.max(1f, stuckRange * 2f / other.type.speed) + 1f;
+                            }
+                        }));
+                    }else{
+                        Units.nearby(unit.team, unit.x, unit.y, radius, other -> {
+                            if(other != unit && other.controller() instanceof GroundAI ai && other.within(unit.x, unit.y, radius + other.hitSize * unitCollisionRadiusScale)){
+                                ai.stuckX = other.x;
+                                ai.stuckY = other.y;
+                                ai.stuckTime = Math.max(1f, stuckRange * 2f / other.type.speed) + 1f;
+                            }
+                        });
+                    }
                 }
             }else{
                 stuckX = unit.x;

@@ -492,7 +492,11 @@ public class Vars implements Loadable{
         settings.setJson(JsonIO.json);
         settings.setAppName(appName);
 
-        if(steam || Version.isSteam){
+        String customDataDir = System.getProperty("mindustry.data.dir", OS.env("MINDUSTRY_DATA_DIR"));
+        boolean noSteam = OS.hasProp("nosteam") || OS.hasProp("mindustry.nosteam");
+        if(customDataDir != null && !customDataDir.trim().isEmpty()){
+            settings.setDataDirectory(Core.files.absolute(customDataDir));
+        }else if(steam || (Version.isSteam && !noSteam)){
             settings.setDataDirectory(Core.files.local("saves/"));
         }
 

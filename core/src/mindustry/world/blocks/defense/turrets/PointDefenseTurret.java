@@ -8,6 +8,7 @@ import arc.math.geom.*;
 import arc.util.*;
 import arc.util.io.*;
 import mindustry.annotations.Annotations.*;
+import mindustry.async.*;
 import mindustry.content.*;
 import mindustry.entities.*;
 import mindustry.gen.*;
@@ -40,6 +41,7 @@ public class PointDefenseTurret extends ReloadTurret{
         reload = 30f;
 
         coolantMultiplier = 2f;
+        drawCached = true;
     }
 
     @Override
@@ -57,13 +59,27 @@ public class PointDefenseTurret extends ReloadTurret{
 
     public class PointDefenseBuild extends ReloadTurretBuild{
         public @Nullable Bullet target;
+        private transient @Nullable Bullet bestTarget;
+        private transient float bestDst2;
 
         @Override
         public void updateTile(){
 
             //retarget
             if(timer(timerTarget, retargetTime)){
-                target = Groups.bullet.intersect(x - range, y - range, range*2, range*2).min(b -> b.team != team && b.type().hittable, b -> b.dst2(this));
+                bestTarget = null;
+                bestDst2 = Float.MAX_VALUE;
+                Groups.bullet.intersect(x - range, y - range, range * 2f, range * 2f, b -> {
+                    if(b.team != team && b.type != null && b.type.hittable){
+                        float d2 = b.dst2(this);
+                        if(d2 < bestDst2){
+                            bestDst2 = d2;
+                            bestTarget = b;
+                        }
+                    }
+                });
+                target = bestTarget;
+                bestTarget = null;
             }
 
             //pooled bullets
@@ -83,22 +99,38 @@ public class PointDefenseTurret extends ReloadTurret{
 
                 //shoot when possible
                 if(Angles.within(rotation, dest, shootCone) && reloadCounter >= reload){
-                    float realDamage = bulletDamage * state.rules.blockDamage(team);
-                    if(target.damage() > realDamage){
-                        target.damage(target.damage() - realDamage);
+                    if(ParallelContext.isInParallelPass()){
+                        ParallelContext.defer(this::fireAtTarget);
                     }else{
-                        target.remove();
+                        fireAtTarget();
                     }
-
-                    Tmp.v1.trns(rotation, shootLength);
-
-                    beamEffect.at(x + Tmp.v1.x, y + Tmp.v1.y, rotation, color, new Vec2().set(target));
-                    shootEffect.at(x + Tmp.v1.x, y + Tmp.v1.y, rotation, color);
-                    hitEffect.at(target.x, target.y, color);
-                    shootSound.at(x + Tmp.v1.x, y + Tmp.v1.y, Mathf.random(0.9f, 1.1f));
-                    reloadCounter = 0;
                 }
             }
+        }
+
+        void fireAtTarget(){
+            if(!isValid() || target == null || !target.isAdded() || !target.within(this, range) || target.team == team || target.type() == null || !target.type().hittable){
+                if(target != null && !target.isAdded()){
+                    target = null;
+                }
+                return;
+            }
+
+            float realDamage = bulletDamage * state.rules.blockDamage(team);
+            if(target.damage() > realDamage){
+                target.damage(target.damage() - realDamage);
+            }else{
+                target.remove();
+            }
+
+            float mx = x + Angles.trnsx(rotation, shootLength);
+            float my = y + Angles.trnsy(rotation, shootLength);
+
+            beamEffect.at(mx, my, rotation, color, new Vec2().set(target));
+            shootEffect.at(mx, my, rotation, color);
+            hitEffect.at(target.x, target.y, color);
+            shootSound.at(mx, my, Mathf.random(0.9f, 1.1f));
+            reloadCounter = 0;
         }
 
         @Override
@@ -107,10 +139,20 @@ public class PointDefenseTurret extends ReloadTurret{
         }
 
         @Override
-        public void draw(){
+        public void drawCached(){
             Draw.rect(baseRegion, x, y);
-            Drawf.shadow(region, x - (size / 2f), y - (size / 2f), rotation - 90);
-            Draw.rect(region, x, y, rotation - 90);
+        }
+
+        @Override
+        public void draw(){
+            float rot = rotation - 90;
+            boolean instanced = renderer != null && renderer.instanced.isActive() && Math.abs(Draw.z() - Layer.block) < 0.001f;
+            if(!instanced || !renderer.instanced.addTurretShadow(region, x - (size / 2f), y - (size / 2f), rot, Pal.shadow)){
+                Drawf.shadow(region, x - (size / 2f), y - (size / 2f), rot);
+            }
+            if(!instanced || !renderer.instanced.addTurretBody(region, x, y, rot)){
+                Draw.rect(region, x, y, rot);
+            }
         }
 
         @Override

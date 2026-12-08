@@ -404,6 +404,12 @@ public class Block extends UnlockableContent implements Senseable{
     /** Building that is created for this block. Initialized in init() via reflection. Set manually if modded. */
     @NoPatch
     public Prov<Building> buildType = null;
+    /** Cached parallel scheduler group (-1 = uninitialized, 0 = local chunk, 1 = turret, 2 = sequential tail). */
+    @NoPatch
+    public transient byte parallelGroup = -1;
+    /** Cached check for whether this block overrides unitOn/unitOnAny (-1 = uninitialized, 0 = no-op, 1 = overrides). */
+    @NoPatch
+    public transient byte hasUnitOnHook = -1;
     /** Configuration handlers by type. */
     @NoPatch
     public ObjectMap<Class<?>, Cons2> configurations = new ObjectMap<>();
@@ -690,30 +696,44 @@ public class Block extends UnlockableContent implements Senseable{
     }
 
     public void addLiquidBar(Liquid liq){
-        addBar("liquid-" + liq.name, entity -> !liq.unlockedNow() ? null : new Bar(
+        addBar("liquid-" + liq.name, entity -> !liq.unlockedNow() ? null : ConsumeBars.createLiquidBar(
             () -> liq.localizedName,
+            () -> liq.uiIcon,
             liq::barColor,
-            () -> entity.liquids.get(liq) / liquidCapacity
+            () -> entity.liquids.get(liq),
+            liquidCapacity,
+            () -> entity.liquids.getFlowRate(liq)
         ));
     }
 
     /** Adds a liquid bar that dynamically displays a liquid type. */
     public <T extends Building> void addLiquidBar(Func<T, Liquid> current){
-        addBar("liquid", entity -> new Bar(
+        Seq<Liquid> supported = ConsumeBars.supportedLiquids(this);
+        addBar("liquid", entity -> ConsumeBars.createLiquidBar(
             () -> current.get((T)entity) == null || entity.liquids.get(current.get((T)entity)) <= 0.001f ? Core.bundle.get("bar.liquid") : current.get((T)entity).localizedName,
+            () -> {
+                Liquid liq = current.get((T)entity);
+                if(liq != null && entity.liquids.get(liq) > 0.001f){
+                    return liq.uiIcon;
+                }
+                Liquid cycled = ConsumeBars.cycleLiquid(supported, Time.globalTime / 60f);
+                return cycled == null ? null : cycled.uiIcon;
+            },
             () -> current.get((T)entity) == null ? Color.clear : current.get((T)entity).barColor(),
-            () -> current.get((T)entity) == null ? 0f : entity.liquids.get(current.get((T)entity)) / liquidCapacity)
-        );
+            () -> current.get((T)entity) == null ? 0f : entity.liquids.get(current.get((T)entity)),
+            liquidCapacity,
+            () -> current.get((T)entity) == null ? -1f : entity.liquids.getFlowRate(current.get((T)entity))
+        ));
     }
 
     public void setBars(){
-        addBar("health", entity -> new Bar("stat.health", Pal.health, entity::healthf).blink(Color.white));
+        addBar("health", ConsumeBars::createHealthBar);
 
         if(consPower != null){
             boolean buffered = consPower.buffered;
             float capacity = consPower.capacity;
 
-            addBar("power", entity -> new Bar(
+            addBar("power", entity -> !buffered && ForkQoL.compactPowerDisplay ? null : new Bar(
                 () -> buffered ? Core.bundle.format("bar.poweramount", Float.isNaN(entity.power.status * capacity) ? "<ERROR>" : UI.formatAmount((int)(entity.power.status * capacity))) :
                 Core.bundle.get("bar.power"),
                 () -> Pal.powerBar,
@@ -1377,6 +1397,10 @@ public class Block extends UnlockableContent implements Senseable{
                 size >= 2 ? Sounds.blockBreak2 :
                 Sounds.blockBreak1;
         }
+
+        if(placeEffect != null) placeEffect.assignDedupGroup(mindustry.entities.Effect.DedupGroup.NONE);
+        if(breakEffect != null) breakEffect.assignDedupGroup(mindustry.entities.Effect.DedupGroup.NONE);
+        if(destroyEffect != null) destroyEffect.assignDedupGroup(mindustry.entities.Effect.DedupGroup.EXPLOSION);
 
         //disable standard shadow
         if(customShadow){

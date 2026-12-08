@@ -9,6 +9,7 @@ import arc.util.*;
 import mindustry.*;
 import mindustry.ai.*;
 import mindustry.annotations.Annotations.*;
+import mindustry.async.*;
 import mindustry.core.*;
 import mindustry.gen.*;
 import mindustry.type.*;
@@ -40,8 +41,13 @@ public class Teams{
         CoreBuild closest = null;
         float closestDst = Float.MAX_VALUE;
 
-        for(Team enemy : team.data().coreEnemies){
-            for(CoreBuild core : enemy.cores()){
+        Team[] enemies = team.data().coreEnemies;
+        for(int i = 0; i < enemies.length; i++){
+            Team enemy = enemies[i];
+            Seq<CoreBuild> cores = enemy.cores();
+            Object[] coreItems = cores.items;
+            for(int j = 0, cn = cores.size; j < cn; j++){
+                CoreBuild core = (CoreBuild)coreItems[j];
                 float dst = Mathf.dst2(x, y, core.getX(), core.getY());
                 if(closestDst > dst){
                     closest = core;
@@ -54,13 +60,18 @@ public class Teams{
 
     @Nullable
     public CoreBuild closestCore(float x, float y, Team team){
-        return Geometry.findClosest(x, y, get(team).cores);
+        return mindustry.async.ParallelContext.findClosest(x, y, get(team).cores);
     }
 
     public boolean anyEnemyCoresWithinBuildRadius(Team team, float x, float y){
-        for(TeamData data : active){
+        Object[] activeItems = active.items;
+        for(int i = 0, an = active.size; i < an; i++){
+            TeamData data = (TeamData)activeItems[i];
             if(team != data.team && data.team.rules().protectCores){
-                for(CoreBuild tile : data.cores){
+                Seq<CoreBuild> cores = data.cores;
+                Object[] coreItems = cores.items;
+                for(int j = 0, cn = cores.size; j < cn; j++){
+                    CoreBuild tile = (CoreBuild)coreItems[j];
                     if(tile.within(x, y, state.rules.buildRadius(tile.team) + tilesize)){
                         return true;
                     }
@@ -71,9 +82,14 @@ public class Teams{
     }
 
     public boolean anyEnemyCoresWithin(Team team, float x, float y, float radius){
-        for(TeamData data : active){
+        Object[] activeItems = active.items;
+        for(int i = 0, an = active.size; i < an; i++){
+            TeamData data = (TeamData)activeItems[i];
             if(team != data.team && data.team.rules().protectCores){
-                for(CoreBuild tile : data.cores){
+                Seq<CoreBuild> cores = data.cores;
+                Object[] coreItems = cores.items;
+                for(int j = 0, cn = cores.size; j < cn; j++){
+                    CoreBuild tile = (CoreBuild)coreItems[j];
                     if(tile.within(x, y, radius)){
                         return true;
                     }
@@ -84,9 +100,14 @@ public class Teams{
     }
 
     public void eachEnemyCore(Team team, Cons<Building> ret){
-        for(TeamData data : active){
+        Object[] activeItems = active.items;
+        for(int i = 0, an = active.size; i < an; i++){
+            TeamData data = (TeamData)activeItems[i];
             if(team != data.team){
-                for(Building tile : data.cores){
+                Seq<CoreBuild> cores = data.cores;
+                Object[] coreItems = cores.items;
+                for(int j = 0, cn = cores.size; j < cn; j++){
+                    Building tile = (Building)coreItems[j];
                     ret.get(tile);
                 }
             }
@@ -193,7 +214,11 @@ public class Teams{
                 data.lastCore = data.cores.first();
             }
             if(data.unitTree != null){
-                data.unitTree.clear();
+                if((data.unitTree instanceof SpatialGridQuadTree) != MultiCoreConfig.useSpatialGrid()){
+                    data.unitTree = null;
+                }else{
+                    data.unitTree.clear();
+                }
             }
 
             if(data.typeCounts != null){
@@ -438,7 +463,15 @@ public class Teams{
         }
 
         public QuadTree<Unit> tree(){
-            if(unitTree == null) unitTree = new QuadTree<>(Vars.world.getQuadBounds(new Rect()));
+            if(unitTree == null){
+                synchronized(this){
+                    if(unitTree == null){
+                        unitTree = MultiCoreConfig.useSpatialGrid()
+                            ? new SpatialGridQuadTree<>(Vars.world.getQuadBounds(new Rect()))
+                            : new QuadTree<>(Vars.world.getQuadBounds(new Rect()));
+                    }
+                }
+            }
             return unitTree;
         }
 

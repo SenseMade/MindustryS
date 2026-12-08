@@ -9,8 +9,8 @@ import static mindustry.Vars.*;
 import static mindustry.world.meta.BlockFlag.*;
 
 public class FlyingAI extends AIController{
-    final static Rand rand = new Rand();
     final static BlockFlag[] randomTargets = {core, storage, generator, launchPad, factory, repair, battery, reactor, drill};
+    private final Rand rand = new Rand();
 
     @Override
     public void updateMovement(){

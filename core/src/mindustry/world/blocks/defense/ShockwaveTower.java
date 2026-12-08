@@ -8,6 +8,7 @@ import arc.math.*;
 import arc.struct.*;
 import arc.util.*;
 import mindustry.annotations.Annotations.*;
+import mindustry.async.*;
 import mindustry.content.*;
 import mindustry.entities.*;
 import mindustry.game.EventType.*;
@@ -79,29 +80,46 @@ public class ShockwaveTower extends Block{
                 });
 
                 if(targets.size > 0){
-                    heat = 1f;
-                    reloadCounter = 0f;
-                    waveEffect.at(x, y, range, waveColor);
-                    shootSound.at(x, y, 1f + Mathf.range(0.15f), 1f);
-                    Effect.shake(shake, shake, this);
-                    float waveDamage = Math.min(bulletDamage, bulletDamage * falloffCount / targets.size);
-
-                    for(var target : targets){
-                        if(target.damage > waveDamage){
-                            target.damage -= waveDamage;
-                        }else{
-                            target.remove();
-                        }
-                        hitEffect.at(target.x, target.y, waveColor);
-                    }
-
-                    if(team == state.rules.defaultTeam){
-                        Events.fire(Trigger.shockwaveTowerUse);
+                    if(ParallelContext.isInParallelPass()){
+                        ParallelContext.defer(this::dischargeWave);
+                    }else{
+                        dischargeWave();
                     }
                 }
             }
 
             heat = Mathf.clamp(heat - Time.delta / reload * cooldownMultiplier);
+        }
+
+        void dischargeWave(){
+            if(!isValid()) return;
+
+            for(int i = targets.size - 1; i >= 0; i--){
+                if(!targets.get(i).isAdded()){
+                    targets.remove(i);
+                }
+            }
+            if(targets.size == 0) return;
+
+            heat = 1f;
+            reloadCounter = 0f;
+            waveEffect.at(x, y, range, waveColor);
+            shootSound.at(x, y, 1f + Mathf.range(0.15f), 1f);
+            Effect.shake(shake, shake, this);
+            float waveDamage = Math.min(bulletDamage, bulletDamage * falloffCount / targets.size);
+
+            for(var target : targets){
+                if(target.damage > waveDamage){
+                    target.damage -= waveDamage;
+                }else{
+                    target.remove();
+                }
+                hitEffect.at(target.x, target.y, waveColor);
+            }
+
+            if(team == state.rules.defaultTeam){
+                Events.fire(Trigger.shockwaveTowerUse);
+            }
         }
 
 

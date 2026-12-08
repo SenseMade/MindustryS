@@ -70,7 +70,7 @@ public class Fx{
         alpha(e.fin());
 
         rect(region, e.x, e.y, region.width * scl, region.height * scl, e.rotation - 90);
-    }),
+    }).dedupGroup(Effect.DedupGroup.NONE),
 
     unitCapKill = new Effect(80f, e -> {
         color(Color.scarlet);
@@ -116,7 +116,7 @@ public class Fx{
         reset();
 
         Draw.scl = p;
-    }),
+    }).dedupGroup(Effect.DedupGroup.NONE),
 
     unitSpirit = new Effect(17f, e -> {
         if(!(e.data instanceof Position to)) return;
@@ -157,7 +157,7 @@ public class Fx{
         Lines.stroke(1.5f);
         Lines.line(e.x, e.y, pos.getX(), pos.getY());
         Drawf.light(e.x, e.y, pos.getX(), pos.getY(), 20f, e.color, 0.6f * e.fout());
-    }),
+    }).dedupGroup(Effect.DedupGroup.NONE),
 
     pointHit = new Effect(8f, e -> {
         color(Color.white, e.color, e.fin());
@@ -203,7 +203,7 @@ public class Fx{
         for(Vec2 p : lines){
             Fill.circle(p.x, p.y, Lines.getStroke() / 2f);
         }
-    }),
+    }).dedupGroup(Effect.DedupGroup.NONE),
 
     coreBuildShockwave = new Effect(120, 500f, e -> {
         e.lifetime = e.rotation;
@@ -245,7 +245,7 @@ public class Fx{
         color(Pal.command);
         stroke(e.fout() * 2f);
         Lines.circle(e.x, e.y, 4f + e.finpow() * e.rotation);
-    }),
+    }).allowDeduplicate(false),
 
     upgradeCore = new Effect(120f, e -> {
         if(!(e.data instanceof Block block)) return;
@@ -259,13 +259,13 @@ public class Fx{
         color(Pal.accent);
         stroke(4f * e.fout());
         Lines.square(e.x, e.y, tilesize / 2f * e.rotation + 2f);
-    }),
+    }).allowDeduplicate(false),
 
     placeBlock = new Effect(16, e -> {
         color(Pal.accent);
         stroke(3f - e.fin() * 2f);
         Lines.square(e.x, e.y, tilesize / 2f * e.rotation + e.fin() * 3f);
-    }),
+    }).allowDeduplicate(false),
 
     coreLaunchConstruct = new Effect(35, e -> {
         color(Pal.accent);
@@ -275,13 +275,13 @@ public class Fx{
         randLenVectors(e.id, 5 + (int)(e.rotation * 5), e.rotation * 3f + (tilesize * e.rotation) * e.finpow() * 1.5f, (x, y) -> {
             Lines.lineAngle(e.x + x, e.y + y, Mathf.angle(x, y), 1f + e.fout() * (4f + e.rotation));
         });
-    }),
+    }).allowDeduplicate(false),
 
     tapBlock = new Effect(12, e -> {
         color(Pal.accent);
         stroke(3f - e.fin() * 2f);
         Lines.circle(e.x, e.y, 4f + (tilesize / 1.5f * e.rotation) * e.fin());
-    }),
+    }).allowDeduplicate(false),
 
     breakBlock = new Effect(12, e -> {
         color(Pal.remove);
@@ -291,7 +291,7 @@ public class Fx{
         randLenVectors(e.id, 3 + (int)(e.rotation * 3), e.rotation * 2f + (tilesize * e.rotation) * e.finpow(), (x, y) -> {
             Fill.square(e.x + x, e.y + y, 1f + e.fout() * (3f + e.rotation));
         });
-    }),
+    }).allowDeduplicate(false),
 
     payloadDeposit = new Effect(30f, e -> {
         if(!(e.data instanceof YeetData data)) return;
@@ -307,23 +307,23 @@ public class Fx{
 
         mixcol(Pal.accent, e.fin());
         rect(data.item.fullIcon, x, y, data.item instanceof Block ? 0f : e.rotation - 90f);
-    }).layer(Layer.flyingUnitLow - 5f),
+    }).layer(Layer.flyingUnitLow - 5f).dedupGroup(Effect.DedupGroup.NONE),
 
     select = new Effect(23, e -> {
         color(Pal.accent);
         stroke(e.fout() * 3f);
         Lines.circle(e.x, e.y, 3f + e.fin() * 14f);
-    }),
+    }).allowDeduplicate(false),
 
     smoke = new Effect(100, e -> {
         color(Color.gray, Pal.darkishGray, e.fin());
         Fill.circle(e.x, e.y, (7f - e.fin() * 7f)/2f);
-    }),
+    }).dedupGroup(Effect.DedupGroup.AMBIENT),
 
     fallSmoke = new Effect(110, e -> {
         color(Color.gray, Color.darkGray, e.rotation);
         Fill.circle(e.x, e.y, e.fout() * 3.5f);
-    }),
+    }).dedupGroup(Effect.DedupGroup.AMBIENT),
 
     unitWreck = new Effect(200f, e -> {
         if(!(e.data instanceof TextureRegion reg)) return;
@@ -398,7 +398,7 @@ public class Fx{
         randLenVectors(e.id, 6, 17f * e.finpow(), (x, y) -> {
             Fill.circle(e.x + x, e.y + y, e.fout() * 4f + 0.3f);
         });
-    }).layer(Layer.debris),
+    }).layer(Layer.debris).dedupGroup(Effect.DedupGroup.AMBIENT),
 
     unitDust = new Effect(30, e -> {
         color(Tmp.c1.set(e.color).mul(1.3f));
@@ -1422,7 +1422,7 @@ public class Fx{
         color();
 
         Drawf.light(e.x, e.y, 20f * e.fslope(), Pal.lightFlame, 0.5f);
-    }),
+    }).dedupGroup(Effect.DedupGroup.AMBIENT),
 
     fireHit = new Effect(35f, e -> {
         color(Pal.lightFlame, Pal.darkFlame, e.fin());
@@ -1440,7 +1440,7 @@ public class Fx{
         randLenVectors(e.id, 1, 2f + e.fin() * 7f, (x, y) -> {
             Fill.circle(e.x + x, e.y + y, 0.2f + e.fslope() * 1.5f);
         });
-    }),
+    }).dedupGroup(Effect.DedupGroup.AMBIENT),
 
     //TODO needs a lot of work
     neoplasmHeal = new Effect(120f, e -> {
@@ -1530,7 +1530,7 @@ public class Fx{
         randLenVectors(e.id, 1, 2f + e.fin() * 7f, (x, y) -> {
             Fill.circle(e.x + x, e.y + y, 0.2f + e.fout() * 1.5f);
         });
-    }),
+    }).dedupGroup(Effect.DedupGroup.AMBIENT),
 
     ballfire = new Effect(25f, e -> {
         color(Pal.lightFlame, Pal.darkFlame, e.fin());
@@ -1538,7 +1538,7 @@ public class Fx{
         randLenVectors(e.id, 2, 2f + e.fin() * 7f, (x, y) -> {
             Fill.circle(e.x + x, e.y + y, 0.2f + e.fout() * 1.5f);
         });
-    }),
+    }).dedupGroup(Effect.DedupGroup.AMBIENT),
 
     freezing = new Effect(40f, e -> {
         color(Liquids.cryofluid.color);
@@ -2602,22 +2602,22 @@ public class Fx{
     dooropen = new Effect(10, e -> {
         stroke(e.fout() * 1.6f);
         Lines.square(e.x, e.y, e.rotation * tilesize / 2f + e.fin() * 2f);
-    }),
+    }).allowDeduplicate(false),
 
     doorclose = new Effect(10, e -> {
         stroke(e.fout() * 1.6f);
         Lines.square(e.x, e.y, e.rotation * tilesize / 2f + e.fout() * 2f);
-    }),
+    }).allowDeduplicate(false),
 
     dooropenlarge = new Effect(10, e -> {
         stroke(e.fout() * 1.6f);
         Lines.square(e.x, e.y, tilesize + e.fin() * 2f);
-    }),
+    }).allowDeduplicate(false),
 
     doorcloselarge = new Effect(10, e -> {
         stroke(e.fout() * 1.6f);
         Lines.square(e.x, e.y, tilesize + e.fout() * 2f);
-    }),
+    }).allowDeduplicate(false),
 
     generate = new Effect(11, e -> {
         color(Color.orange, Color.yellow, e.fin());
@@ -2784,7 +2784,7 @@ public class Fx{
         color(Pal.heal);
         stroke(2f * e.fout() + 0.5f);
         Lines.square(e.x, e.y, 1f + (e.fin() * e.rotation * tilesize / 2f - 1f));
-    }),
+    }).allowDeduplicate(false),
 
     healBlockFull = new Effect(20, e -> {
         if(!(e.data instanceof Block block)) return;
@@ -2798,19 +2798,19 @@ public class Fx{
         color(Pal.accent);
         alpha(e.fout() * 1);
         Fill.square(e.x, e.y, e.rotation * tilesize / 2f);
-    }),
+    }).allowDeduplicate(false),
 
     lightBlock = new Effect(60, e -> {
         color(e.color);
         alpha(e.fout() * 1);
         Fill.square(e.x, e.y, e.rotation * tilesize / 2f);
-    }),
+    }).allowDeduplicate(false),
 
     overdriveBlockFull = new Effect(60, e -> {
         color(e.color);
         alpha(e.fslope() * 0.4f);
         Fill.square(e.x, e.y, e.rotation * tilesize);
-    }),
+    }).allowDeduplicate(false),
 
     shieldBreak = new Effect(40, e -> {
         color(e.color);
@@ -2819,7 +2819,7 @@ public class Fx{
         float rotation = e.data instanceof ForceProjector f ? f.shieldRotation : e.data instanceof ForceFieldAbility a ? a.rotation : 6;
 
         Lines.poly(e.x, e.y, sides, e.rotation + e.fin(), rotation);
-    }).followParent(true),
+    }).followParent(true).dedupGroup(Effect.DedupGroup.NONE),
 
     arcShieldBreak = new Effect(40, e -> {
         Lines.stroke(3 * e.fout(), e.color);
@@ -2839,7 +2839,7 @@ public class Fx{
                 }
             }
         }
-    }).followParent(true),
+    }).followParent(true).dedupGroup(Effect.DedupGroup.NONE),
 
     coreLandDust = new Effect(100f, e -> {
         color(e.color, e.fout(0.1f));
@@ -2909,7 +2909,7 @@ public class Fx{
         }
 
         Lines.endLine();
-    }).followParent(false).rotWithParent(false),
+    }).followParent(false).rotWithParent(false).dedupGroup(Effect.DedupGroup.NONE),
 
     chainEmp = new Effect(30f, 300f, e -> {
         if(!(e.data instanceof Position p)) return;
@@ -2946,7 +2946,7 @@ public class Fx{
         }
 
         Lines.endLine();
-    }).followParent(false).rotWithParent(false),
+    }).followParent(false).rotWithParent(false).dedupGroup(Effect.DedupGroup.NONE),
 
     legDestroy = new Effect(90f, 100f, e -> {
         if(!(e.data instanceof LegDestroyData data)) return;

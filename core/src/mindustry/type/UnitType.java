@@ -30,6 +30,7 @@ import mindustry.graphics.*;
 import mindustry.graphics.MultiPacker.*;
 import mindustry.logic.*;
 import mindustry.ui.*;
+import mindustry.ui.fragments.*;
 import mindustry.world.*;
 import mindustry.world.blocks.environment.*;
 import mindustry.world.blocks.payloads.*;
@@ -249,6 +250,8 @@ public class UnitType extends UnlockableContent implements Senseable{
     autoFindTarget = true,
     /** If false, 'under' blocks like conveyors are not targeted. */
     targetUnderBlocks = true,
+    /** Cached safety flag for GPU-instanced unit rendering (false when unit has parts or negative-offset weapons). */
+    instancedUnitSafe = true,
     /** if true, this unit will always shoot while moving regardless of slowdown */
     alwaysShootWhenMoving = false,
 
@@ -699,19 +702,53 @@ public class UnitType extends UnlockableContent implements Senseable{
     public void landed(Unit unit){}
 
     public void display(Unit unit, Table table){
-        table.table(t -> {
-            t.left();
-            t.add(new Image(uiIcon)).size(iconMed).scaling(Scaling.fit);
-            t.labelWrap(unit.isPlayer() ? unit.getPlayer().coloredName() + "\n[lightgray]" + localizedName : localizedName).left().width(190f).padLeft(5);
-        }).growX().left();
+        PlacementFragment.addTargetHeaderRow(table, unit, h -> {
+            h.left();
+            h.add(new Image(uiIcon)).size(iconMed).scaling(Scaling.fit);
+            String labelText = unit.isPlayer()
+                ? unit.getPlayer().coloredName() + "\n" + (ForkQoL.enemyHoverInfo && unit.team != null ? "[#" + unit.team.color + "]" : "[lightgray]") + localizedName
+                : localizedName;
+            var nameLabel = h.labelWrap(labelText).left().width(172f).padLeft(5).growX().get();
+            if(ForkQoL.enemyHoverInfo && !unit.isPlayer() && unit.team != null){
+                nameLabel.setColor(ForkQoL.hoverNameColor(unit.team));
+            }
+        });
         table.row();
 
         table.table(bars -> {
             bars.defaults().growX().height(20f).pad(4);
 
             //TODO overlay shields
-            bars.add(new Bar("stat.health", Pal.health, unit::healthf).blink(Color.white));
+            bars.add(ConsumeBars.createHealthBar(unit));
             bars.row();
+        }).growX();
+        table.row();
+
+        if(!ConsumeBars.hasForceFieldAbility(unit)){
+            Table shieldHolder = new Table();
+            boolean[] showing = {false};
+            Runnable syncShield = () -> {
+                boolean show = ConsumeBars.shouldShowUnitShieldBar(unit);
+                if(show == showing[0]) return;
+                showing[0] = show;
+                shieldHolder.clearChildren();
+                if(show){
+                    shieldHolder.add(ConsumeBars.createUnitShieldBar(unit)).growX().height(20f).pad(4f);
+                }
+            };
+            syncShield.run();
+            shieldHolder.update(syncShield);
+            table.add(shieldHolder).growX();
+            table.row();
+        }
+
+        table.table(bars -> {
+            bars.defaults().growX().height(20f).pad(4);
+
+            if(ForkQoL.unitItemBar && unit.itemCapacity() > 0){
+                bars.add(ConsumeBars.createUnitItemBar(unit));
+                bars.row();
+            }
 
             for(Ability ability : unit.abilities){
                 ability.displayBars(unit, bars);
@@ -733,11 +770,7 @@ public class UnitType extends UnlockableContent implements Senseable{
 
         if(unit.controller() instanceof LogicAI ai){
             table.row();
-            table.add(Blocks.microProcessor.emoji() + " " + Core.bundle.get("units.processorcontrol")).growX().wrap().left();
-            if(ai.controller != null && (Core.settings.getBool("mouseposition") || Core.settings.getBool("position"))){
-                table.row();
-                table.add("[lightgray](" + ai.controller.tileX() + ", " + ai.controller.tileY() + ")").growX().wrap().left();
-            }
+            PlacementFragment.addProcessorControlRow(table, () -> unit.controller() instanceof LogicAI l ? l.controller : null);
             table.row();
             table.label(() -> Iconc.settings + " " + (long)unit.flag + "").color(Color.lightGray).growX().wrap().left();
             if(net.active() && ai.controller != null && ai.controller.lastAccessed != null){
@@ -1124,6 +1157,20 @@ public class UnitType extends UnlockableContent implements Senseable{
 
         //only do this after everything else was initialized
         sample = constructor.get();
+        updateInstancedUnitSafe();
+    }
+
+    public void updateInstancedUnitSafe(){
+        instancedUnitSafe = parts.size == 0;
+        if(instancedUnitSafe){
+            for(int i = 0; i < weapons.size; i++){
+                Weapon w = weapons.get(i);
+                if(w.parts.size > 0 || (w.layerOffset < 0f && w.layerOffset > -0.009f)){
+                    instancedUnitSafe = false;
+                    break;
+                }
+            }
+        }
     }
 
     public float estimateDps(){
@@ -1198,6 +1245,7 @@ public class UnitType extends UnlockableContent implements Senseable{
         }
 
         clipSize = Math.max(region.width * 2f, clipSize);
+        updateInstancedUnitSafe();
     }
 
     public void getRegionsToOutline(Seq<TextureRegion> out){
@@ -1524,7 +1572,7 @@ public class UnitType extends UnlockableContent implements Senseable{
             drawPayload((Unit & Payloadc)unit);
         }
 
-        if(drawSoftShadow) drawSoftShadow(unit);
+        if(drawSoftShadow && Lod.l3) drawSoftShadow(unit);
 
         Draw.z(z);
 
@@ -1535,19 +1583,30 @@ public class UnitType extends UnlockableContent implements Senseable{
             drawCrawl(c);
         }
 
-        if(drawBody) drawOutline(unit);
-        drawWeaponOutlines(unit);
-        if(engineLayer > 0) Draw.z(engineLayer);
-        if(trailLength > 0 && !naval && (unit.isFlying() || !useEngineElevation)){
-            drawTrail(unit);
+        boolean suppressUnitInstanced = !instancedUnitSafe && renderer != null;
+        if(suppressUnitInstanced) renderer.instanced.pushSuppress();
+        try{
+            if(drawBody) drawOutline(unit);
+            if(Lod.l3) drawWeaponOutlines(unit);
+            if(engineLayer > 0){
+                Draw.z(engineLayer);
+            }else if(!isPayload && !(unit instanceof Segmentc) && renderer != null && renderer.instanced.isActive()){
+                int engineBand = InstancedRenderer.unitBandForZ(z);
+                if(engineBand >= 0) Draw.z(InstancedRenderer.unitEngineZ(engineBand));
+            }
+            if(Lod.l3 && trailLength > 0 && !naval && (unit.isFlying() || !useEngineElevation)){
+                drawTrail(unit);
+            }
+            if(Lod.l3 && engines.size > 0) drawEngines(unit);
+            Draw.z(z);
+            if(drawBody) drawBody(unit);
+            if(drawCell && !(unit instanceof Crawlc)) drawCell(unit);
+            Draw.scl(scl); //TODO this is a hack for neoplasm turrets
+            drawWeapons(unit);
+        }finally{
+            if(suppressUnitInstanced) renderer.instanced.popSuppress();
         }
-        if(engines.size > 0) drawEngines(unit);
-        Draw.z(z);
-        if(drawBody) drawBody(unit);
-        if(drawCell && !(unit instanceof Crawlc)) drawCell(unit);
-        Draw.scl(scl); //TODO this is a hack for neoplasm turrets
-        drawWeapons(unit);
-        if(drawItems) drawItems(unit);
+        if(drawItems && Lod.l2) drawItems(unit);
         if(!isPayload){
             drawLight(unit);
         }
@@ -1657,9 +1716,22 @@ public class UnitType extends UnlockableContent implements Senseable{
         float dest = floor.canShadow ? 1f : 0f;
         //yes, this updates state in draw()... which isn't a problem, because I don't want it to be obvious anyway
         unit.shadowAlpha = unit.shadowAlpha < 0 ? dest : Mathf.approachDelta(unit.shadowAlpha, dest, 0.11f);
-        Draw.color(Pal.shadow, Pal.shadow.a * unit.shadowAlpha);
+        if(unit.shadowAlpha <= 0.001f) return;
 
-        Draw.rect(shadowRegion, unit.x + shadowTX * e, unit.y + shadowTY * e, unit.rotation - 90);
+        float alpha = Pal.shadow.a * unit.shadowAlpha;
+        if(renderer != null && renderer.instanced.isActive() && shadowRegion != null && shadowRegion.found()){
+            float shadowZ = Draw.z();
+            float w = shadowRegion.width * shadowRegion.scl() * Draw.xscl;
+            float h = shadowRegion.height * shadowRegion.scl() * Draw.yscl;
+            if(Math.abs(shadowZ - Layer.darkness) < 0.02f){
+                if(renderer.instanced.addFlyingShadow(shadowRegion, x, y, w, h, unit.rotation - 90f, Pal.shadow.r, Pal.shadow.g, Pal.shadow.b, alpha)) return;
+            }else if(Math.abs(shadowZ - (Layer.groundUnit - 1f)) < 0.02f){
+                if(renderer.instanced.addGroundShadow(shadowRegion, x, y, w, h, unit.rotation - 90f, Pal.shadow.r, Pal.shadow.g, Pal.shadow.b, alpha)) return;
+            }
+        }
+
+        Draw.color(Pal.shadow, alpha);
+        Draw.rect(shadowRegion, x, y, unit.rotation - 90);
         Draw.color();
     }
 
@@ -1672,10 +1744,23 @@ public class UnitType extends UnlockableContent implements Senseable{
     }
 
     public void drawSoftShadow(float x, float y, float rotation, float alpha){
-        Draw.color(0, 0, 0, 0.4f * alpha);
         float rad = 1.6f;
         float size = Math.max(region.width, region.height) * region.scl() * softShadowScl;
-        Draw.rect(softShadowRegion, x, y, size * rad * Draw.xscl, size * rad * Draw.yscl, rotation - 90);
+        float w = size * rad * Draw.xscl, h = size * rad * Draw.yscl;
+        if(renderer != null && renderer.instanced.isActive() && softShadowRegion != null && softShadowRegion.found()){
+            float shadowZ = Draw.z();
+            if(Math.abs(shadowZ - (Layer.bullet - 1f)) < 0.005f){
+                if(renderer.instanced.addFlyingSoftShadow(softShadowRegion, x, y, w, h, rotation - 90f, 0.4f * alpha)) return;
+            }else if(shadowZ >= Layer.groundUnit - 0.015f && shadowZ <= Layer.groundUnit + 0.001f){
+                if(renderer.instanced.addGroundSoftShadow(softShadowRegion, x, y, w, h, rotation - 90f, 0.4f * alpha)) return;
+            }else if(shadowZ >= Layer.legUnit - 0.015f && shadowZ <= Layer.legUnit + 0.001f){
+                if(renderer.instanced.addLegSoftShadow(softShadowRegion, x, y, w, h, rotation - 90f, 0.4f * alpha)) return;
+            }else if(shadowZ >= Layer.flyingUnitLow - 0.015f && shadowZ <= Layer.flyingUnitLow + 0.001f){
+                if(renderer.instanced.addFlyingLowSoftShadow(softShadowRegion, x, y, w, h, rotation - 90f, 0.4f * alpha)) return;
+            }
+        }
+        Draw.color(0, 0, 0, 0.4f * alpha);
+        Draw.rect(softShadowRegion, x, y, w, h, rotation - 90);
         Draw.color();
     }
 
@@ -1701,11 +1786,17 @@ public class UnitType extends UnlockableContent implements Senseable{
             unit.y + Angles.trnsy(unit.rotation + 180f, itemOffsetY),
             size, size);
 
-            if(unit.isLocal() && !renderer.pixelate){
-                Fonts.outline.draw(unit.stack.amount + "",
+            if(!renderer.pixelate && (unit.isLocal() || (ForkQoL.unitItemCounts && unit.stack.amount > 0))){
+                Color countColor = ForkQoL.unitItemCounts
+                    ? ConsumeBars.unitItemCountColor(unit.stack.amount, unit.itemCapacity())
+                    : Pal.accent;
+                String countText = ForkQoL.unitItemCounts
+                    ? ConsumeBars.formatCompact(unit.stack.amount)
+                    : (unit.stack.amount + "");
+                Fonts.outline.draw(countText,
                 unit.x + Angles.trnsx(unit.rotation + 180f, itemOffsetY),
                 unit.y + Angles.trnsy(unit.rotation + 180f, itemOffsetY) - 3,
-                Pal.accent, 0.25f * unit.itemTime / Scl.scl(1f), false, Align.center
+                countColor, 0.25f * unit.itemTime / Scl.scl(1f), false, Align.center
                 );
             }
 
@@ -1766,6 +1857,13 @@ public class UnitType extends UnlockableContent implements Senseable{
         if(Core.atlas.isFound(outlineRegion)){
             applyColor(unit);
             applyOutlineColor(unit);
+            if(unit.isAdded() && !(unit instanceof Segmentc) && renderer != null && renderer.instanced.isActive()){
+                int band = InstancedRenderer.unitBandForZ(Draw.z());
+                if(band >= 0 && renderer.instanced.addUnitOutline(band, outlineRegion, unit.x, unit.y, Draw.xscl, Draw.yscl, unit.rotation - 90f, Draw.getColor(), Draw.getMixColor())){
+                    Draw.reset();
+                    return;
+                }
+            }
             Draw.rect(outlineRegion, unit.x, unit.y, unit.rotation - 90);
             Draw.reset();
         }
@@ -1777,6 +1875,12 @@ public class UnitType extends UnlockableContent implements Senseable{
         if(unit instanceof UnderwaterMovec){
             Draw.alpha(1f);
             Draw.mixcol(unit.floorOn().mapColor.write(Tmp.c1).mul(0.9f), 1f);
+        }else if(unit.isAdded() && !(unit instanceof Segmentc) && renderer != null && renderer.instanced.isActive() && region != null && region.found()){
+            int band = InstancedRenderer.unitBandForZ(Draw.z());
+            if(band >= 0 && renderer.instanced.addUnitBody(band, region, unit.x, unit.y, Draw.xscl, Draw.yscl, unit.rotation - 90f, Draw.getColor(), Draw.getMixColor())){
+                Draw.reset();
+                return;
+            }
         }
 
         Draw.rect(region, unit.x, unit.y, unit.rotation - 90);
@@ -1788,6 +1892,13 @@ public class UnitType extends UnlockableContent implements Senseable{
         applyColor(unit);
 
         Draw.color(cellColor(unit));
+        if(unit.isAdded() && !(unit instanceof Segmentc) && renderer != null && renderer.instanced.isActive() && cellRegion != null && cellRegion.found()){
+            int band = InstancedRenderer.unitBandForZ(Draw.z());
+            if(band >= 0 && renderer.instanced.addUnitCell(band, cellRegion, unit.x, unit.y, Draw.xscl, Draw.yscl, unit.rotation - 90f, Draw.getColor(), Draw.getMixColor())){
+                Draw.reset();
+                return;
+            }
+        }
         Draw.rect(cellRegion, unit.x, unit.y, unit.rotation - 90);
         Draw.reset();
     }

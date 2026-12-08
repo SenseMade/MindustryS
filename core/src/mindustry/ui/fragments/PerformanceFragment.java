@@ -10,7 +10,11 @@ import arc.scene.ui.layout.*;
 import arc.struct.*;
 import arc.util.*;
 import arc.util.pooling.*;
+import mindustry.*;
+import mindustry.async.*;
 import mindustry.core.*;
+import mindustry.entities.*;
+import mindustry.gen.*;
 import mindustry.graphics.*;
 import mindustry.ui.*;
 
@@ -29,6 +33,11 @@ public class PerformanceFragment{
         bulletUpdate, Pal.redDust
     );
 
+    private int[] topFxCounts = {};
+    private int[] topFxDataCounts = {};
+    private long lastTopFxUpdateMs = -1L;
+    private final String[] cachedTopFxLines = {"-", "-", "-"};
+
     private static Color color(PerfCounter counter){
         return counterToColor.get(counter, Color.white);
     }
@@ -39,17 +48,18 @@ public class PerformanceFragment{
                 t.toFront();
                 return Core.settings.getBool("showperformance");
             });
-            t.touchable = Touchable.disabled;
-            t.top().left();
+            t.touchable = Touchable.childrenOnly;
+            t.bottom().left();
 
             var outer = t.table(Styles.black8, i -> {
                 i.margin(6f);
                 i.add(new PerfBar()).size(400f, 50f);
             }).padBottom(8f);
+            outer.get().touchable = Touchable.disabled;
 
             t.row();
 
-            t.table(Styles.black8, i -> {
+            var metrics = t.table(Styles.black8, i -> {
                 i.margin(3f);
                 i.left().top();
 
@@ -66,10 +76,107 @@ public class PerformanceFragment{
 
                     i.label(() -> counter.name() + ": " + Strings.fixed(counter.valueMs(), 1)).style(Styles.outlineLabel).with(l -> l.setFontScale(fscl)).color(color(counter)).row();
                 }
-            }).left();
+
+                i.add().height(12f).row();
+
+                i.label(() -> "multicore: " + (MultiCoreConfig.enabled ? "[accent]ON (" + MultiCoreConfig.workerThreads + "t)" : "[lightgray]OFF"))
+                    .style(Styles.outlineLabel).with(l -> l.setFontScale(fscl)).row();
+                i.label(() -> {
+                    boolean active = MultiCoreConfig.useGpuInstancing() && Vars.renderer != null && Vars.renderer.instanced.isAvailable();
+                    return "gpuInstancing: " + (active
+                        ? "[accent]ON (" + Vars.renderer.instanced.lastFrameInstances() + " quads / " + Vars.renderer.instanced.lastFrameDrawCalls() + " draws)"
+                        : "[lightgray]OFF");
+                }).style(Styles.outlineLabel).with(l -> l.setFontScale(fscl)).row();
+                i.label(() -> {
+                    if(Vars.logic == null || !Vars.state.isGame()) return "buildings: -";
+                    var pbu = Vars.logic.parallelBuildings();
+                    return "buildings: L=" + pbu.localCount() + " T=" + pbu.turretCount() + " tail=" + pbu.tailCount();
+                }).style(Styles.outlineLabel).color(Pal.items).with(l -> l.setFontScale(fscl)).row();
+                i.table(fxRow -> {
+                    fxRow.left();
+                    fxRow.label(() -> "effects: " + Groups.effect.size())
+                        .style(Styles.outlineLabel).with(l -> l.setFontScale(fscl)).width(140f).left();
+                    fxRow.label(() -> "(dedup " + Effect.lastFrameDeduped() + "/f")
+                        .style(Styles.outlineLabel).with(l -> l.setFontScale(fscl)).width(128f).left();
+                    fxRow.label(() -> "| " + Effect.dedupModeStatusLabel() + " " + Effect.dedupActiveSizeLabel() + ")")
+                        .style(Styles.outlineLabel).with(l -> l.setFontScale(fscl)).left();
+                }).left().row();
+                i.label(() -> "top fx:")
+                    .style(Styles.outlineLabel).color(Pal.lightishGray).with(l -> l.setFontScale(fscl * 0.85f)).row();
+                for(int rank = 0; rank < cachedTopFxLines.length; rank++){
+                    int idx = rank;
+                    i.label(() -> "  " + (idx + 1) + ". " + topEffectLine(idx))
+                        .style(Styles.outlineLabel).color(Pal.lightishGray).with(l -> l.setFontScale(fscl * 0.85f)).row();
+                }
+                i.collapser(rp -> {
+                    rp.left();
+                    rp.defaults().left();
+                    rp.label(RenderProfiler::line1)
+                        .style(Styles.outlineLabel).color(Pal.reactorPurple).with(l -> l.setFontScale(fscl * 0.85f)).row();
+                    rp.label(RenderProfiler::line2)
+                        .style(Styles.outlineLabel).color(Pal.lightishGray).with(l -> l.setFontScale(fscl * 0.85f)).row();
+                    rp.label(RenderProfiler::line3)
+                        .style(Styles.outlineLabel).color(Pal.lightishGray).with(l -> l.setFontScale(fscl * 0.85f)).row();
+                }, () -> MultiCoreConfig.profileRender).left().row();
+            }).minWidth(400f).left();
+            metrics.get().touchable = Touchable.disabled;
+
+            t.row();
+
+            var controls = t.table(Styles.black8, bar -> {
+                bar.margin(4f);
+                bar.defaults().height(28f).minWidth(76f).padRight(4f);
+                bar.button("MC: ON", Styles.flatt, () -> {
+                    MultiCoreConfig.enabled = !MultiCoreConfig.enabled;
+                    Core.settings.put("multicore", MultiCoreConfig.enabled);
+                }).update(b -> b.setText("MC: " + (MultiCoreConfig.enabled ? "[accent]ON[]" : "[lightgray]OFF[]")));
+                bar.button("GPU: ON", Styles.flatt, () -> {
+                    MultiCoreConfig.gpuInstancing = !MultiCoreConfig.gpuInstancing;
+                    Core.settings.put("gpuinstancing", MultiCoreConfig.gpuInstancing);
+                }).update(b -> b.setText("GPU: " + (MultiCoreConfig.useGpuInstancing() ? "[accent]ON[]" : "[lightgray]OFF[]")));
+                bar.button("Prof: OFF", Styles.flatt, () -> {
+                    MultiCoreConfig.profileBuildings = !MultiCoreConfig.profileBuildings;
+                    Core.settings.put("profilebuildings", MultiCoreConfig.profileBuildings);
+                }).update(b -> b.setText("Prof: " + (MultiCoreConfig.profileBuildings ? "[accent]ON[]" : "[lightgray]OFF[]")));
+                bar.button("RProf: OFF", Styles.flatt, () -> {
+                    MultiCoreConfig.profileRender = !MultiCoreConfig.profileRender;
+                    Core.settings.put("profilerender", MultiCoreConfig.profileRender);
+                    if(!MultiCoreConfig.profileRender) RenderProfiler.reset();
+                }).padRight(0f).update(b -> b.setText("RProf: " + (MultiCoreConfig.profileRender ? "[accent]ON[]" : "[lightgray]OFF[]")));
+            }).left().padTop(4f);
+            controls.get().touchable = Touchable.enabled;
 
             outer.get().toFront();
         });
+    }
+
+    private String topEffectLine(int index){
+        if(Core.settings.getBool("showperformance")){
+            long now = Time.millis();
+            if(lastTopFxUpdateMs < 0L || now - lastTopFxUpdateMs >= 250L){
+                lastTopFxUpdateMs = now;
+                int needed = Math.max(Effect.all.size, 1);
+                if(topFxCounts.length < needed){
+                    topFxCounts = new int[needed];
+                    topFxDataCounts = new int[needed];
+                }else{
+                    java.util.Arrays.fill(topFxCounts, 0, needed, 0);
+                    java.util.Arrays.fill(topFxDataCounts, 0, needed, 0);
+                }
+                for(EffectState e : Groups.effect){
+                    if(e == null || e.effect == null) continue;
+                    int id = e.effect.id;
+                    if(id >= 0 && id < needed){
+                        topFxCounts[id]++;
+                        if(e.data != null){
+                            topFxDataCounts[id]++;
+                        }
+                    }
+                }
+                Effect.formatTopEffectLines(topFxCounts, topFxDataCounts, cachedTopFxLines);
+            }
+        }
+        return index >= 0 && index < cachedTopFxLines.length ? cachedTopFxLines[index] : "-";
     }
 
     static class PerfBar extends Element{

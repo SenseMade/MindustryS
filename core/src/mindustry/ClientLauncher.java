@@ -14,6 +14,7 @@ import mindustry.ai.*;
 import mindustry.audio.*;
 import mindustry.core.*;
 import mindustry.ctype.*;
+import mindustry.entities.*;
 import mindustry.game.EventType.*;
 import mindustry.game.Saves.*;
 import mindustry.game.*;
@@ -87,7 +88,7 @@ public abstract class ClientLauncher extends ApplicationCore implements Platform
         });
 
         UI.loadColors();
-        batch = new SpriteBatch();
+        batch = new TrackedSpriteBatch();
         assets = new AssetManager();
         assets.setLoader(Texture.class, "." + mapExtension, new MapPreviewLoader());
 
@@ -241,6 +242,7 @@ public abstract class ClientLauncher extends ApplicationCore implements Platform
                     listener.init();
                 }
                 mods.eachClass(Mod::init);
+                EffectSizeProber.probeAll();
                 finished = true;
                 Events.fire(new ClientLoadEvent());
                 Log.info("Total time to load: @ms", Time.timeSinceMillis(beginTime));

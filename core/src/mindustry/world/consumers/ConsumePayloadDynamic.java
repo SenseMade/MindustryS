@@ -3,6 +3,7 @@ package mindustry.world.consumers;
 import arc.func.*;
 import arc.scene.ui.layout.*;
 import arc.struct.*;
+import mindustry.core.*;
 import mindustry.gen.*;
 import mindustry.type.*;
 import mindustry.ui.*;
@@ -49,7 +50,7 @@ public class ConsumePayloadDynamic extends Consume{
     public void build(Building build, Table table){
         Seq[] current = {payloads.get(build)};
 
-        table.table(cont -> {
+        var cell = table.table(cont -> {
             table.update(() -> {
                 if(current[0] != payloads.get(build)){
                     rebuild(build, cont);
@@ -59,13 +60,20 @@ public class ConsumePayloadDynamic extends Consume{
 
             rebuild(build, cont);
         });
+        if(ForkQoL.consumeItemBars){
+            cell.growX();
+        }
     }
 
     private void rebuild(Building build, Table table){
-        var inv = build.getPayloads();
         var pay = payloads.get(build);
 
         table.clear();
+        if(ForkQoL.consumeItemBars){
+            ConsumeBars.buildPayloads(table, build, pay, multiplier);
+            return;
+        }
+        var inv = build.getPayloads();
         table.table(c -> {
             for(int i = 0; i < pay.size; i++){
                 var stack = pay.get(i);

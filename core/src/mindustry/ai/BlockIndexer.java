@@ -26,8 +26,14 @@ import static mindustry.Vars.*;
 public class BlockIndexer{
     /** Size of one quadrant. */
     private static final int quadrantSize = 20;
-    private static final Rect rect = new Rect();
-    private static boolean returnBool = false;
+
+    private static final class QueryScratch{
+        final Rect rect = new Rect();
+        final Seq<Building> breturnArray = new Seq<>(Building.class);
+        boolean returnBool = false;
+    }
+
+    private final ThreadLocal<QueryScratch> queryScratch = ThreadLocal.withInitial(QueryScratch::new);
 
     private int quadWidth, quadHeight;
 
@@ -45,8 +51,6 @@ public class BlockIndexer{
     private Seq<Building>[][] flagMap = new Seq[Team.all.length][BlockFlag.all.length];
     /** Counts whether a certain floor is present in the world upon load. */
     private boolean[] blocksPresent;
-    /** Array used for returning and reusing. */
-    private Seq<Building> breturnArray = new Seq<>(Building.class);
     /** Maps block flag to a list of floor tiles that have it. */
     private Seq<Tile>[] floorMap;
 
@@ -318,7 +322,7 @@ public class BlockIndexer{
 
     @Nullable
     public Building findClosestFlag(float x, float y, Team team, BlockFlag flag){
-        return Geometry.findClosest(x, y, getFlagged(team, flag));
+        return mindustry.async.ParallelContext.findClosest(x, y, getFlagged(team, flag));
     }
 
     public boolean eachBlock(Teamc team, float range, Boolf<Building> pred, Cons<Building> cons){
@@ -326,36 +330,36 @@ public class BlockIndexer{
     }
 
     public boolean eachBlock(@Nullable Team team, float wx, float wy, float range, Boolf<Building> pred, Cons<Building> cons){
-
+        QueryScratch qs = queryScratch.get();
         if(team == null){
-            returnBool = false;
+            qs.returnBool = false;
 
             allBuildings(wx, wy, range, b -> {
                 if(pred.get(b) && !b.block.privileged){
-                    returnBool = true;
+                    qs.returnBool = true;
                     cons.get(b);
                 }
             });
-            return returnBool;
+            return qs.returnBool;
         }else{
-            breturnArray.clear();
+            qs.breturnArray.clear();
 
             var buildings = team.data().buildingTree;
             if(buildings == null) return false;
             buildings.intersect(wx - range, wy - range, range*2f, range*2f, b -> {
                 if(b.within(wx, wy, range + b.hitSize() / 2f) && pred.get(b) && !b.block.privileged){
-                    breturnArray.add(b);
+                    qs.breturnArray.add(b);
                 }
             });
         }
 
-        int size = breturnArray.size;
-        var items = breturnArray.items;
+        int size = qs.breturnArray.size;
+        var items = qs.breturnArray.items;
         for(int i = 0; i < size; i++){
             cons.get(items[i]);
             items[i] = null;
         }
-        breturnArray.size = 0;
+        qs.breturnArray.size = 0;
 
         return size > 0;
     }
@@ -364,29 +368,31 @@ public class BlockIndexer{
     public boolean eachBlock(Team team, Rect rect, Boolf<Building> pred, Cons<Building> cons){
         if(team == null) return false;
 
-        breturnArray.clear();
+        QueryScratch qs = queryScratch.get();
+        qs.breturnArray.clear();
 
         var buildings = team.data().buildingTree;
         if(buildings == null) return false;
         buildings.intersect(rect, b -> {
             if(pred.get(b) && !b.block.privileged){
-                breturnArray.add(b);
+                qs.breturnArray.add(b);
             }
         });
 
-        int size = breturnArray.size;
-        var items = breturnArray.items;
+        int size = qs.breturnArray.size;
+        var items = qs.breturnArray.items;
         for(int i = 0; i < size; i++){
             cons.get(items[i]);
             items[i] = null;
         }
-        breturnArray.size = 0;
+        qs.breturnArray.size = 0;
 
         return size > 0;
     }
 
     /** Get all enemy blocks with a flag. */
     public Seq<Building> getEnemy(Team team, BlockFlag type){
+        Seq<Building> breturnArray = queryScratch.get().breturnArray;
         breturnArray.clear();
         Seq<TeamData> data = state.teams.present;
         //when team data is not initialized, scan through every team. this is terrible
@@ -433,6 +439,7 @@ public class BlockIndexer{
     }
 
     public void allBuildings(float x, float y, float range, Cons<Building> cons){
+        Seq<Building> breturnArray = queryScratch.get().breturnArray;
         breturnArray.clear();
         for(int i = 0; i < activeTeams.size; i++){
             Team team = activeTeams.items[i];
@@ -501,8 +508,10 @@ public class BlockIndexer{
         var buildings = team.data().buildingTree;
         if(buildings == null) return null;
 
+        QueryScratch qs = queryScratch.get();
+        Seq<Building> breturnArray = qs.breturnArray;
         breturnArray.clear();
-        buildings.intersect(rect.setCentered(x, y, range * 2f), breturnArray);
+        buildings.intersect(qs.rect.setCentered(x, y, range * 2f), breturnArray);
 
         for(int i = 0; i < breturnArray.size; i++){
             var next = breturnArray.items[i];
@@ -520,6 +529,7 @@ public class BlockIndexer{
             }
         }
 
+        breturnArray.clear();
         return closest;
     }
 

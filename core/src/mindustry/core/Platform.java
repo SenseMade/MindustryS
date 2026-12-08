@@ -131,6 +131,15 @@ public interface Platform{
     default void endForceLandscape(){
     }
 
+    /** Returns true if the application window is currently unfocused, minimized, or in the background. */
+    default boolean isWindowInBackground(){
+        return mindustry.Vars.control != null && mindustry.Vars.control.isWindowInBackground();
+    }
+
+    /** Requests OS user attention (e.g. flashes the taskbar icon orange on Windows) while in the background. */
+    default void flashTaskbar(){
+    }
+
     interface FileWriter{
         void write(Fi file) throws Throwable;
     }

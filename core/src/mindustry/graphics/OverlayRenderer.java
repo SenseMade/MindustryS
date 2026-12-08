@@ -9,12 +9,14 @@ import arc.struct.*;
 import arc.util.*;
 import mindustry.*;
 import mindustry.ai.types.*;
+import mindustry.core.*;
 import mindustry.entities.*;
 import mindustry.game.EventType.*;
 import mindustry.game.*;
 import mindustry.game.Teams.*;
 import mindustry.gen.*;
 import mindustry.input.*;
+import mindustry.ui.*;
 import mindustry.world.*;
 import mindustry.world.blocks.storage.CoreBlock.*;
 
@@ -70,6 +72,74 @@ public class OverlayRenderer{
         for(var edge : result){
             cedges.add(new CoreEdge(edge.x1, edge.y1, edge.x2, edge.y2, teams.get(edge.site1).team, teams.get(edge.site2).team));
         }
+    }
+
+    public void drawStampSpectatedHighlight(){
+        Displayable target = ui != null && ui.hudfrag != null && ui.hudfrag.blockfrag != null
+            ? ui.hudfrag.blockfrag.stampSpectatedTarget() : null;
+        if(!mindustry.ui.fragments.PlacementFragment.shouldHighlightSpectated(target)) return;
+
+        float pulse = 0.5f + 0.5f * Mathf.sin(Time.globalTime * 0.25f);
+        Draw.reset();
+
+        if(target instanceof Building b){
+            float half = b.block.size * tilesize / 2f;
+            float x0 = b.x - half, x1 = b.x + half;
+            float y0 = b.y - half, y1 = b.y + half;
+            float glow = 2.6f + 0.8f * pulse;
+
+            Draw.z(Layer.overlayUI);
+            Draw.blend(Blending.additive);
+            drawOutwardHalo(x0, y0, x1, y1, glow, 0.32f + 0.12f * pulse);
+            drawOutwardHalo(x0, y0, x1, y1, glow * 0.45f, 0.28f + 0.10f * pulse);
+            Draw.blend();
+
+            float rim = 0.75f;
+            float r = half + rim * 0.5f;
+            Lines.stroke(rim);
+            Draw.color(Pal.accent, 0.85f + 0.15f * pulse);
+            Lines.rect(b.x - r, b.y - r, r * 2f, r * 2f);
+            Draw.reset();
+        }else if(target instanceof Unit u){
+            TextureRegion icon = u.type.fullIcon.found() ? u.type.fullIcon : u.type.region;
+            if(icon == null || !icon.found()) return;
+
+            float baseZ = u.elevation > 0.5f ? u.type.flyingLayer : u.type.groundLayer;
+            float rot = u.rotation - 90f;
+            Draw.z(baseZ - 0.009f);
+
+            // Outer soft additive silhouette glow
+            float outerOff = 2.0f + pulse * 0.7f;
+            Draw.blend(Blending.additive);
+            Draw.mixcol(Pal.accent, 1f);
+            Draw.color(Pal.accent, 0.18f + 0.10f * pulse);
+            for(int i = 0; i < 8; i++){
+                float ang = i * 45f;
+                Draw.rect(icon, u.x + Angles.trnsx(ang, outerOff), u.y + Angles.trnsy(ang, outerOff), rot);
+            }
+
+            // Crisp bright inner silhouette outline
+            float innerOff = 1.15f;
+            Draw.blend();
+            Draw.mixcol(Pal.accent, 1f);
+            Draw.color(Pal.accent, 0.80f + 0.20f * pulse);
+            for(int i = 0; i < 8; i++){
+                float ang = i * 45f;
+                Draw.rect(icon, u.x + Angles.trnsx(ang, innerOff), u.y + Angles.trnsy(ang, innerOff), rot);
+            }
+            Draw.reset();
+        }
+    }
+
+    private static void drawOutwardHalo(float x0, float y0, float x1, float y1, float spread, float innerAlpha){
+        float innerCol = Tmp.c1.set(Pal.accent).a(innerAlpha).toFloatBits();
+        float outerCol = Tmp.c2.set(Pal.accent).a(0f).toFloatBits();
+        float ox0 = x0 - spread, ox1 = x1 + spread, oy0 = y0 - spread, oy1 = y1 + spread;
+
+        Fill.quad(x0, y0, innerCol, x1, y0, innerCol, ox1, oy0, outerCol, ox0, oy0, outerCol);
+        Fill.quad(x1, y0, innerCol, x1, y1, innerCol, ox1, oy1, outerCol, ox1, oy0, outerCol);
+        Fill.quad(x1, y1, innerCol, x0, y1, innerCol, ox0, oy1, outerCol, ox1, oy1, outerCol);
+        Fill.quad(x0, y1, innerCol, x0, y0, innerCol, ox0, oy0, outerCol, ox0, oy1, outerCol);
     }
 
     public void drawBottom(){
@@ -211,18 +281,22 @@ public class OverlayRenderer{
 
         Draw.reset();
 
+        boolean hoveringUnit = ui != null && ui.hudfrag != null && ui.hudfrag.blockfrag != null && ui.hudfrag.blockfrag.hover() instanceof Unit;
+
         //draw selected block
         if(input.block == null && !Core.scene.hasMouse()){
             Vec2 vec = Core.input.mouseWorld(input.getMouseX(), input.getMouseY());
             Building build = world.buildWorld(vec.x, vec.y);
+            boolean isAlly = build != null && build.team == player.team();
+            boolean showEnemySelect = ForkQoL.shouldDrawEnemySelect(build, player.team(), hoveringUnit);
 
-            if(build != null && build.team == player.team()){
+            if(isAlly || showEnemySelect){
                 build.drawSelect();
                 if(!build.enabled && build.block.drawDisabled){
                    build.drawDisabled();
                 }
 
-                if(Core.input.keyDown(Binding.rotatePlaced) && build.block.rotate && build.block.quickRotate && build.interactable(player.team())){
+                if(isAlly && Core.input.keyDown(Binding.rotatePlaced) && build.block.rotate && build.block.quickRotate && build.interactable(player.team())){
                     control.input.drawArrow(build.block, build.tileX(), build.tileY(), build.rotation, true);
                     Draw.color(Pal.accent, 0.3f + Mathf.absin(4f, 0.2f));
                     Fill.square(build.x, build.y, build.block.size * tilesize/2f);
@@ -233,11 +307,16 @@ public class OverlayRenderer{
 
         input.drawOverSelect();
 
-        if(ui.hudfrag.blockfrag.hover() instanceof Unit unit && unit.controller() instanceof LogicAI ai && ai.controller != null && ai.controller.isValid() && (state.isEditor() || !ai.controller.block.privileged)){
-            var build = ai.controller;
-            Drawf.square(build.x, build.y, build.block.size * tilesize/2f + 2f);
-            if(!unit.within(build, unit.hitSize * 2f)){
-                Drawf.arrow(unit.x, unit.y, build.x, build.y, unit.hitSize *2f, 4f);
+        if(hoveringUnit && ui.hudfrag.blockfrag.hover() instanceof Unit unit){
+            if(ForkQoL.shouldDrawEnemyUnitRange(unit, player.team())){
+                Drawf.dashCircle(unit.x, unit.y, unit.range(), unit.team.color);
+            }
+            if(unit.controller() instanceof LogicAI ai && ai.controller != null && ai.controller.isValid() && (state.isEditor() || !ai.controller.block.privileged)){
+                var build = ai.controller;
+                Drawf.square(build.x, build.y, build.block.size * tilesize/2f + 2f);
+                if(!unit.within(build, unit.hitSize * 2f)){
+                    Drawf.arrow(unit.x, unit.y, build.x, build.y, unit.hitSize *2f, 4f);
+                }
             }
         }
 

@@ -4,7 +4,10 @@ import arc.*;
 import arc.graphics.g2d.*;
 import arc.math.*;
 import mindustry.gen.*;
+import mindustry.graphics.*;
 import mindustry.world.*;
+
+import static mindustry.Vars.*;
 
 public class DrawFrames extends DrawBlock{
     /** Number of frames to draw. */
@@ -19,8 +22,8 @@ public class DrawFrames extends DrawBlock{
     public void draw(Building build){
         Draw.rect(
             sine ?
-                regions[(int)Mathf.absin(build.totalProgress(), interval, frames - 0.001f)] :
-                regions[(int)((build.totalProgress() / interval) % frames)],
+            regions[(int)Mathf.absin(build.totalProgress(), interval, frames - 0.001f)] :
+            regions[(int)((build.totalProgress() / interval) % frames)],
             build.x, build.y);
     }
 

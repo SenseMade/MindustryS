@@ -83,6 +83,8 @@ public class StatusEffect extends UnlockableContent{
         if(initblock != null){
             initblock.run();
         }
+        if(effect != null) effect.assignDedupGroup(mindustry.entities.Effect.DedupGroup.AMBIENT);
+        if(applyEffect != null) applyEffect.assignDedupGroup(mindustry.entities.Effect.DedupGroup.HIT);
     }
 
     public void init(Runnable run){

@@ -132,13 +132,13 @@ public class DesktopInput extends InputHandler{
 
         //draw break selection
         if(mode == breaking){
-            drawBreakSelection(selectX, selectY, cursorX, cursorY, !(Core.input.keyDown(Binding.schematicSelect) && schemX != -1 && schemY != -1) ? maxLength : Vars.maxSchematicSize, false);
+            drawBreakSelection(selectX, selectY, cursorX, cursorY, !(Core.input.keyDown(Binding.schematicSelect) && schemX != -1 && schemY != -1) ? maxLength : 0, false);
         }
 
         if(!Core.scene.hasKeyboard() && mode != breaking){
 
             if(Core.input.keyDown(Binding.schematicSelect) && schemX != -1 && schemY != -1){
-                drawSelection(schemX, schemY, cursorX, cursorY, Vars.maxSchematicSize);
+                drawSelection(schemX, schemY, cursorX, cursorY, 0);
             }else if(Core.input.keyDown(Binding.rebuildSelect)){
                 drawRebuildSelection(schemX, schemY, cursorX, cursorY);
             }
@@ -270,11 +270,11 @@ public class DesktopInput extends InputHandler{
             }
         }
 
-        panning |= detached;
+        panning |= detached && spectating == null;
 
 
         if(!locked){
-            if(((player.dead() || state.isPaused() || detached) && !ui.chatfrag.shown()) && !scene.hasField() && !scene.hasDialog()){
+            if(((player.dead() || state.isPaused() || detached) && spectating == null && !ui.chatfrag.shown()) && !scene.hasField() && !scene.hasDialog()){
                 if(input.keyDown(Binding.mouseMove)){
                     panCam = true;
                 }
@@ -295,7 +295,8 @@ public class DesktopInput extends InputHandler{
             }
         }
 
-        shouldShoot = !scene.hasMouse() && !locked && !state.isEditor();
+        boolean holdingInfo = ui.hudfrag != null && ui.hudfrag.blockfrag.isSuppressingWorldSelect();
+        shouldShoot = !scene.hasMouse() && !locked && !state.isEditor() && !holdingInfo;
 
         if(!locked && block == null && !scene.hasField() && !scene.hasDialog() &&
                 //disable command mode when player unit can boost and command mode binding is the same
@@ -481,7 +482,9 @@ public class DesktopInput extends InputHandler{
             renderer.scaleCamera(Core.input.axisTap(Binding.zoom));
         }
 
-        if(Core.input.keyTap(Binding.select) && !Core.scene.hasMouse()){
+        if(Core.input.keyTap(Binding.select) && !Core.scene.hasMouse() && ui.hudfrag != null && ui.hudfrag.blockfrag.tryBeginInfoHold()){
+            player.shooting = false;
+        }else if(Core.input.keyTap(Binding.select) && !Core.scene.hasMouse()){
             Tile selected = world.tileWorld(input.mouseWorldX(), input.mouseWorldY());
             if(selected != null){
                 Call.tileTap(player, selected);
@@ -563,7 +566,9 @@ public class DesktopInput extends InputHandler{
     }
 
     void pollInputNoPlayer(){
-        if(Core.input.keyTap(Binding.select) && !Core.scene.hasMouse()){
+        if(Core.input.keyTap(Binding.select) && !Core.scene.hasMouse() && ui.hudfrag != null && ui.hudfrag.blockfrag.tryBeginInfoHold()){
+            player.shooting = false;
+        }else if(Core.input.keyTap(Binding.select) && !Core.scene.hasMouse()){
             tappedOne = false;
 
             Tile selected = tileAt(Core.input.mouseX(), Core.input.mouseY());
@@ -605,7 +610,8 @@ public class DesktopInput extends InputHandler{
             schematicY += shiftY;
         }
 
-        if(Core.input.keyTap(Binding.deselect) && !ui.minimapfrag.shown() && !isPlacing() && player.unit().plans.isEmpty() && !commandMode){
+        if(Core.input.keyTap(Binding.deselect) && !ui.minimapfrag.shown() && !isPlacing() && player.unit().plans.isEmpty() && !commandMode
+            && !(ui.hudfrag != null && ui.hudfrag.blockfrag.isSuppressingWorldRightClick())){
             player.unit().mineTile = null;
         }
 
@@ -683,7 +689,7 @@ public class DesktopInput extends InputHandler{
             lastLineY = cursorY;
         }
 
-        if(Core.input.keyRelease(Binding.select) && !Core.scene.hasMouse()){
+        if(Core.input.keyRelease(Binding.select) && !Core.scene.hasMouse() && !(ui.hudfrag != null && ui.hudfrag.blockfrag.isSuppressingWorldSelect())){
             BuildPlan plan = getPlan(cursorX, cursorY);
 
             if(plan != null && !movedPlan){
@@ -696,7 +702,9 @@ public class DesktopInput extends InputHandler{
             }
         }
 
-        if(Core.input.keyTap(Binding.select) && !Core.scene.hasMouse()){
+        if(Core.input.keyTap(Binding.select) && !Core.scene.hasMouse() && ui.hudfrag != null && ui.hudfrag.blockfrag.tryBeginInfoHold()){
+            player.shooting = false;
+        }else if(Core.input.keyTap(Binding.select) && !Core.scene.hasMouse()){
             tappedOne = false;
             BuildPlan plan = getPlan(cursorX, cursorY);
 
@@ -734,13 +742,13 @@ public class DesktopInput extends InputHandler{
             }
             selectMillis = Time.millis();
             prevSelected = selected;
-        }else if(Core.input.keyTap(Binding.deselect) && isPlacing()){
+        }else if(Core.input.keyTap(Binding.deselect) && isPlacing() && !(ui.hudfrag != null && ui.hudfrag.blockfrag.isSuppressingWorldRightClick())){
             block = null;
             mode = none;
-        }else if(Core.input.keyTap(Binding.deselect) && !selectPlans.isEmpty()){
+        }else if(Core.input.keyTap(Binding.deselect) && !selectPlans.isEmpty() && !(ui.hudfrag != null && ui.hudfrag.blockfrag.isSuppressingWorldRightClick())){
             selectPlans.clear();
             lastSchematic = null;
-        }else if(Core.input.keyTap(Binding.breakBlock) && !Core.scene.hasMouse() && player.isBuilder() && !commandMode){
+        }else if(Core.input.keyTap(Binding.breakBlock) && !Core.scene.hasMouse() && player.isBuilder() && !commandMode && !(ui.hudfrag != null && ui.hudfrag.blockfrag.isSuppressingWorldRightClick())){
             //is recalculated because setting the mode to breaking removes potential multiblock cursor offset
             deleting = false;
             mode = breaking;
@@ -786,7 +794,7 @@ public class DesktopInput extends InputHandler{
                 linePlans.clear();
                 Events.fire(new LineConfirmEvent());
             }else if(mode == breaking){ //touch up while breaking, break everything in selection
-                removeSelection(selectX, selectY, cursorX, cursorY, !Core.input.keyDown(Binding.schematicSelect) ? maxLength : Vars.maxSchematicSize);
+                removeSelection(selectX, selectY, cursorX, cursorY, !Core.input.keyDown(Binding.schematicSelect) ? maxLength : 0);
                 if(lastSchematic != null){
                     useSchematic(lastSchematic);
                     lastSchematic = null;
@@ -903,7 +911,7 @@ public class DesktopInput extends InputHandler{
 
     @Override
     public boolean tap(float x, float y, int count, KeyCode button){
-        if(scene.hasMouse() || !commandMode) return false;
+        if(scene.hasMouse() || !commandMode || (ui.hudfrag != null && ui.hudfrag.blockfrag.isSuppressingWorldSelect())) return false;
 
         tappedOne = true;
 
@@ -922,7 +930,7 @@ public class DesktopInput extends InputHandler{
 
     @Override
     public boolean touchDown(float x, float y, int pointer, KeyCode button){
-        if(scene.hasMouse() || !commandMode) return false;
+        if(scene.hasMouse() || !commandMode || (ui.hudfrag != null && (ui.hudfrag.blockfrag.isSuppressingWorldSelect() || ui.hudfrag.blockfrag.isSuppressingWorldRightClick()))) return false;
 
         if(button == KeyCode.mouseRight){
             commandTap(x, y);
@@ -965,8 +973,15 @@ public class DesktopInput extends InputHandler{
     }
 
     @Override
+    public void spectate(Unit unit){
+        panning = false;
+        super.spectate(unit);
+    }
+
+    @Override
     public void panCamera(Vec2 position){
         if(!locked()){
+            spectating = null;
             panning = true;
             camera.position.set(position);
         }

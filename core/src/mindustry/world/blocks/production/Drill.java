@@ -94,6 +94,8 @@ public class Drill extends Block{
             blockedItems = Seq.with(blockedItem);
         }
         if(drillEffectRnd < 0) drillEffectRnd = size;
+        if(drillEffect != null) drillEffect.assignDedupGroup(mindustry.entities.Effect.DedupGroup.SHOOT);
+        if(updateEffect != null) updateEffect.assignDedupGroup(mindustry.entities.Effect.DedupGroup.AMBIENT);
     }
 
     @Override

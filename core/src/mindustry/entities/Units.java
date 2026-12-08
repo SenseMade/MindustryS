@@ -17,22 +17,24 @@ import static mindustry.Vars.*;
 
 /** Utility class for unit and team interactions.*/
 public class Units{
-    private static final Rect hitrect = new Rect();
-    private static Unit result;
-    private static float cdist, cpriority;
-    private static int intResult;
-    private static Building buildResult;
+    private static final class QueryState{
+        final Rect hitrect = new Rect();
+        Unit result;
+        float cdist, cpriority;
+        int intResult;
+        Building buildResult;
+        boolean anyEntityGround;
+        float aeX, aeY, aeW, aeH;
+        final Boolf<Unit> anyEntityLambda = unit -> {
+            if((unit.isGrounded() && !unit.type.allowLegStep) == anyEntityGround){
+                unit.hitboxTile(hitrect);
+                return hitrect.overlaps(aeX, aeY, aeW, aeH);
+            }
+            return false;
+        };
+    }
 
-    //prevents allocations in anyEntities
-    private static boolean anyEntityGround;
-    private static float aeX, aeY, aeW, aeH;
-    private static final Boolf<Unit> anyEntityLambda = unit -> {
-        if((unit.isGrounded() && !unit.type.allowLegStep) == anyEntityGround){
-            unit.hitboxTile(hitrect);
-            return hitrect.overlaps(aeX, aeY, aeW, aeH);
-        }
-        return false;
-    };
+    private static final ThreadLocal<QueryState> queryState = ThreadLocal.withInitial(QueryState::new);
 
     public static void notifyUnitSpawn(Unit unit){
         if(net.server()){
@@ -186,23 +188,24 @@ public class Units{
     }
 
     public static boolean anyEntities(float x, float y, float width, float height, boolean ground){
-        anyEntityGround = ground;
-        aeX = x;
-        aeY = y;
-        aeW = width;
-        aeH = height;
+        QueryState qs = queryState.get();
+        qs.anyEntityGround = ground;
+        qs.aeX = x;
+        qs.aeY = y;
+        qs.aeW = width;
+        qs.aeH = height;
 
-        return nearbyCheck(x, y, width, height, anyEntityLambda);
+        return nearbyCheck(x, y, width, height, qs.anyEntityLambda);
     }
 
     /** Note that this checks the tile hitbox, not the standard hitbox. */
     public static boolean anyEntities(float x, float y, float width, float height, Boolf<Unit> check){
-
+        Rect hr = queryState.get().hitrect;
         return nearbyCheck(x, y, width, height, unit -> {
             if(check.get(unit)){
-                unit.hitboxTile(hitrect);
+                unit.hitboxTile(hr);
 
-                return hitrect.overlaps(x, y, width, height);
+                return hr.overlaps(x, y, width, height);
             }
             return false;
         });
@@ -227,23 +230,24 @@ public class Units{
 
     /** @return the closest building of the provided team that matches the predicate. */
     public static @Nullable Building closestBuilding(Team team, float wx, float wy, float range, Boolf<Building> pred){
-        buildResult = null;
-        cdist = 0f;
+        QueryState qs = queryState.get();
+        qs.buildResult = null;
+        qs.cdist = 0f;
 
         var buildings = team.data().buildingTree;
         if(buildings == null) return null;
         buildings.intersect(wx - range, wy - range, range*2f, range*2f, b -> {
             if(pred.get(b)){
                 float dst = b.dst(wx, wy) - b.hitSize()/2f;
-                if(dst <= range && (buildResult == null || dst <= cdist)){
-                    cdist = dst;
-                    buildResult = b;
+                if(dst <= range && (qs.buildResult == null || dst <= qs.cdist)){
+                    qs.cdist = dst;
+                    qs.buildResult = b;
                 }
             }
         });
 
-        var result = buildResult;
-        buildResult = null;
+        var result = qs.buildResult;
+        qs.buildResult = null;
 
         return result;
     }
@@ -296,117 +300,138 @@ public class Units{
     public static Unit closestEnemy(Team team, float x, float y, float range, Boolf<Unit> predicate){
         if(team == Team.derelict) return null;
 
-        result = null;
-        cdist = 0f;
-        cpriority = -99999f;
+        QueryState qs = queryState.get();
+        qs.result = null;
+        qs.cdist = 0f;
+        qs.cpriority = -99999f;
 
         nearbyEnemies(team, x - range, y - range, range*2f, range*2f, e -> {
             if(e.dead() || !predicate.get(e) || e.team == Team.derelict || !e.targetable(team) || e.inFogTo(team)) return;
 
             float dst2 = e.dst2(x, y) - (e.hitSize * e.hitSize);
-            if(dst2 < range*range && (result == null || dst2 < cdist || e.type.targetPriority > cpriority) && e.type.targetPriority >= cpriority){
-                result = e;
-                cdist = dst2;
-                cpriority = e.type.targetPriority;
+            if(dst2 < range*range && (qs.result == null || dst2 < qs.cdist || e.type.targetPriority > qs.cpriority) && e.type.targetPriority >= qs.cpriority){
+                qs.result = e;
+                qs.cdist = dst2;
+                qs.cpriority = e.type.targetPriority;
             }
         });
 
-        return result;
+        Unit res = qs.result;
+        qs.result = null;
+        return res;
     }
 
     /** Returns the closest enemy of this team using a custom comparison function. Filter by predicate. */
     public static Unit bestEnemy(Team team, float x, float y, float range, Boolf<Unit> predicate, Sortf sort){
         if(team == Team.derelict) return null;
 
-        result = null;
-        cdist = 0f;
-        cpriority = -99999f;
+        QueryState qs = queryState.get();
+        qs.result = null;
+        qs.cdist = 0f;
+        qs.cpriority = -99999f;
 
         nearbyEnemies(team, x - range, y - range, range*2f, range*2f, e -> {
             if(e.dead() || !predicate.get(e) || e.team == Team.derelict || !e.within(x, y, range + e.hitSize/2f) || !e.targetable(team) || e.inFogTo(team)) return;
 
             float cost = sort.cost(e, x, y);
-            if((result == null || cost < cdist || e.type.targetPriority > cpriority) && e.type.targetPriority >= cpriority){
-                result = e;
-                cdist = cost;
-                cpriority = e.type.targetPriority;
+            if((qs.result == null || cost < qs.cdist || e.type.targetPriority > qs.cpriority) && e.type.targetPriority >= qs.cpriority){
+                qs.result = e;
+                qs.cdist = cost;
+                qs.cpriority = e.type.targetPriority;
             }
         });
 
-        return result;
+        Unit res = qs.result;
+        qs.result = null;
+        return res;
     }
 
     /** Returns the closest ally of this team. Filter by predicate. No range. */
     public static Unit closest(Team team, float x, float y, Boolf<Unit> predicate){
-        result = null;
-        cdist = 0f;
+        QueryState qs = queryState.get();
+        qs.result = null;
+        qs.cdist = 0f;
 
-        for(Unit e : Groups.unit){
-            if(!predicate.get(e) || e.team() != team) continue;
+        Seq<Unit> all = Groups.unit.rawSeq();
+        Object[] items = all.items;
+        for(int i = 0, n = all.size; i < n; i++){
+            Unit e = (Unit)items[i];
+            if(e == null || !predicate.get(e) || e.team() != team) continue;
 
             float dist = e.dst2(x, y);
-            if(result == null || dist < cdist){
-                result = e;
-                cdist = dist;
+            if(qs.result == null || dist < qs.cdist){
+                qs.result = e;
+                qs.cdist = dist;
             }
         }
 
-        return result;
+        Unit res = qs.result;
+        qs.result = null;
+        return res;
     }
 
     /** Returns the closest ally of this team in a range. Filter by predicate. */
     public static Unit closest(Team team, float x, float y, float range, Boolf<Unit> predicate){
-        result = null;
-        cdist = 0f;
+        QueryState qs = queryState.get();
+        qs.result = null;
+        qs.cdist = 0f;
 
         nearby(team, x, y, range, e -> {
             if(!e.isValid() || !predicate.get(e)) return;
 
             float dist = e.dst2(x, y);
-            if(result == null || dist < cdist){
-                result = e;
-                cdist = dist;
+            if(qs.result == null || dist < qs.cdist){
+                qs.result = e;
+                qs.cdist = dist;
             }
         });
 
-        return result;
+        Unit res = qs.result;
+        qs.result = null;
+        return res;
     }
 
     /** Returns the closest ally of this team in a range. Filter by predicate. */
     public static Unit closest(Team team, float x, float y, float range, Boolf<Unit> predicate, Sortf sort){
-        result = null;
-        cdist = 0f;
+        QueryState qs = queryState.get();
+        qs.result = null;
+        qs.cdist = 0f;
 
         nearby(team, x, y, range, e -> {
             if(!e.isValid() || !predicate.get(e)) return;
 
             float dist = sort.cost(e, x, y);
-            if(result == null || dist < cdist){
-                result = e;
-                cdist = dist;
+            if(qs.result == null || dist < qs.cdist){
+                qs.result = e;
+                qs.cdist = dist;
             }
         });
 
-        return result;
+        Unit res = qs.result;
+        qs.result = null;
+        return res;
     }
 
     /** Returns the closest ally of this team. Filter by predicate.
      * Unlike the closest() function, this only guarantees that unit hitboxes overlap the range. */
     public static Unit closestOverlap(Team team, float x, float y, float range, Boolf<Unit> predicate){
-        result = null;
-        cdist = 0f;
+        QueryState qs = queryState.get();
+        qs.result = null;
+        qs.cdist = 0f;
 
         nearby(team, x - range, y - range, range*2f, range*2f, e -> {
             if(!e.isValid() || !predicate.get(e)) return;
 
             float dist = e.dst2(x, y);
-            if(result == null || dist < cdist){
-                result = e;
-                cdist = dist;
+            if(qs.result == null || dist < qs.cdist){
+                qs.result = e;
+                qs.cdist = dist;
             }
         });
 
-        return result;
+        Unit res = qs.result;
+        qs.result = null;
+        return res;
     }
 
     /** @return whether any units exist in this square (centered) */
@@ -416,13 +441,14 @@ public class Units{
 
     /** @return whether any units exist in this rectangle */
     public static int count(float x, float y, float width, float height, Boolf<Unit> filter){
-        intResult = 0;
+        QueryState qs = queryState.get();
+        qs.intResult = 0;
         Groups.unit.intersect(x, y, width, height, v -> {
             if(filter.get(v)){
-                intResult ++;
+                qs.intResult ++;
             }
         });
-        return intResult;
+        return qs.intResult;
     }
 
     /** @return whether any units exist in this rectangle */
@@ -435,8 +461,9 @@ public class Units{
         if(team != null){
             team.data().tree().intersect(x, y, width, height, cons);
         }else{
-            for(var other : state.teams.present){
-                other.tree().intersect(x, y, width, height, cons);
+            var present = state.teams.present;
+            for(int i = 0, n = present.size; i < n; i++){
+                present.items[i].tree().intersect(x, y, width, height, cons);
             }
         }
     }

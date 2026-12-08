@@ -7,22 +7,24 @@ import arc.struct.*;
 import arc.util.*;
 import arc.util.Time.*;
 import arc.util.pooling.*;
+import mindustry.async.*;
 import mindustry.gen.*;
 
 import java.util.*;
+import java.util.concurrent.atomic.*;
 
 import static mindustry.Vars.*;
 
 /** Represents a group of a certain type of entity.*/
 @SuppressWarnings("unchecked")
 public class EntityGroup<T extends Entityc> implements Iterable<T>{
-    private static int lastId = 0;
+    private static final AtomicInteger lastId = new AtomicInteger(0);
 
     private final Seq<T> array;
-    private final Seq<T> intersectArray = new Seq<>();
+    private final ThreadLocal<Seq<T>> intersectArray = ThreadLocal.withInitial(Seq::new);
     private final Rect viewport = new Rect();
-    private final Rect intersectRect = new Rect();
     private final EntityIndexer indexer;
+    private @Nullable GroupListener<T> listener;
     private IntMap<T> map;
     private QuadTree tree;
     private boolean clearing;
@@ -34,13 +36,16 @@ public class EntityGroup<T extends Entityc> implements Iterable<T>{
     private Seq<DelayRun> timeRuns = new Seq<>();
 
     public static int nextId(){
-        if(lastId >= Integer.MAX_VALUE - 2) lastId = 0;
-        return lastId++;
+        int id = lastId.getAndIncrement();
+        if(id >= Integer.MAX_VALUE - 2){
+            lastId.compareAndSet(id + 1, 0);
+        }
+        return id;
     }
 
     /** Makes sure the next ID counter is higher than this number, so future entities cannot possibly use this ID. */
     public static void checkNextId(int id){
-        lastId = Math.max(lastId, id + 1);
+        lastId.accumulateAndGet(id + 1, Math::max);
     }
 
     public EntityGroup(Class<T> type, boolean spatial, boolean mapping){
@@ -51,7 +56,7 @@ public class EntityGroup<T extends Entityc> implements Iterable<T>{
         array = new Seq<>(false, 32, type);
 
         if(spatial){
-            tree = new QuadTree<>(new Rect(0, 0, 0, 0));
+            tree = MultiCoreConfig.useSpatialGrid() ? new SpatialGridQuadTree<>(new Rect(0, 0, 0, 0)) : new QuadTree<>(new Rect(0, 0, 0, 0));
         }
 
         if(mapping){
@@ -167,11 +172,18 @@ public class EntityGroup<T extends Entityc> implements Iterable<T>{
 
     public void draw(Cons<T> cons){
         Core.camera.bounds(viewport);
+        float vx = viewport.x, vy = viewport.y;
+        float vx2 = vx + viewport.width, vy2 = vy + viewport.height;
+        boolean drawTinyEffects = mindustry.graphics.Lod.l3;
 
         for(index = 0; index < array.size; index++){
             Drawc draw = (Drawc)array.items[index];
+            if(draw == null || !draw.isAdded() || (draw instanceof mindustry.gen.Bullet b && b.type == null)) continue;
             float clip = draw.clipSize();
-            if(viewport.overlaps(draw.x() - clip/2f, draw.y() - clip/2f, clip, clip)){
+            if(!drawTinyEffects && clip < 24f && draw instanceof EffectState) continue;
+            float half = clip * 0.5f;
+            float dx = draw.x(), dy = draw.y();
+            if(dx + half > vx && dx - half < vx2 && dy + half > vy && dy - half < vy2){
                 cons.get((T)draw);
             }
         }
@@ -212,11 +224,12 @@ public class EntityGroup<T extends Entityc> implements Iterable<T>{
     }
 
     public Seq<T> intersect(float x, float y, float width, float height){
-        intersectArray.clear();
+        Seq<T> out = intersectArray.get();
+        out.clear();
         //don't waste time for empty groups
-        if(isEmpty()) return intersectArray;
-        tree.intersect(intersectRect.set(x, y, width, height), intersectArray);
-        return intersectArray;
+        if(isEmpty()) return out;
+        tree.intersect(x, y, width, height, out);
+        return out;
     }
 
     public QuadTree tree(){
@@ -228,10 +241,20 @@ public class EntityGroup<T extends Entityc> implements Iterable<T>{
         return array;
     }
 
+    public void setListener(@Nullable GroupListener<T> listener){
+        this.listener = listener;
+    }
+
+    public interface GroupListener<T>{
+        void onAdd(T entity);
+        void onRemove(T entity);
+        void onClear();
+    }
+
     /** Resizes the internal quadtree, if it is enabled.*/
     public void resize(float x, float y, float w, float h){
         if(tree != null){
-            tree = new QuadTree<>(new Rect(x, y, w, h));
+            tree = MultiCoreConfig.useSpatialGrid() ? new SpatialGridQuadTree<>(new Rect(x, y, w, h)) : new QuadTree<>(new Rect(x, y, w, h));
         }
     }
 
@@ -262,6 +285,10 @@ public class EntityGroup<T extends Entityc> implements Iterable<T>{
         if(mappingEnabled()){
             map.put(type.id(), type);
         }
+
+        if(listener != null){
+            listener.onAdd(type);
+        }
     }
 
     public int addIndex(T type){
@@ -291,16 +318,20 @@ public class EntityGroup<T extends Entityc> implements Iterable<T>{
             if(index >= idx){
                 index --;
             }
+
+            if(listener != null){
+                listener.onRemove(type);
+            }
         }
     }
 
     public void removeIndex(T type, int position){
         if(clearing) return;
         if(type == null) throw new RuntimeException("Cannot remove a null entity!");
-        if(position != -1 && position < array.size){
+        if(position != -1){
 
             //rarely the entity index is wrong; fallback to slow implementation
-            if(array.items[position] != type){
+            if(position >= array.size || array.items[position] != type){
                 remove(type);
                 return;
             }
@@ -323,6 +354,10 @@ public class EntityGroup<T extends Entityc> implements Iterable<T>{
             if(index >= position){
                 index --;
             }
+
+            if(listener != null){
+                listener.onRemove(type);
+            }
         }
     }
 
@@ -336,6 +371,10 @@ public class EntityGroup<T extends Entityc> implements Iterable<T>{
         timeRuns.clear();
 
         clearing = false;
+
+        if(listener != null){
+            listener.onClear();
+        }
     }
 
     @Nullable

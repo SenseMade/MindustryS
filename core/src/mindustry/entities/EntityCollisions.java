@@ -5,6 +5,7 @@ import arc.math.*;
 import arc.math.geom.*;
 import arc.struct.*;
 import arc.util.*;
+import mindustry.async.*;
 import mindustry.gen.*;
 import mindustry.world.*;
 
@@ -121,9 +122,17 @@ public class EntityCollisions{
 
     @SuppressWarnings("unchecked")
     public <T extends Hitboxc> void updatePhysics(EntityGroup<T> group){
-        group.tree().fill(group.rawSeq());
+        if((group.tree() instanceof SpatialGridQuadTree) != MultiCoreConfig.useSpatialGrid()){
+            Rect b = group.tree().bounds;
+            group.resize(b.x, b.y, b.width, b.height);
+        }
+        Seq<T> seq = group.rawSeq();
+        group.tree().fill(seq);
 
-        group.each(Hitboxc::updateLastPosition);
+        Object[] items = seq.items;
+        for(int i = 0, n = seq.size; i < n; i++){
+            ((Hitboxc)items[i]).updateLastPosition();
+        }
     }
 
     public static boolean legsSolid(int x, int y){
@@ -212,12 +221,153 @@ public class EntityCollisions{
         }
     }
 
-    @SuppressWarnings("unchecked")
-    public <T extends Hitboxc> void collide(EntityGroup<T> groupa){
-        groupa.each((Cons<T>)hitCons);
+    //parallel broadphase scratch per worker slice
+    private static final int maxSlices = MultiCoreConfig.workerThreads + 1;
+    private final WorkerScratch[] workerScratches = new WorkerScratch[maxSlices];
+
+    {
+        for(int i = 0; i < workerScratches.length; i++){
+            workerScratches[i] = new WorkerScratch();
+        }
     }
 
-    private void updateCollision(Hitboxc solid){
+    private static final class WorkerScratch{
+        final Rect r1 = new Rect(), r2 = new Rect(), merged = new Rect();
+        final Vec2 l1 = new Vec2();
+        final Seq<Hitboxc> arrOut = new Seq<>(Hitboxc.class);
+        final Cons<QuadTree> treeCons = tree -> tree.intersect(merged, arrOut);
+        final Seq<Hitboxc> hitA = new Seq<>(false, 64, Hitboxc.class);
+        final Seq<Hitboxc> hitB = new Seq<>(false, 64, Hitboxc.class);
+        final FloatSeq hitX = new FloatSeq(false, 64);
+        final FloatSeq hitY = new FloatSeq(false, 64);
+
+        void clearHits(){
+            hitA.size = 0;
+            hitB.size = 0;
+            hitX.size = 0;
+            hitY.size = 0;
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    public <T extends Hitboxc> void collide(EntityGroup<T> groupa){
+        int total = groupa.size();
+        if(!MultiCoreConfig.useParallelCollisions(total)){
+            groupa.each((Cons<T>)hitCons);
+            return;
+        }
+
+        // Pre-initialize per-team QuadTrees before concurrent reads
+        var present = state.teams.present;
+        for(int i = 0; i < present.size; i++){
+            present.items[i].tree();
+        }
+
+        T[] items = groupa.rawSeq().items;
+        int minPerSlice = 64;
+        int sliceCount = Math.min(maxSlices, Math.max(1, total / minPerSlice));
+
+        if(sliceCount <= 1){
+            groupa.each((Cons<T>)hitCons);
+            return;
+        }
+
+        ParallelContext.forEachRange(total, minPerSlice, false, (sliceIdx, start, end) -> {
+            WorkerScratch ws = workerScratches[sliceIdx];
+            ws.clearHits();
+            for(int i = start; i < end; i++){
+                collectCollisions(items[i], ws);
+            }
+        });
+
+        // Deterministic main-thread collision application
+        applyCollectedHits(sliceCount);
+    }
+
+    public void resetCollectedHits(){
+        for(int s = 0; s < workerScratches.length; s++){
+            workerScratches[s].clearHits();
+        }
+    }
+
+    public void collectBulletCollisions(Bullet b, int sliceIdx){
+        collectCollisions(b, workerScratches[sliceIdx]);
+    }
+
+    public void applyCollectedHits(){
+        applyCollectedHits(workerScratches.length);
+    }
+
+    private void applyCollectedHits(int sliceCount){
+        for(int s = 0; s < sliceCount; s++){
+            WorkerScratch ws = workerScratches[s];
+            int count = ws.hitA.size;
+            if(count == 0) continue;
+            Hitboxc[] aItems = ws.hitA.items;
+            Hitboxc[] bItems = ws.hitB.items;
+            float[] hx = ws.hitX.items;
+            float[] hy = ws.hitY.items;
+            for(int i = 0; i < count; i++){
+                Hitboxc a = aItems[i];
+                Hitboxc b = bItems[i];
+                if(a.isAdded() && b.isAdded() && a.collides(b) && b.collides(a)){
+                    a.collision(b, hx[i], hy[i]);
+                    b.collision(a, hx[i], hy[i]);
+                }
+                aItems[i] = null;
+                bItems[i] = null;
+            }
+            ws.clearHits();
+        }
+    }
+
+    private void collectCollisions(Hitboxc solid, WorkerScratch ws){
+        if(solid == null || !solid.isAdded()) return;
+        if(solid instanceof Bullet b && (b.type == null || !b.type.collides || b.stickyTarget != null || (!b.type.collidesAir && !b.type.collidesGround))) return;
+
+        solid.hitbox(ws.r1);
+        float vax = solid.getX() - solid.lastX();
+        float vay = solid.getY() - solid.lastY();
+        float aW = ws.r1.width, aH = ws.r1.height;
+        float aPrevX = ws.r1.x - vax, aPrevY = ws.r1.y - vay;
+
+        ws.merged.set(ws.r1);
+        ws.r1.setPosition(aPrevX, aPrevY);
+        ws.merged.merge(ws.r1);
+
+        ws.arrOut.size = 0;
+        solid.getCollisions(ws.treeCons);
+
+        var items = ws.arrOut.items;
+        int size = ws.arrOut.size;
+
+        for(int i = 0; i < size; i++){
+            Hitboxc sc = items[i];
+            if(sc == solid || !solid.collides(sc) || !sc.collides(solid)) continue;
+
+            sc.hitbox(ws.r2);
+            if(!ws.merged.overlaps(ws.r2)) continue;
+
+            float vbx = sc.getX() - sc.lastX();
+            float vby = sc.getY() - sc.lastY();
+            ws.r2.x -= vbx;
+            ws.r2.y -= vby;
+            ws.r1.set(aPrevX, aPrevY, aW, aH);
+            ws.l1.set(solid.getX(), solid.getY());
+            if(ws.r1.overlaps(ws.r2) || collide(aPrevX, aPrevY, aW, aH, vax, vay,
+                ws.r2.x, ws.r2.y, ws.r2.width, ws.r2.height, vbx, vby, ws.l1)){
+                ws.hitA.add(solid);
+                ws.hitB.add(sc);
+                ws.hitX.add(ws.l1.x);
+                ws.hitY.add(ws.l1.y);
+            }
+        }
+    }
+
+    public void updateCollision(Hitboxc solid){
+        if(solid == null || !solid.isAdded()) return;
+        if(solid instanceof Bullet b && (b.type == null || !b.type.collides || b.stickyTarget != null || (!b.type.collidesAir && !b.type.collidesGround))) return;
+
         solid.hitbox(r1);
         r1.x += (solid.lastX() - solid.getX());
         r1.y += (solid.lastY() - solid.getY());

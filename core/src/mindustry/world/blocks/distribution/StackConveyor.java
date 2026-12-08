@@ -178,16 +178,22 @@ public class StackConveyor extends Block implements Autotiler{
             if((fromRot%4) == 3 && (rotation%4) == 0) a = -1 * 90;
             if((fromRot%4) == 0 && (rotation%4) == 3) a =  4 * 90;
 
-            if(glowRegion.found()){
-                Draw.z(Layer.blockAdditive + 0.01f);
-            }
+            boolean isSurge = glowRegion.found();
+            boolean instanced = renderer != null && renderer.instanced.isActive();
+            float stackRot = Mathf.lerp(a, b, Interp.smooth.apply(1f - Mathf.clamp(cooldown * 2, 0f, 1f)));
 
             //stack
-            Draw.rect(stackRegion, Tmp.v1.x, Tmp.v1.y, Mathf.lerp(a, b, Interp.smooth.apply(1f - Mathf.clamp(cooldown * 2, 0f, 1f))));
+            if(!instanced || !(isSurge ? renderer.instanced.addSurgeStackBase(stackRegion, Tmp.v1.x, Tmp.v1.y, stackRot) : renderer.instanced.addStackConveyorBase(stackRegion, Tmp.v1.x, Tmp.v1.y, stackRot))){
+                Draw.z(isSurge ? Layer.blockAdditive + 0.01f : Layer.block - 0.1f);
+                Draw.rect(stackRegion, Tmp.v1.x, Tmp.v1.y, stackRot);
+            }
 
             //item
             float size = itemSize * Mathf.lerp(Math.min((float)items.total() / itemCapacity, 1), 1f, 0.4f);
-            Draw.rect(lastItem.fullIcon, Tmp.v1.x, Tmp.v1.y, size, size, 0);
+            if(!instanced || !(isSurge ? renderer.instanced.addSurgeStackItem(lastItem.fullIcon, Tmp.v1.x, Tmp.v1.y, size, size) : renderer.instanced.addConveyorItem(lastItem.fullIcon, Tmp.v1.x, Tmp.v1.y, size, size))){
+                Draw.z(isSurge ? Layer.blockAdditive + 0.01f : Layer.block - 0.1f);
+                Draw.rect(lastItem.fullIcon, Tmp.v1.x, Tmp.v1.y, size, size, 0);
+            }
         }
 
         @Override

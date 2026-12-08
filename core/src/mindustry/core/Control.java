@@ -56,7 +56,7 @@ public class Control implements ApplicationListener, Loadable{
 
     private Interval timer = new Interval(2);
     private boolean hiscore = false;
-    private boolean wasPaused = false, backgroundPaused = false;
+    private boolean wasPaused = false, backgroundPaused = false, windowInBackground = false;
     private Seq<Building> toBePlaced = new Seq<>(false);
     private Seq<Object[]> toBePlacedConfigs = new Seq<>();
 
@@ -177,12 +177,19 @@ public class Control implements ApplicationListener, Loadable{
         Events.on(SectorCaptureEvent.class, e -> {
             app.post(this::checkAutoUnlocks);
 
+            if(state.isGame() && (state.rules.sector == null || e.sector == state.rules.sector)){
+                notifyGameEndInBackground();
+            }
+
             if(!net.client() && e.sector.preset != null && e.sector.preset.isLastSector && e.initialCapture){
                 Time.run(60f * 2f, () -> {
                     ui.campaignComplete.show(e.sector.planet);
                 });
             }
         });
+
+        Events.on(WinEvent.class, e -> notifyGameEndInBackground());
+        Events.on(LoseEvent.class, e -> notifyGameEndInBackground());
 
         //delete save on campaign game over
         Events.on(GameOverEvent.class, e -> {
@@ -615,8 +622,24 @@ public class Control implements ApplicationListener, Loadable{
         net.dispose();
     }
 
+    public boolean isWindowInBackground(){
+        return windowInBackground;
+    }
+
+    public static boolean shouldFlashTaskbarOnGameEnd(boolean enabled, boolean inBackground){
+        return enabled && inBackground;
+    }
+
+    private void notifyGameEndInBackground(){
+        if(!headless && platform != null && shouldFlashTaskbarOnGameEnd(ForkQoL.flashTaskbarOnEnd, platform.isWindowInBackground())){
+            platform.flashTaskbar();
+        }
+    }
+
     @Override
     public void pause(){
+        windowInBackground = true;
+        if(sound != null) sound.refreshBackgroundMute();
         if(settings.getBool("backgroundpause", true) && !net.active() && !state.rules.pauseDisabled){
             backgroundPaused = true;
             wasPaused = state.is(State.paused);
@@ -626,6 +649,8 @@ public class Control implements ApplicationListener, Loadable{
 
     @Override
     public void resume(){
+        windowInBackground = false;
+        if(sound != null) sound.refreshBackgroundMute();
         if(state.is(State.paused) && !wasPaused && settings.getBool("backgroundpause", true) && !net.active() && !state.rules.pauseDisabled){
             state.set(State.playing);
         }

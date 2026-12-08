@@ -575,6 +575,10 @@ public class LExecutor{
         public void run(LExecutor exec){
             Object obj = target.obj();
             if(obj instanceof Building b && (exec.privileged || (exec.build != null && exec.build.validLink(b)))){
+                if(exec.build != null){
+                    b.lastLogicController = exec.build;
+                    b.lastLogicControlTime = Time.time;
+                }
 
                 if(type == LAccess.enabled){
                     if(p1.bool()){

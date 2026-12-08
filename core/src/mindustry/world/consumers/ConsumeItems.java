@@ -1,6 +1,7 @@
 package mindustry.world.consumers;
 
 import arc.scene.ui.layout.*;
+import mindustry.core.*;
 import mindustry.gen.*;
 import mindustry.type.*;
 import mindustry.ui.*;
@@ -30,6 +31,10 @@ public class ConsumeItems extends Consume{
 
     @Override
     public void build(Building build, Table table){
+        if(ForkQoL.consumeItemBars){
+            ConsumeBars.buildItems(table, build, items, multiplier);
+            return;
+        }
         table.table(c -> {
             int i = 0;
             for(var stack : items){

@@ -9,6 +9,8 @@ import mindustry.gen.*;
 import mindustry.graphics.*;
 import mindustry.world.*;
 
+import static mindustry.Vars.*;
+
 public class DrawRegion extends DrawBlock{
     public TextureRegion region;
     public String suffix = "";

@@ -4,7 +4,10 @@ import arc.*;
 import arc.graphics.g2d.*;
 import arc.math.*;
 import mindustry.gen.*;
+import mindustry.graphics.*;
 import mindustry.world.*;
+
+import static mindustry.Vars.*;
 
 public class DrawFade extends DrawBlock{
     public String suffix = "-top";

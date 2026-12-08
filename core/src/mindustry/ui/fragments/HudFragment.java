@@ -512,6 +512,57 @@ public class HudFragment{
             wavesMain.row();
 
             addInfoTable(wavesMain.table().width(dsize * 5f + 4f).left().get());
+            wavesMain.row();
+
+            Table wavePreviewTable = new Table(Styles.black6);
+            wavePreviewTable.margin(4f, 6f, 4f, 6f).left();
+            final int[] lastPreviewWave = {-1};
+            final int[] lastPreviewCount = {-1};
+            final Object[] lastPreviewSpawns = {null};
+            wavePreviewTable.update(() -> {
+                if(!ForkQoL.wavePreview || !state.rules.waves || state.rules.spawns.isEmpty()){
+                    lastPreviewWave[0] = -1;
+                    return;
+                }
+                int w = state.wave;
+                int sSize = state.rules.spawns.size;
+                if(w == lastPreviewWave[0] && sSize == lastPreviewCount[0] && lastPreviewSpawns[0] == state.rules.spawns){
+                    return;
+                }
+                lastPreviewWave[0] = w;
+                lastPreviewCount[0] = sSize;
+                lastPreviewSpawns[0] = state.rules.spawns;
+
+                wavePreviewTable.clearChildren();
+                ForkQoL.WaveSummary sum = ForkQoL.summarizeWave(state.rules.spawns, w);
+                if(sum.totalUnits == 0){
+                    wavePreviewTable.add("Next wave: none").color(Color.lightGray).left().get().setFontScale(0.75f);
+                    return;
+                }
+
+                Table unitsRow = new Table();
+                unitsRow.left();
+                int shown = 0;
+                for(int idx = 0; idx < sum.groups.size && shown < 6; idx++){
+                    ForkQoL.UnitCount uc = sum.groups.get(idx);
+                    unitsRow.image(uc.type.uiIcon).size(16f).padRight(2f);
+                    Label cntLbl = unitsRow.add("x" + uc.count).color(Color.white).padRight(6f).get();
+                    cntLbl.setFontScale(0.75f);
+                    shown++;
+                }
+                if(sum.groups.size > 6){
+                    Label moreLbl = unitsRow.add("+" + (sum.groups.size - 6)).color(Color.lightGray).get();
+                    moreLbl.setFontScale(0.75f);
+                }
+                wavePreviewTable.add(unitsRow).left().growX().row();
+
+                String stats = "HP: " + UI.formatAmount(Math.round(sum.totalHp + sum.totalShield))
+                    + (sum.hasBoss ? " [scarlet]BOSS[]" : "");
+                Label statsLbl = wavePreviewTable.add(stats).color(Color.lightGray).left().padTop(2f).get();
+                statsLbl.setFontScale(0.72f);
+            });
+            wavesMain.collapser(wavePreviewTable, () -> ForkQoL.wavePreview && state.rules.waves && !state.rules.spawns.isEmpty())
+                .width(dsize * 5f + 4f).left().row();
 
             editorMain.name = "editor";
             editorMain.table(Tex.buttonEdge4, t -> {

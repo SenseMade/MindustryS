@@ -31,6 +31,11 @@ import mindustry.ui.dialogs.*;
 import steamworks.*;
 
 import java.io.*;
+import java.nio.charset.*;
+import java.nio.file.*;
+import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.*;
 
 import static mindustry.Vars.*;
 
@@ -39,13 +44,21 @@ public class DesktopLauncher extends ClientLauncher{
     public final String[] args;
 
     boolean useDiscord = !OS.hasProp("nodiscord"), loadError = false;
+    private volatile boolean steamShutdown = false;
+    private final AtomicBoolean flashingTaskbar = new AtomicBoolean(false);
     Throwable steamError;
 
     public static void main(String[] arg){
         try{
+            restorePackrConfigIfPending();
+            applySelfAffinityIfRequested();
             Version.init();
             Vars.loadLogger();
-            Vars.loadFileLogger(new Fi(Version.isSteam ? "saves" : OS.getAppDataDirectoryString(appName)).child("last_log.txt"));
+            String customDataDir = System.getProperty("mindustry.data.dir", OS.env("MINDUSTRY_DATA_DIR"));
+            Fi logDir = (customDataDir != null && !customDataDir.trim().isEmpty())
+                ? new Fi(customDataDir)
+                : new Fi((Version.isSteam && !isSteamDisabled()) ? "saves" : OS.getAppDataDirectoryString(appName));
+            Vars.loadFileLogger(logDir.child("last_log.txt"));
 
             check32Bit();
             checkJavaVersion();
@@ -118,6 +131,65 @@ public class DesktopLauncher extends ClientLauncher{
         }
     }
 
+    private static boolean isSteamDisabled(){
+        return OS.hasProp("nosteam") || OS.hasProp("mindustry.nosteam");
+    }
+
+    private static void restorePackrConfigIfPending(){
+        String target = System.getProperty("mindustry.multicore.restore.target");
+        String backup = System.getProperty("mindustry.multicore.restore.backup");
+        String marker = System.getProperty("mindustry.multicore.restore.marker");
+        String pending = System.getProperty("mindustry.multicore.restore.pending");
+        try{
+            if(target != null && !target.trim().isEmpty() && backup != null && !backup.trim().isEmpty()){
+                Path targetPath = Paths.get(target);
+                Path backupPath = Paths.get(backup);
+                if(java.nio.file.Files.isRegularFile(backupPath)){
+                    byte[] original = java.nio.file.Files.readAllBytes(backupPath);
+                    java.nio.file.Files.write(targetPath, original);
+                    java.nio.file.Files.deleteIfExists(backupPath);
+                    if(pending != null && !pending.trim().isEmpty()){
+                        java.nio.file.Files.deleteIfExists(Paths.get(pending));
+                    }
+                }
+            }
+        }catch(Throwable t){
+            System.err.println("Failed to restore Packr config: " + t.getMessage());
+        }finally{
+            if(marker != null && !marker.trim().isEmpty()){
+                try{
+                    java.nio.file.Files.deleteIfExists(Paths.get(marker));
+                }catch(Throwable ignored){
+                }
+            }
+        }
+    }
+
+    private static void applySelfAffinityIfRequested(){
+        if(!OS.isWindows) return;
+        String rawMask = System.getProperty("mindustry.multicore.affinity");
+        if(rawMask == null) return;
+        String mask = rawMask.trim();
+        if(!mask.matches("^[0-9A-Fa-f]{1,16}$")) return;
+
+        Thread t = new Thread(() -> {
+            try{
+                long pid = ProcessHandle.current().pid();
+                String ps = "$p = [System.Diagnostics.Process]::GetProcessById(" + pid + "); $p.ProcessorAffinity = [IntPtr][Convert]::ToInt64('" + mask + "', 16)";
+                Process proc = new ProcessBuilder("powershell", "-NoProfile", "-NonInteractive", "-Command", ps)
+                    .redirectErrorStream(true)
+                    .start();
+                try(InputStream in = proc.getInputStream()){
+                    in.readAllBytes();
+                }
+                proc.waitFor();
+            }catch(Throwable ignored){
+            }
+        }, "P-Core Affinity");
+        t.setDaemon(true);
+        t.start();
+    }
+
     static void checkJavaVersion(){
         if(OS.javaVersionNumber < 17){
             //this is technically a lie: Java 25 isn't actually required (17 is), but I want people to get the highest available version they can.
@@ -135,7 +207,7 @@ public class DesktopLauncher extends ClientLauncher{
         if(OS.isWindows && !OS.is64Bit){
             String versionWarning = "";
 
-            if(Version.isSteam){
+            if(Version.isSteam && !isSteamDisabled()){
                 versionWarning = "\n\nIf you are unable to upgrade, consider switching to the legacy v7 branch on Steam, which is the last release that supported 32-bit windows:\n(properties -> betas -> select version-7.0 in the drop-down box).";
             }else if(OS.javaVersion.equals("1.8.0_151-1-ojdkbuild")){ //version string of JVM packaged with the 32-bit version of the game on itch/steam
                 versionWarning = "\n\nMake sure you have downloaded the 64-bit version of the game, not the 32-bit one.";
@@ -167,7 +239,7 @@ public class DesktopLauncher extends ClientLauncher{
             });
         }
 
-        if(Version.isSteam){
+        if(Version.isSteam && !isSteamDisabled()){
             Events.on(ClientLoadEvent.class, event -> {
                 if(steamError != null){
                     Core.app.post(() -> Core.app.post(() -> Core.app.post(() -> {
@@ -215,7 +287,6 @@ public class DesktopLauncher extends ClientLauncher{
         SVars.stats = new SStats();
         SVars.workshop = new SWorkshop();
         SVars.user = new SUser();
-        boolean[] isShutdown = {false};
 
         service = new GameService(){
 
@@ -287,17 +358,24 @@ public class DesktopLauncher extends ClientLauncher{
             });
         });
 
-        Events.on(DisposeEvent.class, event -> {
-            SteamAPI.shutdown();
-            isShutdown[0] = true;
-        });
+        //steam shutdown hook (fallback if JVM terminates without ApplicationCore.dispose)
+        Runtime.getRuntime().addShutdownHook(new Thread(this::shutdownSteam));
+    }
 
-        //steam shutdown hook
-        Runtime.getRuntime().addShutdownHook(new Thread(() -> {
-            if(!isShutdown[0]){
-                SteamAPI.shutdown();
-            }
-        }));
+    private synchronized void shutdownSteam(){
+        if(!steam || steamShutdown) return;
+        steamShutdown = true;
+        SteamAPI.shutdown();
+    }
+
+    @Override
+    public void dispose(){
+        super.dispose();
+        // Flush any dirty settings before notifying Steam of exit so saves/settings.bin is quiescent for AutoCloud.
+        if(Core.settings != null){
+            Core.settings.autosave();
+        }
+        shutdownSteam();
     }
 
     static void handleCrash(Throwable e){
@@ -520,6 +598,71 @@ public class DesktopLauncher extends ClientLauncher{
         }
 
         return super.getUUID();
+    }
+
+    @Override
+    public boolean isWindowInBackground(){
+        if(Core.app instanceof SdlApplication sdl){
+            long window = sdl.getWindow();
+            if(window != 0L){
+                int flags = SDL.SDL_GetWindowFlags(window);
+                return (flags & SDL.SDL_WINDOW_INPUT_FOCUS) == 0
+                    || (flags & (SDL.SDL_WINDOW_MINIMIZED | SDL.SDL_WINDOW_HIDDEN)) != 0;
+            }
+        }
+        return super.isWindowInBackground();
+    }
+
+    @Override
+    public void flashTaskbar(){
+        if(OS.isWindows){
+            if(!flashingTaskbar.compareAndSet(false, true)) return;
+            long pid = ProcessHandle.current().pid();
+            Thread t = new Thread(() -> {
+                try{
+                    String cs = "using System; using System.Runtime.InteropServices; public static class TaskbarFlash { "
+                        + "[StructLayout(LayoutKind.Sequential)] public struct FLASHWINFO { public uint cbSize; public IntPtr hwnd; public uint dwFlags; public uint uCount; public uint dwTimeout; } "
+                        + "public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam); "
+                        + "[DllImport(\"user32.dll\")] public static extern bool FlashWindowEx(ref FLASHWINFO pwfi); "
+                        + "[DllImport(\"user32.dll\")] public static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam); "
+                        + "[DllImport(\"user32.dll\")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId); "
+                        + "[DllImport(\"user32.dll\")] public static extern bool IsWindowVisible(IntPtr hWnd); "
+                        + "[DllImport(\"user32.dll\")] public static extern IntPtr GetWindow(IntPtr hWnd, uint uCmd); "
+                        + "public static void FlashPid(uint pid) { "
+                        + "IntPtr target = IntPtr.Zero; "
+                        + "EnumWindows((h, l) => { uint p; GetWindowThreadProcessId(h, out p); if (p == pid && IsWindowVisible(h) && GetWindow(h, 4) == IntPtr.Zero) { target = h; return false; } return true; }, IntPtr.Zero); "
+                        + "if (target == IntPtr.Zero) { try { target = System.Diagnostics.Process.GetProcessById((int)pid).MainWindowHandle; } catch {} } "
+                        + "if (target != IntPtr.Zero) { FLASHWINFO fi = new FLASHWINFO(); fi.cbSize = (uint)Marshal.SizeOf(typeof(FLASHWINFO)); fi.hwnd = target; fi.dwFlags = 15; fi.uCount = 0; fi.dwTimeout = 0; FlashWindowEx(ref fi); } "
+                        + "} }";
+                    String script = "Add-Type -TypeDefinition '" + cs + "'; [TaskbarFlash]::FlashPid(" + pid + ")";
+                    String encoded = Base64.getEncoder().encodeToString(script.getBytes(StandardCharsets.UTF_16LE));
+                    Process proc = new ProcessBuilder("powershell", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-EncodedCommand", encoded)
+                        .redirectErrorStream(true)
+                        .start();
+                    try(InputStream in = proc.getInputStream()){
+                        in.readAllBytes();
+                    }
+                    if(!proc.waitFor(5, TimeUnit.SECONDS)){
+                        proc.destroyForcibly();
+                    }
+                }catch(Throwable ignored){
+                }finally{
+                    flashingTaskbar.set(false);
+                }
+            }, "Taskbar Flash");
+            t.setDaemon(true);
+            t.start();
+        }else if(OS.isMac){
+            try{
+                if(java.awt.Taskbar.isTaskbarSupported()){
+                    java.awt.Taskbar tb = java.awt.Taskbar.getTaskbar();
+                    if(tb.isSupported(java.awt.Taskbar.Feature.USER_ATTENTION)){
+                        tb.requestUserAttention(true, false);
+                    }
+                }
+            }catch(Throwable ignored){
+            }
+        }
     }
 
     private static void message(String message){

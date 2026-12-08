@@ -12,7 +12,13 @@ abstract class TargetDummyComp implements Unitc, Healthc{
     @Override
     public void update(){
         if(building == null || (!building.isPayload() && !building.isValid())){
-            Call.unitDespawn(self()); //Don't despawn even if the building is on another team
+            if(mindustry.async.ParallelContext.isInParallelPass()){
+                mindustry.async.ParallelContext.defer(() -> {
+                    if(isAdded()) Call.unitDespawn(self()); //Don't despawn even if the building is on another team
+                });
+            }else{
+                Call.unitDespawn(self()); //Don't despawn even if the building is on another team
+            }
         }
     }
 

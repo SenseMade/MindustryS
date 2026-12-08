@@ -1,9 +1,11 @@
 package mindustry.world.blocks.defense.turrets;
 
 import arc.math.*;
+import arc.math.geom.*;
 import arc.struct.*;
 import arc.util.*;
 import arc.util.io.*;
+import mindustry.async.*;
 import mindustry.content.*;
 import mindustry.entities.bullet.*;
 import mindustry.gen.*;
@@ -115,10 +117,11 @@ public class ContinuousTurret extends Turret{
             //resulting length of the bullet (smoothed)
             float resultLength = Mathf.approachDelta(curLength, shootLength, aimChangeSpeed);
             //actual aim end point based on length
-            Tmp.v1.trns(rotation, lastLength = resultLength).add(x, y);
+            Vec2 v1 = ParallelContext.scratch().v1;
+            v1.trns(rotation, lastLength = resultLength).add(x, y);
 
-            entry.bullet.aimX = Tmp.v1.x;
-            entry.bullet.aimY = Tmp.v1.y;
+            entry.bullet.aimX = v1.x;
+            entry.bullet.aimY = v1.y;
             if(scaleDamageEfficiency){
                 entry.bullet.damage = entry.bullet.type.damage * Math.min(efficiency, 1f) * timeScale * entry.bullet.damageMultiplier();
             }
@@ -156,9 +159,10 @@ public class ContinuousTurret extends Turret{
                 bullets.add(new BulletEntry(bullet, offsetX, offsetY, angleOffset, 0f));
 
                 //make sure the length updates to the last set value
-                Tmp.v1.trns(rotation, shootY + lastLength).add(x, y);
-                bullet.aimX = Tmp.v1.x;
-                bullet.aimY = Tmp.v1.y;
+                Vec2 v1 = ParallelContext.scratch().v1;
+                v1.trns(rotation, shootY + lastLength).add(x, y);
+                bullet.aimX = v1.x;
+                bullet.aimY = v1.y;
             }
         }
 

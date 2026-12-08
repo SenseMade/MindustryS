@@ -127,7 +127,12 @@ public class BuildPayload implements Payload{
             0.0011f + Math.min(Mathf.clamp((z - prevZ)/100f, -0.0009f, 0.9f) + prevZ, Layer.flyingUnitLow - 1f)
         );
         build.tile = emptyTile;
-        build.payloadDraw();
+        if(renderer != null) renderer.instanced.pushSuppress();
+        try{
+            build.payloadDraw();
+        }finally{
+            if(renderer != null) renderer.instanced.popSuppress();
+        }
         Draw.zTransform();
         Draw.z(prevZ);
     }

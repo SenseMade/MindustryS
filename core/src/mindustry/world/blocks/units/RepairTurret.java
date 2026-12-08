@@ -9,6 +9,7 @@ import arc.struct.*;
 import arc.util.*;
 import arc.util.io.*;
 import mindustry.annotations.Annotations.*;
+import mindustry.async.*;
 import mindustry.content.*;
 import mindustry.entities.*;
 import mindustry.game.*;
@@ -204,7 +205,17 @@ public class RepairTurret extends Block{
                 float angle = Angles.angle(x, y, target.x + offset.x, target.y + offset.y);
                 if(Angles.angleDist(angle, rotation) < 30f){
                     healed = true;
-                    target.heal(repairSpeed * strength * edelta() * multiplier);
+                    float healAmount = repairSpeed * strength * edelta() * multiplier;
+                    if(ParallelContext.isInParallelPass()){
+                        final Unit healTarget = target;
+                        ParallelContext.defer(() -> {
+                            if(healTarget.isAdded() && !healTarget.dead()){
+                                healTarget.heal(healAmount);
+                            }
+                        });
+                    }else{
+                        target.heal(healAmount);
+                    }
                 }
                 rotation = Mathf.slerpDelta(rotation, angle, 0.5f * efficiency * timeScale);
             }
@@ -212,7 +223,6 @@ public class RepairTurret extends Block{
             strength = Mathf.lerpDelta(strength, healed ? 1f : 0f, 0.08f * Time.delta);
 
             if(timer(timerTarget, 20)){
-                rect.setSize(repairRadius * 2).setCenter(x, y);
                 target = Units.closest(team, x, y, repairRadius, Unit::damaged);
             }
         }

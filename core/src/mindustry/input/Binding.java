@@ -106,7 +106,10 @@ public class Binding{
     chatMode = KeyBind.add("chat_mode", KeyCode.tab),
     console = KeyBind.add("console", KeyCode.f8),
     debugHitboxes = KeyBind.add("debug_hitboxes", KeyCode.unset),
-    performanceMetrics = KeyBind.add("performance_metrics", KeyCode.unset)
+    performanceMetrics = KeyBind.add("performance_metrics", KeyCode.unset),
+
+    lockInfo = KeyBind.add("lock_info", KeyCode.altLeft, "fork_qol"),
+    quickLockInfo = KeyBind.add("quick_lock_info", KeyCode.mouseRight)
     ;
 
     //dummy static class initializer

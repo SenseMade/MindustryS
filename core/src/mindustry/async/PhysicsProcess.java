@@ -10,6 +10,7 @@ import mindustry.async.PhysicsProcess.PhysicsWorld.*;
 import mindustry.core.*;
 import mindustry.gen.*;
 
+import java.util.*;
 import java.util.concurrent.*;
 
 public class PhysicsProcess implements AsyncProcess{
@@ -170,6 +171,7 @@ public class PhysicsProcess implements AsyncProcess{
         private final Seq<PhysicsBody> seq = new Seq<>(PhysicsBody.class);
         private final Vec2 vec = new Vec2();
         private final Rand rand = new Rand();
+        private float[] deltaX = new float[0], deltaY = new float[0];
 
         public PhysicsWorld(Rect bounds){
             tree = new QuadTree<>(new Rect(bounds));
@@ -193,6 +195,11 @@ public class PhysicsProcess implements AsyncProcess{
 
             for(int iter = 0; iter < iterations; iter++){
                 tree.fill(bodies);
+
+                if(MultiCoreConfig.useParallelPhysics(bodySize) && !Vars.net.client()){
+                    updateParallel(bodyItems, bodySize);
+                    continue;
+                }
 
                 for(int i = 0; i < bodySize; i++){
                     bodyItems[i].collided = false;
@@ -248,6 +255,99 @@ public class PhysicsProcess implements AsyncProcess{
             }
 
             maxPhysicsTime = Math.max(maxPhysicsTime, Time.timeSinceNanos(begin));
+        }
+
+        private void updateParallel(PhysicsBody[] bodyItems, int bodySize){
+            if(deltaX.length < bodySize){
+                deltaX = new float[bodySize];
+                deltaY = new float[bodySize];
+            }else{
+                Arrays.fill(deltaX, 0, bodySize, 0f);
+                Arrays.fill(deltaY, 0, bodySize, 0f);
+            }
+
+            int slices = Math.min(MultiCoreConfig.workerThreads + 1, Math.max(2, bodySize / 32));
+            int chunk = bodySize / slices;
+            int rem = bodySize % slices;
+
+            CountDownLatch latch = new CountDownLatch(slices - 1);
+            int cursor = chunk + (rem > 0 ? 1 : 0);
+            int slice0End = cursor;
+
+            for(int s = 1; s < slices; s++){
+                final int start = cursor;
+                final int end = start + chunk + (s < rem ? 1 : 0);
+                final int seed = s + 1;
+                cursor = end;
+
+                Vars.mainExecutor.execute(() -> {
+                    try{
+                        computeSlice(bodyItems, start, end, seed);
+                    }finally{
+                        latch.countDown();
+                    }
+                });
+            }
+
+            computeSlice(bodyItems, 0, slice0End, 1);
+
+            try{
+                latch.await();
+            }catch(InterruptedException e){
+                Thread.currentThread().interrupt();
+            }
+
+            for(int i = 0; i < bodySize; i++){
+                PhysicsBody b = bodyItems[i];
+                b.x += deltaX[i];
+                b.y += deltaY[i];
+            }
+        }
+
+        private void computeSlice(PhysicsBody[] bodyItems, int start, int end, int seedBase){
+            Seq<PhysicsBody> localSeq = new Seq<>(PhysicsBody.class);
+            Vec2 localVec = new Vec2();
+            Rand localRand = new Rand(seedBase);
+
+            for(int i = start; i < end; i++){
+                PhysicsBody body = bodyItems[i];
+                if(!body.local) continue;
+
+                localSeq.size = 0;
+                tree.intersect(body.x - body.radius, body.y - body.radius, body.radius * 2, body.radius * 2, localSeq);
+                int size = localSeq.size;
+                var items = localSeq.items;
+
+                float accX = 0f, accY = 0f;
+                for(int j = 0; j < size; j++){
+                    PhysicsBody other = items[j];
+                    if(other == body) continue;
+
+                    float rs = body.radius + other.radius;
+                    float dx = body.x - other.x, dy = body.y - other.y;
+                    float dst2 = dx * dx + dy * dy;
+
+                    if(dst2 < rs * rs){
+                        float dst = Mathf.sqrt(dst2);
+                        localVec.set(dx, dy);
+
+                        if(localVec.isZero()){
+                            localVec.trns(localRand.random(360f), rs - dst);
+                        }else{
+                            localVec.setLength(rs - dst);
+                        }
+
+                        float ms = body.mass + other.mass;
+                        float m1 = other.mass / ms;
+
+                        accX += localVec.x * m1 / scl;
+                        accY += localVec.y * m1 / scl;
+                    }
+                }
+
+                deltaX[i] = accX;
+                deltaY[i] = accY;
+            }
         }
 
         public static class PhysicsBody implements QuadTreeObject{

@@ -16,6 +16,7 @@ import arc.struct.*;
 import arc.util.*;
 import arc.util.io.*;
 import mindustry.*;
+import mindustry.ai.types.*;
 import mindustry.annotations.Annotations.*;
 import mindustry.audio.*;
 import mindustry.content.*;
@@ -32,6 +33,7 @@ import mindustry.graphics.*;
 import mindustry.logic.*;
 import mindustry.type.*;
 import mindustry.ui.*;
+import mindustry.ui.fragments.*;
 import mindustry.world.*;
 import mindustry.world.blocks.ConstructBlock.*;
 import mindustry.world.blocks.*;
@@ -78,6 +80,8 @@ abstract class BuildingComp implements Posc, Teamc, Healthc, Buildingc, Timerc, 
 
     transient boolean enabled = true;
     transient @Nullable Building lastDisabler;
+    transient @Nullable Building lastLogicController;
+    transient float lastLogicControlTime = -1f;
 
     @Nullable PowerModule power;
     @Nullable ItemModule items;
@@ -107,6 +111,7 @@ abstract class BuildingComp implements Posc, Teamc, Healthc, Buildingc, Timerc, 
     //used only by the indexer
     transient boolean wasDamaged;
     transient int indexerBuildIndex, indexerBuildTypeIndex;
+    public transient int parallelBucket = -1, parallelIndex = -1;
 
     /** Sets this tile entity data to this and adds it if necessary. */
     public Building init(Tile tile, Team team, boolean shouldAdd, int rotation){
@@ -653,6 +658,10 @@ abstract class BuildingComp implements Posc, Teamc, Healthc, Buildingc, Timerc, 
 
     /** Call when nothing is happening to the entity. This increments the internal sleep timer. */
     public void sleep(){
+        if(mindustry.async.ParallelContext.isInParallelPass()){
+            mindustry.async.ParallelContext.defer(this::sleep);
+            return;
+        }
         sleepTime += Time.delta;
         if(!sleeping && sleepTime >= timeToSleep){
             remove();
@@ -665,6 +674,10 @@ abstract class BuildingComp implements Posc, Teamc, Healthc, Buildingc, Timerc, 
     public void noSleep(){
         sleepTime = 0f;
         if(sleeping){
+            if(mindustry.async.ParallelContext.isInParallelPass()){
+                mindustry.async.ParallelContext.defer(this::noSleep);
+                return;
+            }
             add();
             sleeping = false;
             sleepingEntities--;
@@ -1158,6 +1171,9 @@ abstract class BuildingComp implements Posc, Teamc, Healthc, Buildingc, Timerc, 
     /** Called when anything adjacent to this building is placed/removed, including itself. */
     public void onProximityUpdate(){
         noSleep();
+        if(block.parallelGroup == 3 && isAdded() && logic != null){
+            logic.onBuildingProximityChanged(self());
+        }
     }
 
     public void updatePowerGraph(){
@@ -1224,6 +1240,12 @@ abstract class BuildingComp implements Posc, Teamc, Healthc, Buildingc, Timerc, 
             float brcx = x + (block.size * tilesize / 2f) - (tilesize * multiplier / 2f);
             float brcy = y - (block.size * tilesize / 2f) + (tilesize * multiplier / 2f);
 
+            if(renderer != null && renderer.instanced.isActive()){
+                if(renderer.instanced.addBlockStatusPair(Core.atlas.white(), brcx, brcy, 5f * multiplier, 3f * multiplier, status().color, Lod.alpha2)){
+                    return;
+                }
+            }
+
             Draw.z(Layer.power + 1);
             Draw.color(Pal.gray, Lod.alpha2);
             Fill.square(brcx, brcy, 2.5f * multiplier, 45);
@@ -1237,7 +1259,11 @@ abstract class BuildingComp implements Posc, Teamc, Healthc, Buildingc, Timerc, 
         if(!block.drawCracks || !damaged() || block.size > BlockRenderer.maxCrackSize) return;
         int id = pos();
         TextureRegion region = renderer.blocks.cracks[block.size - 1][Mathf.clamp((int)((1f - healthf()) * BlockRenderer.crackRegions), 0, BlockRenderer.crackRegions-1)];
-        Draw.colorl(0.2f, 0.1f + (1f - healthf())* 0.6f);
+        float alpha = 0.1f + (1f - healthf()) * 0.6f;
+        if(renderer.instanced.isActive() && Math.abs(Draw.z() - Layer.blockCracks) < 0.001f){
+            if(renderer.instanced.addBlockCrack(region, x, y, (id % 4) * 90, 0.2f, 0.2f, 0.2f, alpha)) return;
+        }
+        Draw.colorl(0.2f, alpha);
         //TODO could be random, flipped, pseudorandom, etc
         Draw.rect(region, x, y, (id%4)*90);
         Draw.color();
@@ -1273,11 +1299,10 @@ abstract class BuildingComp implements Posc, Teamc, Healthc, Buildingc, Timerc, 
 
     /** Called only if {@link Block#drawDynamic} is true (on by default). */
     public void draw(){
-        if(block.variants == 0 || block.variantRegions == null){
-            Draw.rect(block.region, x, y, drawrot());
-        }else{
-            Draw.rect(block.variantRegions[Mathf.randomSeed(tile.pos(), 0, Math.max(0, block.variantRegions.length - 1))], x, y, drawrot());
-        }
+        TextureRegion reg = (block.variants == 0 || block.variantRegions == null)
+            ? block.region
+            : block.variantRegions[Mathf.randomSeed(tile.pos(), 0, Math.max(0, block.variantRegions.length - 1))];
+        Draw.rect(reg, x, y, drawrot());
 
         drawTeamTop();
     }
@@ -1332,8 +1357,12 @@ abstract class BuildingComp implements Posc, Teamc, Healthc, Buildingc, Timerc, 
     }
 
     public void drawTeam(){
+        float bx = x - block.size * tilesize / 2f + 4, by = y - block.size * tilesize / 2f + 4;
+        if(renderer != null && renderer.instanced.isActive() && Math.abs(Draw.z() - Layer.block) < 0.001f){
+            if(renderer.instanced.addBlockTeamBorder(bx, by, team.color)) return;
+        }
         Draw.color(team.color);
-        Draw.rect("block-border", x - block.size * tilesize / 2f + 4, y - block.size * tilesize / 2f + 4);
+        Draw.rect("block-border", bx, by);
         Draw.color();
     }
 
@@ -1561,16 +1590,26 @@ abstract class BuildingComp implements Posc, Teamc, Healthc, Buildingc, Timerc, 
     public void display(Table table){
         //display the block stuff
         //TODO duplicated code?
+        boolean showDetails = ForkQoL.canInspectBuilding(self(), player.team());
         table.table(t -> {
             t.left();
-            t.add(new Image(block.getDisplayIcon(tile))).scaling(Scaling.fit).size(8 * 4);
-            t.labelWrap(block.getDisplayName(tile)).left().width(190f).padLeft(5);
+            boolean showPowerIcon = showDetails && block.consPower != null && !block.consPower.buffered && ForkQoL.compactPowerDisplay;
+            PlacementFragment.addTargetHeaderRow(t, self(), h -> {
+                h.left();
+                h.add(new Image(block.getDisplayIcon(tile))).scaling(Scaling.fit).size(8 * 4);
+                var nameLabel = h.labelWrap(block.getDisplayName(tile)).left().width(showPowerIcon ? 146f : 170f).padLeft(5).growX().get();
+                if(ForkQoL.enemyHoverInfo && team != null){
+                    nameLabel.setColor(ForkQoL.hoverNameColor(team));
+                }
+            });
+            if(showPowerIcon){
+                t.add(block.consPower.buildIcon(self())).size(20f).center().right().padLeft(5f).padRight(2f);
+            }
         }).growX().left();
 
         table.row();
 
-        //only display everything else if the team is the same
-        if(team == player.team()){
+        if(showDetails){
             table.table(bars -> {
                 bars.defaults().growX().height(18f).pad(4);
 
@@ -1588,32 +1627,36 @@ abstract class BuildingComp implements Posc, Teamc, Healthc, Buildingc, Timerc, 
 
                 if(flowItems != null){
                     table.row();
-                    table.left();
+                    table.add(ConsumeBars.createItemFluxBar(self(), flowItems)).growX().height(18f).pad(4);
+                    table.row();
                     table.table(l -> {
-                        Bits current = new Bits();
+                        int[] lastVersion = {Integer.MIN_VALUE};
 
                         Runnable rebuild = () -> {
                             l.clearChildren();
                             l.left();
-                            for(Item item : content.items()){
-                                if(flowItems.hasFlowItem(item)){
-                                    l.image(item.uiIcon).scaling(Scaling.fit).padRight(3f);
-                                    l.label(() -> flowItems.getFlowRate(item) < 0 ? "..." : Strings.fixed(flowItems.getFlowRate(item), 1) + ps).color(Color.lightGray);
-                                    l.row();
-                                }
+                            var order = flowItems.flowOrder();
+                            lastVersion[0] = flowItems.flowOrderVersion();
+                            for(int i = 0; i < order.size; i++){
+                                Item item = order.get(i);
+                                l.image(item.uiIcon).scaling(Scaling.fit).padRight(3f);
+                                l.label(() -> {
+                                    float rate = flowItems.getFlowRate(item);
+                                    return rate < 0f ? "..." : Strings.fixed(rate, 1) + ps;
+                                }).color(Color.lightGray).left();
+                                l.label(() -> ConsumeBars.formatItemFluxPercent(flowItems.getFlowRate(item), flowItems.getTotalFlowRate()))
+                                    .color(Color.lightGray).right().expandX().padLeft(8f);
+                                l.row();
                             }
                         };
 
                         rebuild.run();
                         l.update(() -> {
-                            for(Item item : content.items()){
-                                if(flowItems.hasFlowItem(item) && !current.get(item.id)){
-                                    current.set(item.id);
-                                    rebuild.run();
-                                }
+                            if(flowItems.flowOrderVersion() != lastVersion[0]){
+                                rebuild.run();
                             }
                         });
-                    }).left();
+                    }).growX().padLeft(4f).padRight(4f);
                 }
 
                 if(liquids != null){
@@ -1647,19 +1690,90 @@ abstract class BuildingComp implements Posc, Teamc, Healthc, Buildingc, Timerc, 
                 }
             }
 
-            if(net.active() && lastAccessed != null){
+            if(team == player.team() && net.active() && lastAccessed != null){
                 table.row();
                 table.add(Core.bundle.format("lastaccessed", lastAccessed)).width(260f).wrap().left();
             }
+
+            table.row();
+            Table procTable = new Table();
+            Building[] lastCtrl = {null};
+            Runnable rebuildProc = () -> {
+                procTable.clearChildren();
+                Building ctrl = logicController();
+                lastCtrl[0] = ctrl;
+                if(ctrl == null){
+                    procTable.marginTop(0f);
+                    procTable.marginBottom(0f);
+                    return;
+                }
+                procTable.marginTop(2f);
+                procTable.marginBottom(5f);
+                PlacementFragment.addProcessorControlRow(procTable, this::logicController);
+            };
+            rebuildProc.run();
+            procTable.update(() -> {
+                if(lastCtrl[0] != logicController()){
+                    rebuildProc.run();
+                }
+            });
+            table.add(procTable).growX();
 
             table.marginBottom(-5);
         }
     }
 
+    public @Nullable Building logicController(){
+        if(lastLogicController != null && lastLogicController.isValid() && lastLogicControlTime >= 0f
+            && Time.time >= lastLogicControlTime && Time.time - lastLogicControlTime <= LogicAI.logicControlTimeout){
+            return lastLogicController;
+        }
+        if(!enabled && lastDisabler != null && lastDisabler.isValid()){
+            return lastDisabler;
+        }
+        return null;
+    }
+
     public void displayConsumption(Table table){
         table.left();
+        if(ForkQoL.consumeItemBars){
+            boolean anyBars = false;
+            boolean anyOther = false;
+            for(Consume cons : block.consumers){
+                if(cons.optional && cons.booster) continue;
+                if(ConsumeBars.shouldHideLiquidConsumptionIcon(block, cons)) continue;
+                if(cons instanceof ConsumeItems ||
+                    cons instanceof ConsumeItemDynamic ||
+                    cons instanceof ConsumePayloads ||
+                    cons instanceof ConsumePayloadDynamic){
+                    cons.build(self(), table);
+                    table.row();
+                    anyBars = true;
+                }else if(!(cons instanceof ConsumePower)){
+                    anyOther = true;
+                }
+            }
+            if(anyBars){
+                if(anyOther){
+                    table.table(icons -> {
+                        icons.left();
+                        for(Consume cons : block.consumers){
+                            if(cons.optional && cons.booster) continue;
+                            if(ConsumeBars.shouldHideLiquidConsumptionIcon(block, cons)) continue;
+                            if(cons instanceof ConsumeItems ||
+                                cons instanceof ConsumeItemDynamic ||
+                                cons instanceof ConsumePayloads ||
+                                cons instanceof ConsumePayloadDynamic) continue;
+                            cons.build(self(), icons);
+                        }
+                    }).left();
+                }
+                return;
+            }
+        }
         for(Consume cons : block.consumers){
             if(cons.optional && cons.booster) continue;
+            if(ConsumeBars.shouldHideLiquidConsumptionIcon(block, cons)) continue;
             cons.build(self(), table);
         }
     }
@@ -2248,6 +2362,10 @@ abstract class BuildingComp implements Posc, Teamc, Healthc, Buildingc, Timerc, 
 
     @Override
     public void killed(){
+        if(mindustry.async.ParallelContext.isInParallelPass()){
+            mindustry.async.ParallelContext.defer(this::killed);
+            return;
+        }
         dead = true;
         Events.fire(new BlockDestroyEvent(tile));
         onDestroyed();

@@ -43,7 +43,13 @@ abstract class FireComp implements Timedc, Posc, Syncc, Drawc{
         animation %= frames;
 
         if(!headless){
-            control.sound.loop(Sounds.loopFire, this, 0.07f);
+            if(mindustry.async.ParallelContext.isInParallelPass()){
+                mindustry.async.ParallelContext.defer(() -> {
+                    if(isAdded()) control.sound.loop(Sounds.loopFire, this, 0.07f);
+                });
+            }else{
+                control.sound.loop(Sounds.loopFire, this, 0.07f);
+            }
         }
 
         //faster updates -> disappears more quickly
@@ -55,7 +61,13 @@ abstract class FireComp implements Timedc, Posc, Syncc, Drawc{
         }
 
         if(time >= lifetime || tile == null || Float.isNaN(lifetime)){
-            remove();
+            if(mindustry.async.ParallelContext.isInParallelPass()){
+                mindustry.async.ParallelContext.defer(() -> {
+                    if(isAdded()) remove();
+                });
+            }else{
+                remove();
+            }
             return;
         }
 
@@ -76,27 +88,48 @@ abstract class FireComp implements Timedc, Posc, Syncc, Drawc{
             spreadTimer = 0f;
             Point2 p = Geometry.d4[Mathf.random(3)];
             Tile other = world.tile(tile.x + p.x, tile.y + p.y);
-            Fires.create(other);
+            if(mindustry.async.ParallelContext.isInParallelPass()){
+                mindustry.async.ParallelContext.defer(() -> Fires.create(other));
+            }else{
+                Fires.create(other);
+            }
         }
 
         if(flammability > 0 && (fireballTimer += Time.delta * Mathf.clamp(flammability / 10f, 0f, 0.5f)) >= fireballDelay){
             fireballTimer = 0f;
-            Bullets.fireball.createNet(Team.derelict, x, y, Mathf.random(360f), -1f, 1, 1);
+            float angle = Mathf.random(360f);
+            if(mindustry.async.ParallelContext.isInParallelPass()){
+                mindustry.async.ParallelContext.defer(() -> Bullets.fireball.createNet(Team.derelict, x, y, angle, -1f, 1, 1));
+            }else{
+                Bullets.fireball.createNet(Team.derelict, x, y, angle, -1f, 1, 1);
+            }
         }
 
         //apply damage to nearby units & building
         if((damageTimer += Time.delta) >= damageDelay){
             damageTimer = 0f;
-            Puddle p = Puddles.get(tile);
-            puddleFlammability = p != null ? p.getFlammability() / 3f : 0;
-
-            if(damage){
-                entity.damage(tileDamage);
+            if(mindustry.async.ParallelContext.isInParallelPass()){
+                mindustry.async.ParallelContext.defer(() -> {
+                    if(isAdded()) applyFireDamage();
+                });
+            }else{
+                applyFireDamage();
             }
-            Damage.damageUnits(null, tile.worldx(), tile.worldy(), tilesize, unitDamage,
-            unit -> !unit.isFlying() && !unit.isImmune(StatusEffects.burning),
-            unit -> unit.apply(StatusEffects.burning, 60 * 5));
         }
+    }
+
+    void applyFireDamage(){
+        if(tile == null) return;
+        Building entity = tile.build;
+        Puddle p = Puddles.get(tile);
+        puddleFlammability = p != null ? p.getFlammability() / 3f : 0;
+
+        if(entity != null){
+            entity.damage(tileDamage);
+        }
+        Damage.damageUnits(null, tile.worldx(), tile.worldy(), tilesize, unitDamage,
+        unit -> !unit.isFlying() && !unit.isImmune(StatusEffects.burning),
+        unit -> unit.apply(StatusEffects.burning, 60 * 5));
     }
 
     @Override

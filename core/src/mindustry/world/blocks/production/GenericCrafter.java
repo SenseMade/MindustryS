@@ -135,6 +135,9 @@ public class GenericCrafter extends Block{
         if(outputLiquids != null) hasLiquids = true;
 
         super.init();
+
+        if(craftEffect != null) craftEffect.assignDedupGroup(mindustry.entities.Effect.DedupGroup.SHOOT);
+        if(updateEffect != null) updateEffect.assignDedupGroup(mindustry.entities.Effect.DedupGroup.AMBIENT);
     }
 
     @Override
@@ -192,6 +195,9 @@ public class GenericCrafter extends Block{
 
         @Override
         public void draw(){
+            if(getClass() == GenericCrafterBuild.class && minfo.mod == null && drawer instanceof DrawMulti multi && multi.getClass() == DrawMulti.class && multi.tryDrawInstanced(this)){
+                return;
+            }
             drawer.draw(this);
         }
 

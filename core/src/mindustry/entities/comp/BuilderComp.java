@@ -76,6 +76,13 @@ abstract class BuilderComp implements Posc, Statusc, Teamc, Rotc{
     public void updateBuildLogic(){
         if(type.buildSpeed <= 0f) return;
 
+        if(mindustry.async.ParallelContext.isInParallelPass()){
+            mindustry.async.ParallelContext.defer(() -> {
+                if(isAdded()) updateBuildLogic();
+            });
+            return;
+        }
+
         if(!headless){
             //visual activity update
             if(lastActive != null && buildAlpha <= 0.01f){

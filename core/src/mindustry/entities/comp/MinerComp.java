@@ -68,6 +68,19 @@ abstract class MinerComp implements Itemsc, Posc, Teamc, Rotc, Drawc{
     public void update(){
         if(mineTile == null) return;
 
+        if(mindustry.async.ParallelContext.isInParallelPass()){
+            mindustry.async.ParallelContext.defer(() -> {
+                if(isAdded()) updateMining();
+            });
+            return;
+        }
+
+        updateMining();
+    }
+
+    void updateMining(){
+        if(mineTile == null) return;
+
         Building core = closestCore();
         Item item = getMineResult(mineTile);
 

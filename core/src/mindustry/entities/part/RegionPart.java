@@ -8,6 +8,8 @@ import arc.struct.*;
 import arc.util.*;
 import mindustry.graphics.*;
 
+import static mindustry.Vars.*;
+
 public class RegionPart extends DrawPart{
     protected PartParams childParam = new PartParams();
 
@@ -61,6 +63,107 @@ public class RegionPart extends DrawPart{
     }
 
     public RegionPart(){
+    }
+
+    private static boolean hasDefaultDrawMethod(RegionPart part){
+        if(part.getClass() == RegionPart.class) return true;
+        try{
+            return part.getClass().getMethod("draw", PartParams.class).getDeclaringClass() == RegionPart.class;
+        }catch(Throwable ignored){
+            return false;
+        }
+    }
+
+    public boolean canInstanceForTurret(){
+        return hasDefaultDrawMethod(this)
+            && blending == Blending.normal
+            && layer < 0f
+            && Math.abs(layerOffset) <= 0.01f
+            && !(under && layerOffset != 0f)
+            && outlineLayerOffset <= 0f
+            && originX == 0f && originY == 0f
+            && children.isEmpty();
+    }
+
+    public boolean isInstancedUnderTurret(){
+        return under || layerOffset < 0f;
+    }
+
+    public int maxInstancedPartSlots(){
+        return drawRegion && regions.length > 0 ? (mirror ? 2 : 1) : 0;
+    }
+
+    public boolean drawTurretInstanced(PartParams params){
+        float prog = progress.getClamp(params, clampProgress), sclProg = growProgress.getClamp(params, clampProgress);
+        float mx = moveX * prog, my = moveY * prog, mr = moveRot * prog + rotation,
+            gx = growX * sclProg, gy = growY * sclProg;
+
+        if(moves.size > 0){
+            for(int i = 0; i < moves.size; i++){
+                var move = moves.get(i);
+                float p = move.progress.getClamp(params, clampProgress);
+                mx += move.x * p;
+                my += move.y * p;
+                mr += move.rot * p;
+                gx += move.gx * p;
+                gy += move.gy * p;
+            }
+        }
+
+        int len = mirror && params.sideOverride == -1 ? 2 : 1;
+        float baseXscl = xScl + gx, baseYscl = yScl + gy;
+        boolean toUnder = isInstancedUnderTurret();
+        Color drawCol = color != null && colorTo != null
+            ? Tmp.c2.set(color).lerp(colorTo, prog)
+            : (color != null ? color : Color.white);
+        Color drawMix = mixColor != null && mixColorTo != null
+            ? Tmp.c3.set(mixColor).lerp(mixColorTo, prog)
+            : mixColor;
+
+        for(int s = 0; s < len; s++){
+            int i = params.sideOverride == -1 ? s : params.sideOverride;
+            var region = drawRegion && regions.length > 0 ? regions[Math.min(i, regions.length - 1)] : null;
+            float sign = (i == 0 ? 1 : -1) * params.sideMultiplier;
+            Tmp.v1.set((x + mx) * sign, y + my).rotateRadExact((params.rotation - 90) * Mathf.degRad);
+
+            float curXscl = baseXscl * sign;
+            float
+                rx = params.x + Tmp.v1.x,
+                ry = params.y + Tmp.v1.y,
+                rot = mr * sign + params.rotation - 90;
+
+            if(outline && drawRegion && outlines.length > 0){
+                var outReg = outlines[Math.min(i, regions.length - 1)];
+                if(!renderer.instanced.addTurretPartOutline(outReg, rx, ry, curXscl, baseYscl, rot)){
+                    Draw.z(Layer.turret + (under ? -0.0001f : 0f) + layerOffset + outlineLayerOffset);
+                    Draw.scl(curXscl, baseYscl);
+                    rect(outReg, rx, ry, rot);
+                    Draw.scl(1f, 1f);
+                    Draw.z(Layer.turret);
+                }
+            }
+
+            if(drawRegion && region != null && region.found()){
+                if(toUnder){
+                    renderer.instanced.addTurretPartUnder(region, rx, ry, curXscl, baseYscl, rot, drawCol, drawMix);
+                }else{
+                    renderer.instanced.addTurretPartOver(region, rx, ry, curXscl, baseYscl, rot, drawCol, drawMix);
+                }
+            }
+
+            if(heat != null && heat.found()){
+                float hprog = heatProgress.getClamp(params, clampProgress);
+                if(hprog * heatColor.a > 0.0001f){
+                    heatColor.write(Tmp.c1).a(hprog * heatColor.a);
+                    Draw.scl(curXscl, baseYscl);
+                    Drawf.additive(heat, Tmp.c1, 1f, rx, ry, rot, turretShading ? turretHeatLayer : Draw.z() + heatLayerOffset, originX, originY);
+                    Draw.scl(1f, 1f);
+                    if(heatLight) Drawf.light(rx, ry, light.found() ? light : heat, rot, Tmp.c1, heatLightOpacity * hprog);
+                }
+            }
+        }
+
+        return true;
     }
 
     @Override

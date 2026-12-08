@@ -43,9 +43,52 @@ public class SoundControl{
     protected Seq<SoundData> localData = new Seq<>();
 
     protected boolean wasPlaying;
+    protected int lastSoundBusId = -1;
+    protected float lastSoundBusVolume = -1f;
+    protected int lastMusicBusId = -1;
+    protected float lastMusicBusVolume = -1f;
     protected AudioFilter filter = new BiquadFilter(){{
         set(0, 500, 1);
     }};
+
+    public static final float VANILLA_AUDIO_FALLOFF = 16000f;
+    public static final float MAX_AUDIO_FALLOFF = 1_500_000f;
+    public static final float MAX_AUDIO_CAMERA_WIDTH = 3200f;
+    public static final float BALANCED_EDGE_REACH = 0.30f;
+    public static final float BALANCED_CENTER_TRIM = 0.50f;
+
+    public static float computeBalancedFalloff(float cameraWidth){
+        if(!ForkQoL.balancedAudio || Float.isNaN(cameraWidth) || cameraWidth <= 0f){
+            return VANILLA_AUDIO_FALLOFF;
+        }
+        float halfWidth = Math.min(cameraWidth, MAX_AUDIO_CAMERA_WIDTH) * 0.5f;
+        return Mathf.clamp(BALANCED_EDGE_REACH * halfWidth * halfWidth, VANILLA_AUDIO_FALLOFF, MAX_AUDIO_FALLOFF);
+    }
+
+    public static float computeSoundBusVolume(boolean inGame){
+        return computeSoundBusVolume(inGame, false);
+    }
+
+    public static float computeSoundBusVolume(boolean inGame, boolean mutedInBackground){
+        if(mutedInBackground) return 0f;
+        return (ForkQoL.balancedAudio && inGame) ? BALANCED_CENTER_TRIM : 1f;
+    }
+
+    public static float computeMusicBusVolume(boolean mutedInBackground){
+        return mutedInBackground ? 0f : 1f;
+    }
+
+    public static boolean shouldMuteInBackground(){
+        return ForkQoL.muteOnBackground && platform != null && platform.isWindowInBackground();
+    }
+
+    public static float compressAmbientVolume(float accumulatedVolume){
+        if(accumulatedVolume <= 0f || Float.isNaN(accumulatedVolume)) return 0f;
+        if(!ForkQoL.balancedAudio){
+            return Mathf.clamp(accumulatedVolume, 0f, 1f);
+        }
+        return Mathf.clamp(accumulatedVolume / (1f + 0.5f * accumulatedVolume), 0f, 1f);
+    }
 
     protected ObjectMap<Sound, SoundData> sounds = new ObjectMap<>();
 
@@ -73,6 +116,7 @@ public class SoundControl{
             //stop all in-game voices
             Core.audio.soundBus.stop();
             Core.audio.soundBus.play();
+            updateAudioBalance(state != null && state.isGame());
 
             launchingAmbientThread = false;
             if(ambientThread != null){
@@ -148,6 +192,8 @@ public class SoundControl{
             }
         }
 
+        updateAudioBalance(playing);
+
         Core.audio.setPaused(Core.audio.soundBus.id, state.isPaused());
 
         if(keepSilent){
@@ -189,6 +235,38 @@ public class SoundControl{
 
     public void keepSilent(){
         keepSilent = true;
+    }
+
+    public void refreshBackgroundMute(){
+        updateAudioBalance(state != null && state.isGame());
+    }
+
+    protected void updateAudioBalance(boolean playing){
+        if(Core.audio == null) return;
+        float camWidth = (playing && Core.camera != null) ? Core.camera.width : 0f;
+        Core.audio.falloff = playing ? computeBalancedFalloff(camWidth) : VANILLA_AUDIO_FALLOFF;
+
+        boolean mutedBg = shouldMuteInBackground();
+
+        if(Core.audio.soundBus != null){
+            float targetVol = computeSoundBusVolume(playing, mutedBg);
+            int busId = Core.audio.soundBus.id;
+            if(busId != lastSoundBusId || !Mathf.equal(targetVol, lastSoundBusVolume, 0.002f)){
+                Core.audio.soundBus.setVolume(targetVol);
+                lastSoundBusId = busId;
+                lastSoundBusVolume = targetVol;
+            }
+        }
+
+        if(Core.audio.musicBus != null){
+            float targetMusicVol = computeMusicBusVolume(mutedBg);
+            int musicBusId = Core.audio.musicBus.id;
+            if(musicBusId != lastMusicBusId || !Mathf.equal(targetMusicVol, lastMusicBusVolume, 0.002f)){
+                Core.audio.musicBus.setVolume(targetMusicVol);
+                lastMusicBusId = musicBusId;
+                lastMusicBusVolume = targetMusicVol;
+            }
+        }
     }
 
     public void playMusic(@Nullable Music music, boolean interrupt){
@@ -419,7 +497,8 @@ public class SoundControl{
         float avol = Core.settings.getInt("ambientvol", 100) / 100f;
 
         sounds.each((sound, data) -> {
-            data.curVolume = Mathf.lerpDelta(data.curVolume, data.volume * avol, 0.11f);
+            float targetVol = ForkQoL.balancedAudio ? compressAmbientVolume(data.totalVolume) : data.volume;
+            data.curVolume = Mathf.lerpDelta(data.curVolume, targetVol * avol, 0.11f);
 
             boolean play = data.curVolume > 0.01f;
             float pan = Mathf.zero(data.total, 0.0001f) ? 0f : sound.calcPan(data.sumX / data.total, data.sumY / data.total);

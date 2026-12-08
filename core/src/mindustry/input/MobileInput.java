@@ -402,7 +402,7 @@ public class MobileInput extends InputHandler implements GestureListener{
     @Override
     public void drawTop(){
         if(mode == schematicSelect){
-            drawSelection(lineStartX, lineStartY, lastLineX, lastLineY, Vars.maxSchematicSize);
+            drawSelection(lineStartX, lineStartY, lastLineX, lastLineY, 0);
         }else if(mode == rebuildSelect){
             drawRebuildSelection(lineStartX, lineStartY, lastLineX, lastLineY);
         }

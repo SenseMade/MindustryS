@@ -107,18 +107,28 @@ public class MendProjector extends Block{
                 float realRange = range + phaseHeat * phaseRangeBoost;
                 charge = 0f;
 
-                any = false;
-
-                indexer.eachBlock(this, realRange, b -> b.damaged() && !b.isHealSuppressed(), other -> {
-                    other.heal(other.maxHealth() * (healPercent + phaseHeat * phaseBoost) / 100f * efficiency);
-                    other.recentlyHealed();
-                    Fx.healBlockFull.at(other.x, other.y, other.block.size, baseColor, other.block);
-                    any = true;
-                });
-
-                if(any){
-                    mendSound.at(this, 1f + Mathf.range(0.1f), mendSoundVolume);
+                if(mindustry.async.ParallelContext.isInParallelPass()){
+                    mindustry.async.ParallelContext.defer(() -> {
+                        if(isValid()) pulseHeal(realRange);
+                    });
+                }else{
+                    pulseHeal(realRange);
                 }
+            }
+        }
+
+        void pulseHeal(float realRange){
+            any = false;
+
+            indexer.eachBlock(this, realRange, b -> b.damaged() && !b.isHealSuppressed(), other -> {
+                other.heal(other.maxHealth() * (healPercent + phaseHeat * phaseBoost) / 100f * efficiency);
+                other.recentlyHealed();
+                Fx.healBlockFull.at(other.x, other.y, other.block.size, baseColor, other.block);
+                any = true;
+            });
+
+            if(any){
+                mendSound.at(this, 1f + Mathf.range(0.1f), mendSoundVolume);
             }
         }
 
@@ -148,12 +158,27 @@ public class MendProjector extends Block{
 
             if(!Lod.l2) return;
 
-            Draw.color(baseColor, phaseColor, phaseHeat);
-            Draw.alpha(heat * Mathf.absin(Time.time, 50f / Mathf.PI2, 1f) * 0.5f * Lod.alpha2);
-            Draw.rect(topRegion, x, y);
-            Draw.alpha(Lod.alpha2);
-            Lines.stroke((2f * f + 0.2f) * heat);
-            Lines.square(x, y, Math.min(1f + (1f - f) * size * tilesize / 2f, size * tilesize/2f));
+            Color col = Tmp.c1.set(baseColor).lerp(phaseColor, phaseHeat);
+            float topAlpha = heat * Mathf.absin(Time.time, 50f / Mathf.PI2, 1f) * 0.5f * Lod.alpha2;
+            if(topAlpha >= 1f / 255f){
+                boolean instanced = renderer != null && renderer.instanced.isActive() && Math.abs(Draw.z() - Layer.block) < 0.001f
+                    && renderer.instanced.addBlockOverlay(topRegion, x, y, 0f, col.r, col.g, col.b, topAlpha);
+                if(!instanced){
+                    Draw.color(col, topAlpha);
+                    Draw.rect(topRegion, x, y);
+                }
+            }
+            float stroke = (2f * f + 0.2f) * heat;
+            if(stroke > 0.001f){
+                float rad = Math.min(1f + (1f - f) * size * tilesize / 2f, size * tilesize / 2f);
+                boolean sqInst = renderer != null && renderer.instanced.isActive() && Math.abs(Draw.z() - Layer.block) < 0.001f
+                    && renderer.instanced.addBlockOverlaySquare(arc.Core.atlas.white(), x, y, rad, stroke, col.r, col.g, col.b, Lod.alpha2);
+                if(!sqInst){
+                    Draw.color(col, Lod.alpha2);
+                    Lines.stroke(stroke);
+                    Lines.square(x, y, rad);
+                }
+            }
 
             Draw.reset();
         }

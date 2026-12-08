@@ -31,7 +31,13 @@ abstract class UnitTetherComp implements Unitc{
     @Override
     public void update(){
         if(spawner == null || !spawner.isValid() || spawner.team != team){
-            Call.unitDespawn(self());
+            if(mindustry.async.ParallelContext.isInParallelPass()){
+                mindustry.async.ParallelContext.defer(() -> {
+                    if(isAdded()) Call.unitDespawn(self());
+                });
+            }else{
+                Call.unitDespawn(self());
+            }
         }else{
             spawnerUnitId = spawner.id;
         }

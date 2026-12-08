@@ -5,6 +5,7 @@ import arc.func.*;
 import arc.graphics.*;
 import arc.input.*;
 import arc.scene.actions.*;
+import arc.scene.event.*;
 import arc.scene.ui.*;
 import arc.scene.ui.TextButton.*;
 import arc.scene.ui.layout.*;
@@ -31,6 +32,7 @@ public class LogicDialog extends BaseDialog{
     boolean privileged;
     @Nullable LExecutor executor;
     GlobalVarsDialog globalsDialog = new GlobalVarsDialog();
+    LogicAutocomplete autocomplete;
     boolean wasRows, wasPortrait, forceRestart;
 
     public LogicDialog(){
@@ -39,7 +41,21 @@ public class LogicDialog extends BaseDialog{
         clearChildren();
 
         canvas = new LCanvas();
+        autocomplete = new LogicAutocomplete(this, canvas);
+        canvas.autocomplete = autocomplete;
         shouldPause = true;
+
+        addCaptureListener(new InputListener(){
+            @Override
+            public boolean keyDown(InputEvent event, KeyCode keycode){
+                return autocomplete.handleKeyDown(event, keycode);
+            }
+
+            @Override
+            public boolean keyTyped(InputEvent event, char character){
+                return autocomplete.handleKeyTyped(event, character);
+            }
+        });
 
         addCloseListener();
 
@@ -48,7 +64,10 @@ public class LogicDialog extends BaseDialog{
             wasRows = LCanvas.isCompact();
             wasPortrait = Core.graphics.isPortrait();
         });
-        hidden(() -> consumer.get(canvas.save()));
+        hidden(() -> {
+            autocomplete.hide();
+            consumer.get(canvas.save());
+        });
         onResize(() -> {
             if(wasRows != LCanvas.isCompact() || wasPortrait != Core.graphics.isPortrait()){
                 setup();
@@ -347,6 +366,7 @@ public class LogicDialog extends BaseDialog{
     }
 
     public void show(String code, LExecutor executor, boolean privileged, Cons<String> modified){
+        autocomplete.hide();
         this.executor = executor;
         this.privileged = privileged;
         this.forceRestart = false;

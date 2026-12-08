@@ -112,6 +112,9 @@ public class PowerGenerator extends PowerDistributor{
 
         @Override
         public void draw(){
+            if(minfo.mod == null && drawer instanceof DrawMulti multi && multi.getClass() == DrawMulti.class && multi.tryDrawInstanced(this)){
+                return;
+            }
             drawer.draw(this);
         }
 

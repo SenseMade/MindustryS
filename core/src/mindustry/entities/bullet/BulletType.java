@@ -2,6 +2,7 @@ package mindustry.entities.bullet;
 
 import arc.*;
 import arc.audio.*;
+import arc.func.*;
 import arc.graphics.*;
 import arc.graphics.g2d.*;
 import arc.math.*;
@@ -11,6 +12,7 @@ import arc.util.*;
 import mindustry.*;
 import mindustry.ai.types.*;
 import mindustry.annotations.Annotations.*;
+import mindustry.async.*;
 import mindustry.content.*;
 import mindustry.ctype.*;
 import mindustry.entities.*;
@@ -71,6 +73,8 @@ public class BulletType extends Content implements Cloneable{
     public float optimalLifeFract = 0f;
     /** Z layer to drawn on. */
     public float layer = Layer.bullet;
+    /** Cached classification for {@link mindustry.async.ParallelBulletUpdater}: -1 = unknown, 0 = sequential tail, 1 = parallel-safe. */
+    public transient byte parallelUpdateSafe = -1;
     /** Effect shown on direct hit. */
     public Effect hitEffect = Fx.hitBulletSmall;
     /** Effect shown when bullet despawns. */
@@ -786,34 +790,36 @@ public class BulletType extends Content implements Cloneable{
         }
 
         if(circleShooter && b.owner instanceof Healthc h && h.isValid()){
-            Tmp.v1.set(h).sub(b);
-            Tmp.v1.rotate(90f * Mathf.lerp(0f, 1f, 1f - Mathf.clamp((Tmp.v1.len() - circleShooterRadius) / circleShooterRadiusSmooth)));
-            b.vel.add(Tmp.v1.limit(speed * circleShooterRotateSpeed * Time.delta)).limit(speed);
+            Vec2 v1 = mindustry.async.ParallelContext.scratch().v1;
+            v1.set(h).sub(b);
+            v1.rotate(90f * Mathf.lerp(0f, 1f, 1f - Mathf.clamp((v1.len() - circleShooterRadius) / circleShooterRadiusSmooth)));
+            b.vel.add(v1.limit(speed * circleShooterRotateSpeed * Time.delta)).limit(speed);
         }
     }
 
     public void updateTrailEffects(Bullet b){
         boolean canSpawn = trailMinVelocity <= 0f || b.vel.len2() >= trailMinVelocity * trailMinVelocity;
+        Vec2 v1 = mindustry.async.ParallelContext.scratch().v1;
 
         if(trailChance > 0 && canSpawn){
             if(Mathf.chanceDelta(trailChance)){
                 if(trailSpread > 0){
-                    Tmp.v1.rnd(Mathf.random(trailSpread));
+                    v1.rnd(Mathf.random(trailSpread));
                 }else{
-                    Tmp.v1.setZero();
+                    v1.setZero();
                 }
-                trailEffect.at(b.x + Tmp.v1.x, b.y + Tmp.v1.y, trailRotation ? b.rotation() : trailParam, trailColor);
+                trailEffect.at(b.x + v1.x, b.y + v1.y, trailRotation ? b.rotation() : trailParam, trailColor);
             }
         }
 
         if(trailInterval > 0f && canSpawn){
             if(b.timer(0, trailInterval)){
                 if(trailSpread > 0){
-                    Tmp.v1.rnd(Mathf.random(trailSpread));
+                    v1.rnd(Mathf.random(trailSpread));
                 }else{
-                    Tmp.v1.setZero();
+                    v1.setZero();
                 }
-                trailEffect.at(b.x + Tmp.v1.x, b.y + Tmp.v1.y, trailRotation ? b.rotation() : trailParam, trailColor);
+                trailEffect.at(b.x + v1.x, b.y + v1.y, trailRotation ? b.rotation() : trailParam, trailColor);
             }
         }
     }
@@ -865,6 +871,16 @@ public class BulletType extends Content implements Cloneable{
 
         drawSize = Math.max(drawSize, trailLength * speed * 2f);
         range = calculateRange();
+
+        if(chargeEffect != null) chargeEffect.assignDedupGroup(mindustry.entities.Effect.DedupGroup.NONE);
+        if(healEffect != null) healEffect.assignDedupGroup(mindustry.entities.Effect.DedupGroup.NONE);
+        if(shootEffect != null) shootEffect.assignDedupGroup(mindustry.entities.Effect.DedupGroup.SHOOT);
+        if(smokeEffect != null) smokeEffect.assignDedupGroup(mindustry.entities.Effect.DedupGroup.AMBIENT);
+        if(hitEffect != null) hitEffect.assignDedupGroup(mindustry.entities.Effect.DedupGroup.HIT);
+        if(trailEffect != null) trailEffect.assignDedupGroup(mindustry.entities.Effect.DedupGroup.AMBIENT);
+        if(despawnEffect != null){
+            despawnEffect.assignDedupGroup(despawnEffect.clip >= 60f ? mindustry.entities.Effect.DedupGroup.EXPLOSION : mindustry.entities.Effect.DedupGroup.HIT);
+        }
     }
 
     @Override
@@ -921,10 +937,24 @@ public class BulletType extends Content implements Cloneable{
         return create(owner, shooter, team, x, y, angle, damage, velocityScl, lifetimeScl, data, mover, aimX, aimY, null);
     }
 
+    public void createDeferredOrNow(
+        @Nullable Entityc owner, @Nullable Entityc shooter, Team team, float x, float y, float angle, float damage, float velocityScl,
+        float lifetimeScl, Object data, @Nullable Mover mover, float aimX, float aimY, @Nullable Teamc target, @Nullable Cons<Bullet> onCreated
+    ){
+        if(ParallelContext.tryDeferBullet(this, owner, shooter, team, x, y, angle, damage, velocityScl, lifetimeScl, data, mover, aimX, aimY, target, onCreated)){
+            return;
+        }
+        Bullet b = create(owner, shooter, team, x, y, angle, damage, velocityScl, lifetimeScl, data, mover, aimX, aimY, target);
+        if(onCreated != null) onCreated.get(b);
+    }
+
     public @Nullable Bullet create(
         @Nullable Entityc owner, @Nullable Entityc shooter, Team team, float x, float y, float angle, float damage, float velocityScl,
         float lifetimeScl, Object data, @Nullable Mover mover, float aimX, float aimY, @Nullable Teamc target
     ){
+        if(ParallelContext.tryDeferBullet(this, owner, shooter, team, x, y, angle, damage, velocityScl, lifetimeScl, data, mover, aimX, aimY, target, null)){
+            return null;
+        }
         angle += angleOffset + Mathf.range(randomAngleOffset);
 
         if(!Mathf.chance(createChance)) return null;

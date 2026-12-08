@@ -164,26 +164,53 @@ public class DirectionBridge extends Block{
     }
 
     public void drawBridge(int rotation, float x1, float y1, float x2, float y2, @Nullable Color liquidColor){
-        Draw.alpha(Renderer.bridgeOpacity);
         float
+        alpha = Renderer.bridgeOpacity,
         angle = Angles.angle(x1, y1, x2, y2),
         cx = (x1 + x2)/2f,
         cy = (y1 + y2)/2f,
         len = Math.max(Math.abs(x1 - x2), Math.abs(y1 - y2)) - size * tilesize;
 
+        if(renderer != null && renderer.instanced.isActive() && Math.abs(Draw.z() - (Layer.power - 1f)) < 0.001f){
+            boolean ok = renderer.instanced.addDirectionBridge(bridgeRegion, cx, cy, len, bridgeRegion.height * bridgeRegion.scl(), angle, 1f, 1f, 1f, alpha);
+            if(ok && liquidColor != null){
+                ok = renderer.instanced.addDirectionBridge(bridgeLiquidRegion, cx, cy, len, bridgeLiquidRegion.height * bridgeLiquidRegion.scl(), angle,
+                    liquidColor.r, liquidColor.g, liquidColor.b, liquidColor.a * alpha);
+            }
+            if(ok && bridgeBotRegion.found()){
+                ok = renderer.instanced.addDirectionBridge(bridgeBotRegion, cx, cy, len, bridgeBotRegion.height * bridgeBotRegion.scl(), angle,
+                    0.4f, 0.4f, 0.4f, 0.4f * alpha);
+            }
+            if(ok){
+                if(Lod.l1){
+                    float aa = alpha * Lod.alpha1;
+                    for(float i = 6f; i <= len + size * tilesize - 5f; i += 5f){
+                        float ax = x1 + Geometry.d4x(rotation) * i, ay = y1 + Geometry.d4y(rotation) * i;
+                        if(!renderer.instanced.addDirectionBridgeRegion(arrowRegion, ax, ay, angle, 1f, 1f, 1f, aa)){
+                            Draw.alpha(aa);
+                            Draw.rect(arrowRegion, ax, ay, angle);
+                        }
+                    }
+                }
+                Draw.reset();
+                return;
+            }
+        }
+
+        Draw.alpha(alpha);
         Draw.rect(bridgeRegion, cx, cy, len, bridgeRegion.height * bridgeRegion.scl(), angle);
         if(liquidColor != null){
-            Draw.color(liquidColor, liquidColor.a * Renderer.bridgeOpacity);
+            Draw.color(liquidColor, liquidColor.a * alpha);
             Draw.rect(bridgeLiquidRegion, cx, cy, len, bridgeLiquidRegion.height * bridgeLiquidRegion.scl(), angle);
             Draw.color();
-            Draw.alpha(Renderer.bridgeOpacity);
+            Draw.alpha(alpha);
         }
         if(bridgeBotRegion.found()){
-            Draw.color(0.4f, 0.4f, 0.4f, 0.4f * Renderer.bridgeOpacity);
+            Draw.color(0.4f, 0.4f, 0.4f, 0.4f * alpha);
             Draw.rect(bridgeBotRegion, cx, cy, len, bridgeBotRegion.height * bridgeBotRegion.scl(), angle);
             Draw.reset();
         }
-        Draw.alpha(Renderer.bridgeOpacity);
+        Draw.alpha(alpha);
 
         if(Lod.l1){
             Draw.alpha(Lod.alpha1);

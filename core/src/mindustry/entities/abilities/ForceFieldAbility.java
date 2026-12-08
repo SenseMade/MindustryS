@@ -148,7 +148,7 @@ public class ForceFieldAbility extends Ability{
 
     @Override
     public void displayBars(Unit unit, Table bars){
-        bars.add(new Bar("stat.shieldhealth", Pal.accent, () -> unit.shield / scaledMax(unit))).row();
+        bars.add(ConsumeBars.createAbilityShieldBar(() -> unit.shield, () -> scaledMax(unit))).row();
     }
 
     @Override

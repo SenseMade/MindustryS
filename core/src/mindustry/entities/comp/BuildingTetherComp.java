@@ -17,7 +17,13 @@ abstract class BuildingTetherComp implements Unitc{
     @Override
     public void update(){
         if(building == null || !building.isValid() || building.team != team){
-            Call.unitDespawn(self());
+            if(mindustry.async.ParallelContext.isInParallelPass()){
+                mindustry.async.ParallelContext.defer(() -> {
+                    if(isAdded()) Call.unitDespawn(self());
+                });
+            }else{
+                Call.unitDespawn(self());
+            }
         }
     }
 }

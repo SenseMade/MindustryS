@@ -2,6 +2,7 @@ package mindustry.world.consumers;
 
 import arc.func.*;
 import arc.scene.ui.layout.*;
+import mindustry.core.*;
 import mindustry.gen.*;
 import mindustry.type.*;
 import mindustry.ui.*;
@@ -26,7 +27,7 @@ public class ConsumeItemDynamic extends Consume{
     public void build(Building build, Table table){
         ItemStack[][] current = {items.get(build)};
 
-        table.table(cont -> {
+        var cell = table.table(cont -> {
             table.update(() -> {
                 if(current[0] != items.get(build)){
                     rebuild(build, cont);
@@ -36,10 +37,17 @@ public class ConsumeItemDynamic extends Consume{
 
             rebuild(build, cont);
         });
+        if(ForkQoL.consumeItemBars){
+            cell.growX();
+        }
     }
 
     private void rebuild(Building build, Table table){
         table.clear();
+        if(ForkQoL.consumeItemBars){
+            ConsumeBars.buildItems(table, build, items.get(build), multiplier);
+            return;
+        }
         int i = 0;
 
         for(ItemStack stack : items.get(build)){

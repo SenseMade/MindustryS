@@ -3,6 +3,7 @@ package mindustry.ai.types;
 import arc.struct.*;
 import arc.util.*;
 import mindustry.ai.*;
+import mindustry.async.*;
 import mindustry.entities.*;
 import mindustry.entities.units.*;
 import mindustry.game.Teams.*;
@@ -41,6 +42,15 @@ public class BuilderAI extends AIController{
         if(rebuildPeriod == defaultRebuildPeriod && unit.team.rules().buildAi){
             rebuildPeriod = 10f;
         }
+    }
+
+    @Override
+    public void updateUnit(){
+        if(ParallelContext.isInParallelPass()){
+            ParallelContext.defer(super::updateUnit);
+            return;
+        }
+        super.updateUnit();
     }
 
     @Override

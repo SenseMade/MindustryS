@@ -90,7 +90,7 @@ abstract class MechComp implements Posc, Hitboxc, Unitc, Mechc, ElevationMovec{
     @Replace
     public void rotateMove(Vec2 vec){
         //mechs use baseRotation to rotate, not rotation.
-        moveAt(Tmp.v2.trns(baseRotation, vec.len()));
+        moveAt(mindustry.async.ParallelContext.scratch().v2.trns(baseRotation, vec.len()));
 
         if(!vec.isZero()){
             baseRotation = Angles.moveToward(baseRotation, vec.angle(), type.rotateSpeed * Math.max(Time.delta, 1));

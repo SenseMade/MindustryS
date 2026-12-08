@@ -81,6 +81,7 @@ public class ForceProjector extends Block{
         ambientSound = Sounds.loopShield;
         ambientSoundVolume = 0.1f;
         flags = EnumSet.of(BlockFlag.shield);
+        drawCached = true;
 
         if(consumeCoolant){
             consume(coolantConsumer = new ConsumeCoolant(coolantConsumption)).boost().update(false);
@@ -243,9 +244,18 @@ public class ForceProjector extends Block{
                 broken = true;
                 buildup = shieldHealth;
                 shieldBreakEffect.at(x, y, realRadius(), team.color, block);
-                breakSound.at(x, y);
-                if(team != state.rules.defaultTeam){
-                    Events.fire(Trigger.forceProjectorBreak);
+                if(mindustry.async.ParallelContext.isInParallelPass()){
+                    mindustry.async.ParallelContext.defer(() -> {
+                        breakSound.at(x, y);
+                        if(team != state.rules.defaultTeam){
+                            Events.fire(Trigger.forceProjectorBreak);
+                        }
+                    });
+                }else{
+                    breakSound.at(x, y);
+                    if(team != state.rules.defaultTeam){
+                        Events.fire(Trigger.forceProjectorBreak);
+                    }
                 }
             }
 
@@ -253,7 +263,15 @@ public class ForceProjector extends Block{
                 hit -= 1f / 5f * Time.delta;
             }
 
-            deflectBullets();
+            if(mindustry.async.ParallelContext.isInParallelPass()){
+                if(!broken && !Groups.bullet.isEmpty() && realRadius() > 0f){
+                    mindustry.async.ParallelContext.defer(() -> {
+                        if(isValid()) deflectBullets();
+                    });
+                }
+            }else{
+                deflectBullets();
+            }
         }
 
         public void deflectBullets(){
@@ -289,17 +307,25 @@ public class ForceProjector extends Block{
         }
 
         @Override
-        public void draw(){
+        public void drawCached(){
             super.draw();
+        }
 
+        @Override
+        public void draw(){
             if(buildup > 0f){
-                Draw.alpha(buildup / shieldHealth * 0.75f);
-                Draw.z(Layer.blockAdditive);
-                Draw.blend(Blending.additive);
-                Draw.rect(topRegion, x, y);
-                Draw.blend();
-                Draw.z(Layer.block);
-                Draw.reset();
+                float alpha = buildup / shieldHealth * 0.75f;
+                if(alpha >= 1f / 255f && renderer != null && renderer.instanced.isActive() && renderer.instanced.addBlockAdditive(topRegion, x, y, 0f, 1f, 1f, 1f, alpha)){
+                    //instanced
+                }else{
+                    Draw.alpha(alpha);
+                    Draw.z(Layer.blockAdditive);
+                    Draw.blend(Blending.additive);
+                    Draw.rect(topRegion, x, y);
+                    Draw.blend();
+                    Draw.z(Layer.block);
+                    Draw.reset();
+                }
             }
 
             drawShield();

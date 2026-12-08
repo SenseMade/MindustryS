@@ -11,6 +11,7 @@ import arc.struct.*;
 import arc.util.*;
 import mindustry.*;
 import mindustry.content.*;
+import mindustry.core.*;
 import mindustry.game.EventType.*;
 import mindustry.game.*;
 import mindustry.game.Teams.*;
@@ -40,6 +41,8 @@ public class BlockRenderer{
     private IntSeq chunksToDraw = new IntSeq();
     private IntSet chunksToDrawSet = new IntSet();
     private Seq<Tile> tileview = new Seq<>(false, initialRequests, Tile.class);
+    private int[] blockSortCounts = new int[0];
+    private Tile[] tileviewScratch = new Tile[0];
     private Seq<Building> tileExtraCachedView = new Seq<>(false, initialRequests, Building.class);
     private Seq<Building> tileWithConsumerView = new Seq<>(false, initialRequests, Building.class);
     private Seq<Tile> lightview = new Seq<>(false, initialRequests, Tile.class);
@@ -57,11 +60,10 @@ public class BlockRenderer{
     private IntSet darkEvents = new IntSet();
     private IntSet procLinks = new IntSet(), procLights = new IntSet();
 
-    private BlockQuadtree blockTree = new BlockQuadtree(new Rect(0, 0, 1, 1));
-    private BlockQuadtree blockCachedTree = new BlockQuadtree(new Rect(0, 0, 1, 1));
-    private BlockLightQuadtree blockLightTree = new BlockLightQuadtree(new Rect(0, 0, 1, 1));
-    private OverlayQuadtree overlayTree = new OverlayQuadtree(new Rect(0, 0, 1, 1));
-    private FloorQuadtree floorTree = new FloorQuadtree(new Rect(0, 0, 1, 1));
+    private TileSpatialIndex blockTree = new TileSpatialIndex(1, 1, TileSpatialIndex.MODE_BLOCK);
+    private TileSpatialIndex blockLightTree = new TileSpatialIndex(1, 1, TileSpatialIndex.MODE_BLOCK_LIGHT);
+    private TileSpatialIndex overlayTree = new TileSpatialIndex(1, 1, TileSpatialIndex.MODE_OVERLAY);
+    private TileSpatialIndex floorTree = new TileSpatialIndex(1, 1, TileSpatialIndex.MODE_FLOOR);
 
     private CacheChunk[][] cacheChunks;
     private CacheBatch cbatch = new CacheBatch(null);
@@ -113,9 +115,6 @@ public class BlockRenderer{
             if(indexBlock(event.tile)){
                 blockTree.remove(event.tile);
                 blockLightTree.remove(event.tile);
-            }
-            if(indexBlockCached(event.tile)){
-                blockCachedTree.remove(event.tile);
             }
             if(indexFloor(event.tile)) floorTree.remove(event.tile);
             if(indexOverlay(event.tile)) overlayTree.remove(event.tile);
@@ -199,29 +198,32 @@ public class BlockRenderer{
             batch = cbatch;
             Team pteam = player.team();
             chunk.lastSeenTeam = pteam;
-            int x1 = cx * chunkSize, y1 = cy * chunkSize, x2 = x1 + chunkSize, y2 = y1 + chunkSize;
+            int x1 = cx * chunkSize, y1 = cy * chunkSize;
+            int maxX = Math.min(x1 + chunkSize, world.width()), maxY = Math.min(y1 + chunkSize, world.height());
 
-            blockCachedTree.intersect(cx * chunkSize * tilesize, cy * chunkSize * tilesize, chunkSize * tilesize, chunkSize * tilesize, tile -> {
-                //only draw blocks strictly inside the chunk
-                if(!(tile.x >= x1 && tile.x < x2 && tile.y >= y1 && tile.y < y2) || !tile.block().drawCached || tile.block().buildingCacheLayer.ordinal() != layer) return;
+            for(int ty = y1; ty < maxY; ty++){
+                for(int tx = x1; tx < maxX; tx++){
+                    Tile tile = world.rawTile(tx, ty);
+                    if(!tile.isCenter() || !tile.block().drawCached || tile.block().buildingCacheLayer.ordinal() != layer || ForkQoL.shouldHideDecorativeBlock(tile.block())) continue;
 
-                Block block = tile.block();
-                Building build = tile.build;
+                    Block block = tile.block();
+                    Building build = tile.build;
 
-                boolean visible = (build == null || !build.inFogTo(pteam));
+                    boolean visible = (build == null || !build.inFogTo(pteam));
 
-                if(visible || build.wasVisible){
-                    block.drawBaseCached(tile);
-                    Draw.reset();
-                    Draw.z(Layer.block);
-
-                    if(build != null && build.team != pteam && build.block.drawTeamOverlay){
-                        build.drawTeam();
+                    if(visible || build.wasVisible){
+                        block.drawBaseCached(tile);
+                        Draw.reset();
                         Draw.z(Layer.block);
+
+                        if(build != null && build.team != pteam && build.block.drawTeamOverlay){
+                            build.drawTeam();
+                            Draw.z(Layer.block);
+                        }
+                        Draw.reset();
                     }
-                    Draw.reset();
                 }
-            });
+            }
         }finally{
             Draw.flush();
             batch = lastBatch;
@@ -233,11 +235,10 @@ public class BlockRenderer{
     }
 
     public void reload(){
-        blockTree = new BlockQuadtree(new Rect(0, 0, world.unitWidth(), world.unitHeight()));
-        blockCachedTree = new BlockQuadtree(new Rect(0, 0, world.unitWidth(), world.unitHeight()));
-        blockLightTree = new BlockLightQuadtree(new Rect(0, 0, world.unitWidth(), world.unitHeight()));
-        overlayTree = new OverlayQuadtree(new Rect(0, 0, world.unitWidth(), world.unitHeight()));
-        floorTree = new FloorQuadtree(new Rect(0, 0, world.unitWidth(), world.unitHeight()));
+        blockTree = new TileSpatialIndex(world.width(), world.height(), TileSpatialIndex.MODE_BLOCK);
+        blockLightTree = new TileSpatialIndex(world.width(), world.height(), TileSpatialIndex.MODE_BLOCK_LIGHT);
+        overlayTree = new TileSpatialIndex(world.width(), world.height(), TileSpatialIndex.MODE_OVERLAY);
+        floorTree = new TileSpatialIndex(world.width(), world.height(), TileSpatialIndex.MODE_FLOOR);
 
         for(var arr : caches){
             for(SpriteCache cache : arr){
@@ -275,7 +276,7 @@ public class BlockRenderer{
                 tile.build.wasVisible = true;
             }
 
-            if(tile.block().displayShadow(tile) && (tile.build == null || tile.build.wasVisible)){
+            if(tile.block().displayShadow(tile) && (tile.build == null || tile.build.wasVisible) && !ForkQoL.shouldHideDecorativeBlock(tile.block())){
                 Fill.rect(tile.x + 0.5f, tile.y + 0.5f, 1, 1);
             }
         }
@@ -296,7 +297,7 @@ public class BlockRenderer{
         Draw.color(blendShadowColor);
 
         for(Tile tile : world.tiles){
-            if(tile.block().displayShadow(tile) && (tile.build == null || tile.build.wasVisible) && !(ignoreBuildings && !tile.block().isStatic()) && !(ignoreTerrain && tile.block().isStatic())){
+            if(tile.block().displayShadow(tile) && (tile.build == null || tile.build.wasVisible) && !ForkQoL.shouldHideDecorativeBlock(tile.block()) && !(ignoreBuildings && !tile.block().isStatic()) && !(ignoreTerrain && tile.block().isStatic())){
                 Fill.rect(tile.x + 0.5f, tile.y + 0.5f, 1, 1);
             }
         }
@@ -377,10 +378,6 @@ public class BlockRenderer{
         return tile.isCenter() && block != Blocks.air && block.cacheLayer == CacheLayer.normal;
     }
 
-    boolean indexBlockCached(Tile tile){
-        return tile.isCenter() && tile.block().drawCached;
-    }
-
     boolean indexOverlay(Tile tile){
         return !tile.block().obstructsLight && tile.overlay().emitLight && world.getDarkness(tile.x, tile.y) < 3;
     }
@@ -392,10 +389,11 @@ public class BlockRenderer{
     void recordIndex(Tile tile){
         if(indexBlock(tile)){
             blockTree.insert(tile);
-            blockLightTree.insert(tile);
+            if(tile.block().emitLight){
+                blockLightTree.insert(tile);
+            }
         }
 
-        if(indexBlockCached(tile)) blockCachedTree.insert(tile);
         if(indexOverlay(tile)) overlayTree.insert(tile);
         if(indexFloor(tile)) floorTree.insert(tile);
     }
@@ -487,7 +485,7 @@ public class BlockRenderer{
             for(Tile tile : shadowEvents){
                 if(tile == null) continue;
                 //draw white/shadow color depending on blend
-                Draw.color((!tile.block().displayShadow(tile) || (state.rules.fog && tile.build != null && !tile.build.wasVisible) || (ignoreBuildings && !tile.block().isStatic()) || (ignoreTerrain && tile.block().isStatic())) ? Color.white : blendShadowColor);
+                Draw.color((!tile.block().displayShadow(tile) || ForkQoL.shouldHideDecorativeBlock(tile.block()) || (state.rules.fog && tile.build != null && !tile.build.wasVisible) || (ignoreBuildings && !tile.block().isStatic()) || (ignoreTerrain && tile.block().isStatic())) ? Color.white : blendShadowColor);
                 Fill.rect(tile.x + 0.5f, tile.y + 0.5f, 1, 1);
             }
 
@@ -520,6 +518,9 @@ public class BlockRenderer{
 
     /** Process all blocks to draw. */
     public void processBlocks(){
+        boolean prof = mindustry.async.MultiCoreConfig.profileRender;
+        long t0 = prof ? System.nanoTime() : 0L;
+
         int avgx = (int)(camera.position.x / tilesize);
         int avgy = (int)(camera.position.y / tilesize);
 
@@ -537,6 +538,7 @@ public class BlockRenderer{
 
 
         if(avgx == lastCamX && avgy == lastCamY && lastRangeX == rangex && lastRangeY == rangey && lastTeam == player.team()){
+            if(prof) RenderProfiler.add(RenderProfiler.S_PROC, System.nanoTime() - t0);
             return;
         }
 
@@ -598,6 +600,8 @@ public class BlockRenderer{
             }
         });
 
+        sortTileViewByBlockId();
+
         for(var seq : queuedCacheIndices){
             seq.clear();
         }
@@ -641,30 +645,59 @@ public class BlockRenderer{
         lastCamY = avgy;
         lastRangeX = rangex;
         lastRangeY = rangey;
+        if(prof){
+            RenderProfiler.add(RenderProfiler.S_PROC, System.nanoTime() - t0);
+            RenderProfiler.count(RenderProfiler.C_REBUILDS, 1);
+        }
     }
 
-    //debug method for drawing block bounds
-    void drawTree(QuadTree<Tile> tree){
-        Draw.color(Color.blue);
-        Lines.rect(tree.bounds);
-
-        Draw.color(Color.green);
-        for(var tile : tree.objects){
-            var block = tile.block();
-            Tmp.r1.setCentered(tile.worldx() + block.offset, tile.worldy() + block.offset, block.clipSize, block.clipSize);
-            Lines.rect(Tmp.r1);
+    public void sortTileViewByBlockId(){
+        int n = tileview.size;
+        if(n <= 1) return;
+        int maxId = 0;
+        Tile[] items = tileview.items;
+        for(int i = 0; i < n; i++){
+            int id = items[i].block().id;
+            if(id > maxId) maxId = id;
         }
-
-        if(!tree.leaf){
-            drawTree(tree.botLeft);
-            drawTree(tree.botRight);
-            drawTree(tree.topLeft);
-            drawTree(tree.topRight);
+        int bucketCount = maxId + 1;
+        if(blockSortCounts.length < bucketCount){
+            blockSortCounts = new int[bucketCount];
         }
-        Draw.reset();
+        if(tileviewScratch.length < n){
+            tileviewScratch = new Tile[Math.max(n, tileviewScratch.length * 2)];
+        }
+        sortTilesByBlockId(items, n, bucketCount, blockSortCounts, tileviewScratch);
+    }
+
+    public static void sortTilesByBlockId(Tile[] items, int size, int bucketCount, int[] counts, Tile[] scratch){
+        if(size <= 1) return;
+        Arrays.fill(counts, 0, bucketCount, 0);
+        for(int i = 0; i < size; i++){
+            counts[items[i].block().id]++;
+        }
+        int sum = 0;
+        for(int i = 0; i < bucketCount; i++){
+            int c = counts[i];
+            counts[i] = sum;
+            sum += c;
+        }
+        for(int i = 0; i < size; i++){
+            Tile t = items[i];
+            scratch[counts[t.block().id]++] = t;
+        }
+        System.arraycopy(scratch, 0, items, 0, size);
+    }
+
+    private static void resetIfDirty(@Nullable TrackedSpriteBatch activeTsb){
+        if(activeTsb == null || !activeTsb.isDefaultColorAndMix() || !activeTsb.isDefaultShaderAndBlending() || Draw.xscl != 1f || Draw.yscl != 1f){
+            Draw.reset();
+        }
     }
 
     public void drawBlocks(){
+        boolean prof = mindustry.async.MultiCoreConfig.profileRender;
+        long tBlocksStart = prof ? System.nanoTime() : 0L;
         Team pteam = player.team();
 
         drawDestroyed();
@@ -712,26 +745,35 @@ public class BlockRenderer{
         }
 
         //draw most tile stuff
+        boolean fog = state.rules.fog;
+        boolean drawCracksLod = Lod.l3;
+        TrackedSpriteBatch activeTsb = Core.batch instanceof TrackedSpriteBatch batch ? batch : null;
+        TrackedSpriteBatch tsb = prof ? activeTsb : null;
         for(int i = 0; i < tileview.size; i++){
             Tile tile = tileview.items[i];
             Block block = tile.block();
 
             Building build = tile.build;
 
-            Draw.z(Layer.block);
+            if(Draw.z() != Layer.block) Draw.z(Layer.block);
 
-            boolean visible = (build == null || !build.inFogTo(pteam));
+            boolean visible = (!fog || build == null || !build.inFogTo(pteam));
 
-            if(block != Blocks.air && (visible || build.wasVisible)){
-                SpriteBatch.totalDrawCalls = 0;
+            if(block != Blocks.air && (visible || build.wasVisible) && !ForkQoL.shouldHideDecorativeBlock(block)){
+                if(blockDrawCountDebug) SpriteBatch.totalDrawCalls = 0;
+                int sbBefore = tsb != null ? tsb.spriteDraws : 0;
                 block.drawBase(tile);
-                Draw.reset();
-                Draw.z(Layer.block);
+                if(tsb != null){
+                    int delta = tsb.spriteDraws - sbBefore;
+                    if(delta > 0) RenderProfiler.addBlockSb(block, delta);
+                }
+                resetIfDirty(activeTsb);
+                boolean drewExtra = false;
 
                 if(block.customShadow){
                     Draw.z(Layer.block - 1);
                     block.drawShadow(tile);
-                    Draw.z(Layer.block);
+                    drewExtra = true;
                 }
 
                 if(build != null){
@@ -745,20 +787,19 @@ public class BlockRenderer{
                         }
                     }
 
-                    if(build.damaged()){
+                    if(drawCracksLod && build.damaged()){
                         Draw.z(Layer.blockCracks);
                         build.drawCracks();
-                        Draw.z(Layer.block);
+                        drewExtra = true;
                     }
 
-                    if(build.team != pteam){
-                        if(build.block.drawTeamOverlay){
-                            build.drawTeam();
-                            Draw.z(Layer.block);
-                        }
+                    if(build.team != pteam && block.drawTeamOverlay){
+                        Draw.z(Layer.block);
+                        build.drawTeam();
+                        drewExtra = true;
                     }
                 }
-                Draw.reset();
+                if(drewExtra) resetIfDirty(activeTsb);
 
                 if(blockDrawCountDebug){
                     blockDrawTotal.increment(block, 1);
@@ -802,7 +843,7 @@ public class BlockRenderer{
         for(int i = 0; i < tileExtraCachedView.size; i++){
             Building build = tileExtraCachedView.items[i];
 
-            boolean visible = !build.inFogTo(pteam);
+            boolean visible = !fog || !build.inFogTo(pteam);
 
             if(visible || build.wasVisible){
                 if(visible){
@@ -815,14 +856,20 @@ public class BlockRenderer{
                     }
                 }
 
-                if(build.damaged()){
+                if(build.damaged() && Lod.l3){
                     Draw.z(Layer.blockCracks);
                     build.drawCracks();
                 }
             }
         }
 
+        if(prof){
+            RenderProfiler.add(RenderProfiler.S_BLK_MAIN, System.nanoTime() - tBlocksStart);
+            RenderProfiler.setCount(RenderProfiler.C_VIS_BLK, tileview.size);
+        }
+
         if(renderer.drawStatus && Lod.l2){
+            long tStatusStart = prof ? System.nanoTime() : 0L;
             for(int i = 0; i < tileWithConsumerView.size; i++){
                 Building build = tileWithConsumerView.items[i];
                 if(build.wasVisible){
@@ -830,9 +877,11 @@ public class BlockRenderer{
                     build.drawStatus();
                 }
             }
+            if(prof) RenderProfiler.add(RenderProfiler.S_BLK_ST, System.nanoTime() - tStatusStart);
         }
 
         if(renderer.lights.enabled()){
+            long tLightsStart = prof ? System.nanoTime() : 0L;
             //draw lights
             for(int i = 0; i < lightview.size; i++){
                 Tile tile = lightview.items[i];
@@ -856,6 +905,7 @@ public class BlockRenderer{
                     }
                 }
             }
+            if(prof) RenderProfiler.add(RenderProfiler.S_BLK_LT, System.nanoTime() - tLightsStart);
         }
 
         if(drawQuadtreeDebug){
@@ -898,76 +948,4 @@ public class BlockRenderer{
             Arrays.fill(dirty, true);
         }
     }
-
-    static class BlockQuadtree extends QuadTree<Tile>{
-
-        public BlockQuadtree(Rect bounds){
-            super(bounds);
-        }
-
-        @Override
-        public void hitbox(Tile tile){
-            var block = tile.block();
-            tmp.setCentered(tile.worldx() + block.offset, tile.worldy() + block.offset, block.clipSize, block.clipSize);
-        }
-
-        @Override
-        protected QuadTree<Tile> newChild(Rect rect){
-            return new BlockQuadtree(rect);
-        }
-    }
-
-    static class BlockLightQuadtree extends QuadTree<Tile>{
-
-        public BlockLightQuadtree(Rect bounds){
-            super(bounds);
-        }
-
-        @Override
-        public void hitbox(Tile tile){
-            var block = tile.block();
-            tmp.setCentered(tile.worldx() + block.offset, tile.worldy() + block.offset, block.lightClipSize, block.lightClipSize);
-        }
-
-        @Override
-        protected QuadTree<Tile> newChild(Rect rect){
-            return new BlockLightQuadtree(rect);
-        }
-    }
-
-    static class OverlayQuadtree extends QuadTree<Tile>{
-        public OverlayQuadtree(Rect bounds){
-            super(bounds);
-        }
-
-        @Override
-        public void hitbox(Tile tile){
-            var overlay = tile.overlay();
-            tmp.setCentered(tile.worldx(), tile.worldy(), overlay.lightClipSize, overlay.lightClipSize);
-        }
-
-        @Override
-        protected QuadTree<Tile> newChild(Rect rect){
-            return new OverlayQuadtree(rect);
-        }
-    }
-
-    static class FloorQuadtree extends QuadTree<Tile>{
-
-        public FloorQuadtree(Rect bounds){
-            super(bounds);
-        }
-
-        @Override
-        public void hitbox(Tile tile){
-            var floor = tile.floor();
-            tmp.setCentered(tile.worldx(), tile.worldy(), floor.lightClipSize, floor.lightClipSize);
-        }
-
-        @Override
-        protected QuadTree<Tile> newChild(Rect rect){
-            return new FloorQuadtree(rect);
-        }
-    }
-
 }

@@ -241,6 +241,6 @@ public class ShieldArcAbility extends Ability{
 
     @Override
     public void displayBars(Unit unit, Table bars){
-        bars.add(new Bar("stat.shieldhealth", Pal.accent, () -> data / scaledMax(unit))).row();
+        bars.add(ConsumeBars.createAbilityShieldBar(() -> data, () -> scaledMax(unit))).row();
     }
 }

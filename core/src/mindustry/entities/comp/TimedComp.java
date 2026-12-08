@@ -16,7 +16,13 @@ abstract class TimedComp implements Entityc, Scaled{
         time = Math.min(time + Time.delta, lifetime);
 
         if(time >= lifetime){
-            remove();
+            if(mindustry.async.ParallelContext.isInParallelPass()){
+                mindustry.async.ParallelContext.defer(() -> {
+                    if(isAdded()) remove();
+                });
+            }else{
+                remove();
+            }
         }
     }
 

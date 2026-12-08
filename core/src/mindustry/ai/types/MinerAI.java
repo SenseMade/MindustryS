@@ -1,6 +1,7 @@
 package mindustry.ai.types;
 
 import mindustry.ai.*;
+import mindustry.async.*;
 import mindustry.entities.units.*;
 import mindustry.gen.*;
 import mindustry.type.*;
@@ -19,6 +20,15 @@ public class MinerAI extends AIController{
             mining = false;
             targetItem = null;
         }
+    }
+
+    @Override
+    public void updateUnit(){
+        if(ParallelContext.isInParallelPass()){
+            ParallelContext.defer(super::updateUnit);
+            return;
+        }
+        super.updateUnit();
     }
 
     @Override

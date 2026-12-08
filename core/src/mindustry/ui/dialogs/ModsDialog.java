@@ -367,7 +367,9 @@ public class ModsDialog extends BaseDialog{
     }
 
     private @Nullable String getStateText(LoadedMod item){
-        if(item.isOutdated()){
+        if(item.isForkIncompatible()){
+            return "[scarlet]Incompatible with Fork";
+        }else if(item.isOutdated()){
             return "@mod.incompatiblemod";
         }else if(item.isBlacklisted()){
             return "@mod.blacklisted";
@@ -388,7 +390,9 @@ public class ModsDialog extends BaseDialog{
     }
 
     private @Nullable String getStateDetails(LoadedMod item){
-        if(item.isOutdated()){
+        if(item.isForkIncompatible()){
+            return item.forkIncompatibleReason();
+        }else if(item.isOutdated()){
             return "@mod.incompatiblemod.details";
         }else if(item.isBlacklisted()){
             return "@mod.blacklisted.details";

@@ -150,32 +150,42 @@ public class Duct extends Block implements Autotiler{
         public void draw(boolean under){
             float rotation = rotdeg();
             int r = this.rotation;
+            boolean instanced = !under && renderer != null && renderer.instanced.isActive();
 
-            Draw.z(Layer.blockUnder + 0.2f);
+            if(under) Draw.z(Layer.blockUnder + 0.2f);
 
             //draw extra ducts facing this one for tiling purposes
             for(int i = 0; i < 4; i++){
                 if((blending & (1 << i)) != 0){
                     int dir = r - i;
                     float rot = i == 0 ? rotation : (dir)*90;
-                    drawAt(x + Geometry.d4x(dir) * tilesize*0.75f, y + Geometry.d4y(dir) * tilesize*0.75f, 0, rot, i != 0 ? SliceMode.bottom : SliceMode.top, under);
+                    float sx = x + Geometry.d4x(dir) * tilesize*0.75f, sy = y + Geometry.d4y(dir) * tilesize*0.75f;
+                    SliceMode slice = i != 0 ? SliceMode.bottom : SliceMode.top;
+                    if(!instanced || !renderer.instanced.addDuctTop(sliced(topRegions[0], slice), sx, sy, 1f, 1f, rot)){
+                        Draw.z(Layer.blockUnder + 0.2f);
+                        drawAt(sx, sy, 0, rot, slice, under);
+                    }
                 }
             }
 
             //draw item
-            if(!under && current != null){
-                Draw.z(Layer.blockUnder + 0.1f);
+            if(!under && current != null && Lod.l2){
                 Tmp.v1.set(Geometry.d4x(recDir) * tilesize / 2f, Geometry.d4y(recDir) * tilesize / 2f)
                 .lerp(Geometry.d4x(r) * tilesize / 2f, Geometry.d4y(r) * tilesize / 2f,
                 Mathf.clamp((progress + 1f) / (2f - 1f/speed)));
 
-                Draw.rect(current.fullIcon, x + Tmp.v1.x, y + Tmp.v1.y, itemSize, itemSize);
+                if(!instanced || !renderer.instanced.addDuctItem(current.fullIcon, x + Tmp.v1.x, y + Tmp.v1.y, itemSize, itemSize)){
+                    Draw.z(Layer.blockUnder + 0.1f);
+                    Draw.rect(current.fullIcon, x + Tmp.v1.x, y + Tmp.v1.y, itemSize, itemSize);
+                }
             }
 
-            Draw.scl(xscl, yscl);
-            Draw.z(Layer.blockUnder + 0.2f);
-            drawAt(x, y, blendbits, rotation, SliceMode.none, under);
-            Draw.reset();
+            if(!instanced || !renderer.instanced.addDuctTop(topRegions[blendbits], x, y, xscl, yscl, rotation)){
+                Draw.scl(xscl, yscl);
+                Draw.z(Layer.blockUnder + 0.2f);
+                drawAt(x, y, blendbits, rotation, SliceMode.none, under);
+                Draw.reset();
+            }
 
             if(!under) return;
 

@@ -1,6 +1,11 @@
 package mindustry.world.consumers;
 
+import arc.math.*;
+import arc.scene.ui.*;
+import arc.util.*;
 import mindustry.gen.*;
+import mindustry.graphics.*;
+import mindustry.ui.*;
 import mindustry.world.*;
 import mindustry.world.meta.*;
 
@@ -32,6 +37,30 @@ public class ConsumePower extends Consume{
     @Override
     public boolean ignore(){
         return buffered;
+    }
+
+    /** Builds the compact lightning power status icon for the building info header. */
+    public ReqImage buildIcon(Building build){
+        Image img = new Image(Icon.power);
+        img.setScaling(Scaling.fit);
+        img.update(() -> {
+            float status = build.power == null ? 0f : build.power.status;
+            boolean idlePowered = build.power != null && Mathf.zero(requestedPower(build)) &&
+                build.power.graph.getPowerProduced() + build.power.graph.getBatteryStored() > 0f;
+            if(idlePowered || status >= 0.999f){
+                img.setColor(Pal.powerLight);
+            }else if(status > 0.001f){
+                img.setColor(Pal.powerBar);
+            }else{
+                img.setColor(Pal.lightishGray);
+            }
+        });
+        return new ReqImage(img, () ->
+            build.power != null && (
+                (Mathf.zero(requestedPower(build)) && build.power.graph.getPowerProduced() + build.power.graph.getBatteryStored() > 0f) ||
+                build.power.status > 0.001f
+            )
+        );
     }
 
     @Override

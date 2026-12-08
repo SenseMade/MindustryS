@@ -146,7 +146,7 @@ abstract class UnitComp implements Healthc, Physicsc, Hitboxc, Statusc, Teamc, I
     }
 
     public void rotateMove(Vec2 vec){
-        moveAt(Tmp.v2.trns(rotation, vec.len()));
+        moveAt(ParallelContext.scratch().v2.trns(rotation, vec.len()));
 
         if(!vec.isZero()){
             rotation = Angles.moveToward(rotation, vec.angle(), type.rotateSpeed * Time.delta * speedMultiplier);
@@ -649,8 +649,10 @@ abstract class UnitComp implements Healthc, Physicsc, Hitboxc, Statusc, Teamc, I
             }
 
             if(drownTime >= 0.999f && !net.client()){
-                kill();
-                Events.fire(new UnitDrownEvent(self()));
+                ParallelContext.defer(() -> {
+                    kill();
+                    Events.fire(new UnitDrownEvent(self()));
+                });
             }
         }else{
             drownTime -= Time.delta / 50f;
@@ -666,7 +668,7 @@ abstract class UnitComp implements Healthc, Physicsc, Hitboxc, Statusc, Teamc, I
 
         // Sometimes becomes NaN at extreme delta
         if(Float.isNaN(x) || Float.isNaN(y)){
-            remove();
+            ParallelContext.defer(this::remove);
             return;
         }
 
@@ -740,7 +742,7 @@ abstract class UnitComp implements Healthc, Physicsc, Hitboxc, Statusc, Teamc, I
                 splashTimer = 0f;
 
                 if(type.emitWalkSound){
-                    floor.walkSound.at(x, y, Mathf.random(floor.walkSoundPitchMin, floor.walkSoundPitchMax), floor.walkSoundVolume);
+                    ParallelContext.playSound(floor.walkSound, x, y, Mathf.random(floor.walkSoundPitchMin, floor.walkSoundPitchMax), floor.walkSoundVolume);
                 }
             }
         }
@@ -755,26 +757,40 @@ abstract class UnitComp implements Healthc, Physicsc, Hitboxc, Statusc, Teamc, I
 
         //die on captured sectors immediately
         if(team.isOnlyAI() && state.isCampaign() && state.getSector().isCaptured()){
-            kill();
+            ParallelContext.defer(this::kill);
         }
 
         if(!headless){
-            control.sound.loop(type.loopSound, this, type.loopSoundVolume);
-            if(type.moveSound != Sounds.none){
-                float progress = Mathf.clamp(vel.len() / type.speed);
-                float pitch = Mathf.lerp(type.moveSoundPitchMin,  type.moveSoundPitchMax, progress);
-                control.sound.loop(type.moveSound, this, type.moveSoundVolume * progress, pitch);
-            }
+            ParallelContext.defer(() -> {
+                control.sound.loop(type.loopSound, this, type.loopSoundVolume);
+                if(type.moveSound != Sounds.none){
+                    float progress = Mathf.clamp(vel.len() / type.speed);
+                    float pitch = Mathf.lerp(type.moveSoundPitchMin,  type.moveSoundPitchMax, progress);
+                    control.sound.loop(type.moveSound, this, type.moveSoundVolume * progress, pitch);
+                }
+            });
         }
 
         //check if environment is unsupported
         if(!type.supportsEnv(state.rules.env) && !dead){
-            Call.unitEnvDeath(self());
-            team.data().updateCount(type, -1);
+            ParallelContext.defer(() -> {
+                Call.unitEnvDeath(self());
+                team.data().updateCount(type, -1);
+            });
         }
 
-        for(Ability a : abilities){
-            a.update(self());
+        if(abilities.length > 0){
+            if(ParallelContext.isInParallelPass()){
+                ParallelContext.defer(() -> {
+                    for(Ability a : abilities){
+                        a.update(self());
+                    }
+                });
+            }else{
+                for(Ability a : abilities){
+                    a.update(self());
+                }
+            }
         }
 
         if(trail != null){
@@ -792,9 +808,13 @@ abstract class UnitComp implements Healthc, Physicsc, Hitboxc, Statusc, Teamc, I
         //apply knockback based on spawns
         if(team != state.rules.waveTeam && state.hasSpawns() && (!net.client() || isLocal()) && hittable()){
             float relativeSize = state.rules.dropZoneRadius + hitSize/2f + 1f;
-            for(Tile spawn : spawner.getSpawns()){
+            Vec2 v1 = ParallelContext.scratch().v1;
+            arc.struct.Seq<Tile> spawns = spawner.getSpawns();
+            Object[] spawnItems = spawns.items;
+            for(int si = 0, sn = spawns.size; si < sn; si++){
+                Tile spawn = (Tile)spawnItems[si];
                 if(within(spawn.worldx(), spawn.worldy(), relativeSize)){
-                    velAddNet(Tmp.v1.set(this).sub(spawn.worldx(), spawn.worldy()).setLength(0.1f + 1f - dst(spawn) / relativeSize).scl(0.45f * Time.delta));
+                    velAddNet(v1.set(this).sub(spawn.worldx(), spawn.worldy()).setLength(0.1f + 1f - dst(spawn) / relativeSize).scl(0.45f * Time.delta));
                 }
             }
         }
@@ -806,8 +826,9 @@ abstract class UnitComp implements Healthc, Physicsc, Hitboxc, Statusc, Teamc, I
 
             //standard fall smoke
             if(Mathf.chanceDelta(0.1)){
-                Tmp.v1.rnd(Mathf.range(hitSize));
-                type.fallEffect.at(x + Tmp.v1.x, y + Tmp.v1.y);
+                Vec2 v1 = ParallelContext.scratch().v1;
+                v1.rnd(Mathf.range(hitSize));
+                type.fallEffect.at(x + v1.x, y + v1.y);
             }
 
             //thruster fall trail
@@ -825,18 +846,39 @@ abstract class UnitComp implements Healthc, Physicsc, Hitboxc, Statusc, Teamc, I
             elevation -= type.fallSpeed * Time.delta;
 
             if(isGrounded() || health <= -maxHealth * type.wreckHealthMultiplier){
-                Call.unitDestroy(id);
+                ParallelContext.defer(() -> Call.unitDestroy(id));
             }
         }
 
         if(tile != null && tile.build != null){
-            tile.build.unitOnAny(self());
+            Building tb = tile.build;
+            byte hook = tb.block.hasUnitOnHook;
+            if(hook == -1){
+                hook = tb.block.hasUnitOnHook = (byte)(
+                    tb instanceof mindustry.world.blocks.distribution.Conveyor.ConveyorBuild ||
+                    tb instanceof mindustry.world.blocks.payloads.PayloadConveyor.PayloadConveyorBuild ||
+                    tb instanceof mindustry.world.blocks.defense.ShockMine.ShockMineBuild ? 1 : 0);
+            }
+            if(hook == 1){
+                if(ParallelContext.isInParallelPass()){
+                    ParallelContext.defer(() -> tb.unitOnAny(self()));
+                }else{
+                    tb.unitOnAny(self());
+                }
+            }
         }
 
         if(tile != null && isGrounded() && !type.hovering){
             //unit block update
             if(tile.build != null){
-                tile.build.unitOn(self());
+                Building tb = tile.build;
+                if(tb.block.hasUnitOnHook == 1){
+                    if(ParallelContext.isInParallelPass()){
+                        ParallelContext.defer(() -> tb.unitOn(self()));
+                    }else{
+                        tb.unitOn(self());
+                    }
+                }
             }
 
             //apply damage
@@ -851,13 +893,17 @@ abstract class UnitComp implements Healthc, Physicsc, Hitboxc, Statusc, Teamc, I
             if(type.canBoost){
                 elevation = 1f;
             }else if(!net.client() && !(!headless && isRemote())){
-                kill();
+                ParallelContext.defer(this::kill);
             }
         }
 
         //AI only updates on the server
         if(!net.client() && !dead && shouldUpdateController()){
-            controller.updateUnit();
+            if(ParallelContext.isInParallelPass() && (controller instanceof BuilderAI || controller instanceof MinerAI || controller instanceof RepairAI || controller instanceof Player || isBuilding() || mining() || (((Object)this) instanceof Payloadc p && p.hasPayload()))){
+                ParallelContext.defer(controller::updateUnit);
+            }else{
+                controller.updateUnit();
+            }
         }
 
         //clear controller when it becomes invalid
@@ -867,7 +913,7 @@ abstract class UnitComp implements Healthc, Physicsc, Hitboxc, Statusc, Teamc, I
 
         //remove units spawned by the core
         if(spawnedByCore && !isPlayer() && !dead){
-            Call.unitDespawn(self());
+            ParallelContext.defer(() -> Call.unitDespawn(self()));
         }
     }
 
@@ -994,6 +1040,15 @@ abstract class UnitComp implements Healthc, Physicsc, Hitboxc, Statusc, Teamc, I
     @Replace
     public void kill(){
         if(dead || net.client() || !killable()) return;
+
+        if(ParallelContext.isInParallelPass()){
+            ParallelContext.defer(() -> {
+                if(!dead && !net.client() && killable()){
+                    Call.unitDeath(id);
+                }
+            });
+            return;
+        }
 
         //deaths are synced; this calls killed()
         Call.unitDeath(id);

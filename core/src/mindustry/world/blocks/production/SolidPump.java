@@ -15,6 +15,8 @@ import mindustry.ui.*;
 import mindustry.world.*;
 import mindustry.world.meta.*;
 
+import static mindustry.Vars.*;
+
 /**
  * Pump that makes liquid from solids and takes in power. Only works on solid floor blocks.
  */
@@ -103,11 +105,36 @@ public class SolidPump extends Pump{
 
         @Override
         public void draw(){
-            Draw.rect(region, x, y);
-            Draw.z(Layer.blockCracks);
-            super.drawCracks();
-            Draw.z(Layer.blockAfterCracks);
+            if(getClass() == SolidPumpBuild.class && minfo.mod == null && renderer != null && renderer.instanced.isBlockLayerActive(Layer.block)
+                && region != null && region.texture != null
+                && liquidRegion != null && liquidRegion.texture != null
+                && rotatorRegion != null && rotatorRegion.texture != null
+                && topRegion != null && topRegion.texture != null
+                && renderer.instanced.canAcceptBlockBase(1)
+                && renderer.instanced.canAcceptBlockAfterCracks(4)){
+                renderer.instanced.addBlockBase(region, x, y);
+                if(damaged()){
+                    Draw.z(Layer.blockCracks);
+                    super.drawCracks();
+                }
 
+                Draw.z(Layer.blockAfterCracks);
+                float liqAlpha = liquids.get(result) / liquidCapacity;
+                if(liqAlpha >= 1f / 255f){
+                    renderer.instanced.addBlockAfterCracks(liquidRegion, x, y, 0f, result.color.r, result.color.g, result.color.b, liqAlpha * result.color.a);
+                }
+                renderer.instanced.addBlockAfterCracksSpin(rotatorRegion, x, y, pumpTime * rotateSpeed, 1f, 1f, 1f, 1f);
+                renderer.instanced.addBlockAfterCracks(topRegion, x, y, 0f, 1f, 1f, 1f, 1f);
+                return;
+            }
+
+            Draw.rect(region, x, y);
+            if(damaged()){
+                Draw.z(Layer.blockCracks);
+                super.drawCracks();
+            }
+
+            Draw.z(Layer.blockAfterCracks);
             Drawf.liquid(liquidRegion, x, y, liquids.get(result) / liquidCapacity, result.color);
             Drawf.spinSprite(rotatorRegion, x, y, pumpTime * rotateSpeed);
             Draw.rect(topRegion, x, y);

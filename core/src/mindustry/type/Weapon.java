@@ -13,6 +13,7 @@ import arc.util.*;
 import mindustry.*;
 import mindustry.ai.types.*;
 import mindustry.annotations.Annotations.*;
+import mindustry.async.*;
 import mindustry.audio.*;
 import mindustry.content.*;
 import mindustry.entities.*;
@@ -208,9 +209,17 @@ public class Weapon implements Cloneable{
         realRecoil = Mathf.pow(mount.recoil, recoilPow) * recoil,
         weaponRotation  = rotation + (rotate ? mount.rotation : baseRotation),
         wx = unit.x + Angles.trnsx(rotation, x, y) + Angles.trnsx(weaponRotation, 0, -realRecoil),
-        wy = unit.y + Angles.trnsy(rotation, x, y) + Angles.trnsy(weaponRotation, 0, -realRecoil);
+        wy = unit.y + Angles.trnsy(rotation, x, y) + Angles.trnsy(weaponRotation, 0, -realRecoil),
+        xscl = -Mathf.sign(flipSprite);
 
-        Draw.xscl = -Mathf.sign(flipSprite);
+        if(layerOffset == 0f && shadow <= 0f && parts.size == 0 && unit.isAdded() && !(unit instanceof Segmentc) && renderer != null && renderer.instanced.isActive()){
+            int band = InstancedRenderer.unitBandForZ(Draw.z());
+            if(band >= 0 && renderer.instanced.addUnitWeaponOutline(band, top, outlineRegion, wx, wy, xscl, Draw.yscl, weaponRotation, Draw.getColor(), Draw.getMixColor())){
+                return;
+            }
+        }
+
+        Draw.xscl = xscl;
         Draw.rect(outlineRegion, wx, wy, weaponRotation);
         Draw.xscl = 1f;
     }
@@ -256,11 +265,20 @@ public class Weapon implements Cloneable{
         //fix color
         unit.type.applyColor(unit);
 
-        if(region.found()) Draw.rect(region, wx, wy, weaponRotation);
+        int band = (layerOffset == 0f && shadow <= 0f && parts.size == 0 && unit.isAdded() && !(unit instanceof Segmentc) && renderer != null && renderer.instanced.isActive())
+            ? InstancedRenderer.unitBandForZ(Draw.z()) : -1;
+
+        if(region.found()){
+            if(band < 0 || !renderer.instanced.addUnitWeapon(band, region, wx, wy, Draw.xscl, Draw.yscl, weaponRotation, Draw.getColor(), Draw.getMixColor())){
+                Draw.rect(region, wx, wy, weaponRotation);
+            }
+        }
 
         if(cellRegion.found()){
             Draw.color(unit.type.cellColor(unit));
-            Draw.rect(cellRegion, wx, wy, weaponRotation);
+            if(band < 0 || !renderer.instanced.addUnitWeaponCell(band, cellRegion, wx, wy, Draw.xscl, Draw.yscl, weaponRotation, Draw.getColor(), Draw.getMixColor())){
+                Draw.rect(cellRegion, wx, wy, weaponRotation);
+            }
             Draw.color();
         }
 
@@ -387,10 +405,12 @@ public class Weapon implements Cloneable{
                 mount.bullet.set(bulletX, bulletY);
                 mount.reload = reload;
                 mount.recoil = 1f;
-                unit.vel.add(Tmp.v1.trns(mount.bullet.rotation() + 180f, mount.bullet.type.recoil * Time.delta));
+                unit.vel.add(ParallelContext.scratch().v1.trns(mount.bullet.rotation() + 180f, mount.bullet.type.recoil * Time.delta));
                 if(shootSound != Sounds.none && !headless){
-                    if(mount.sound == null) mount.sound = new SoundLoop(shootSound, 1f);
-                    mount.sound.update(bulletX, bulletY, true);
+                    ParallelContext.defer(() -> {
+                        if(mount.sound == null) mount.sound = new SoundLoop(shootSound, 1f);
+                        mount.sound.update(bulletX, bulletY, true);
+                    });
                 }
 
                 //target length of laser
@@ -400,10 +420,11 @@ public class Weapon implements Cloneable{
                 //resulting length of the bullet (smoothed)
                 float resultLength = Mathf.approachDelta(curLength, shootLength, aimChangeSpeed);
                 //actual aim end point based on length
-                Tmp.v1.trns(shootAngle, mount.lastLength = resultLength).add(bulletX, bulletY);
+                Vec2 v1 = ParallelContext.scratch().v1;
+                v1.trns(shootAngle, mount.lastLength = resultLength).add(bulletX, bulletY);
 
-                mount.bullet.aimX = Tmp.v1.x;
-                mount.bullet.aimY = Tmp.v1.y;
+                mount.bullet.aimX = v1.x;
+                mount.bullet.aimY = v1.y;
 
                 if(alwaysContinuous && mount.shoot){
                     mount.bullet.time = mount.bullet.lifetime * mount.bullet.type.optimalLifeFract * mount.warmup;
@@ -417,7 +438,7 @@ public class Weapon implements Cloneable{
             mount.heat = Math.max(mount.heat - Time.delta * unit.reloadMultiplier / cooldownTime, 0);
 
             if(mount.sound != null){
-                mount.sound.update(bulletX, bulletY, false);
+                ParallelContext.defer(() -> mount.sound.update(bulletX, bulletY, false));
             }
         }
 
@@ -429,7 +450,7 @@ public class Weapon implements Cloneable{
         }
 
         if(!headless && activeSound != Sounds.none && mount.shoot && can && mount.warmup >= minWarmup){
-            Vars.control.sound.loop(activeSound, unit, activeSoundVolume);
+            ParallelContext.defer(() -> Vars.control.sound.loop(activeSound, unit, activeSoundVolume));
         }
 
         float velLen = unit.isRemote() ? unit.vel.len() : unit.deltaLen() / Time.delta;
@@ -467,7 +488,7 @@ public class Weapon implements Cloneable{
 
         if(shoot.firstShotDelay > 0){
             mount.charging = true;
-            chargeSound.at(shootX, shootY, Mathf.random(soundPitchMin, soundPitchMax));
+            ParallelContext.playSound(chargeSound, shootX, shootY, Mathf.random(soundPitchMin, soundPitchMax), 1f);
             bullet.chargeEffect.at(shootX, shootY, rotation, bullet.keepVelocity || parentizeEffects ? unit : null);
         }
 
@@ -477,13 +498,13 @@ public class Weapon implements Cloneable{
             int barrel = mount.barrelCounter;
 
             if(delay > 0f){
-                Time.run(delay, () -> {
+                ParallelContext.defer(() -> Time.run(delay, () -> {
                     //hack: make sure the barrel is the same as what it was when the bullet was queued to fire
                     int prev = mount.barrelCounter;
                     mount.barrelCounter = barrel;
                     bullet(unit, mount, xOffset, yOffset, angle, mover);
                     mount.barrelCounter = prev;
-                });
+                }));
             }else{
                 bullet(unit, mount, xOffset, yOffset, angle, mover);
             }
@@ -505,16 +526,19 @@ public class Weapon implements Cloneable{
         shootAngle = bulletRotation(unit, mount, bulletX, bulletY) + angleOffset,
         baseLife = (1f - lifeRnd) + Mathf.random(lifeRnd) + extraLife,
         lifeScl = bullet.scaleLife ? baseLife * Mathf.clamp(Mathf.dst(bulletX, bulletY, mount.aimX, mount.aimY) / bullet.range) : baseLife,
-        angle = shootAngle + Mathf.range(inaccuracy + bullet.inaccuracy);
+        angle = shootAngle + Mathf.range(inaccuracy + bullet.inaccuracy),
+        velScl = (1f - velocityRnd) + Mathf.random(velocityRnd) + extraVelocity;
 
         Entityc shooter = unit.controller() instanceof MissileAI ai ? ai.shooter : unit; //Pass the missile's shooter down to its bullets
-        mount.bullet = bullet.create(unit, shooter, unit.team, bulletX, bulletY, angle, -1f, (1f - velocityRnd) + Mathf.random(velocityRnd) + extraVelocity, lifeScl, null, mover, mount.aimX, mount.aimY, mount.target);
-        handleBullet(unit, mount, mount.bullet);
+        bullet.createDeferredOrNow(unit, shooter, unit.team, bulletX, bulletY, angle, -1f, velScl, lifeScl, null, mover, mount.aimX, mount.aimY, mount.target, b -> {
+            mount.bullet = b;
+            handleBullet(unit, mount, b);
+        });
 
         if(!continuous){
-            shootSound.at(bulletX, bulletY, Mathf.random(soundPitchMin, soundPitchMax), shootSoundVolume);
+            ParallelContext.playSound(shootSound, bulletX, bulletY, Mathf.random(soundPitchMin, soundPitchMax), shootSoundVolume);
         }else{
-            initialShootSound.at(bulletX, bulletY, Mathf.random(soundPitchMin, soundPitchMax), shootSoundVolume);
+            ParallelContext.playSound(initialShootSound, bulletX, bulletY, Mathf.random(soundPitchMin, soundPitchMax), shootSoundVolume);
         }
 
         if(mount.allowShootEffects){
@@ -523,7 +547,7 @@ public class Weapon implements Cloneable{
             bullet.smokeEffect.at(bulletX, bulletY, angle, bullet.hitColor, unit);
         }
 
-        unit.vel.add(Tmp.v1.trns(shootAngle + 180f, bullet.recoil));
+        unit.vel.add(ParallelContext.scratch().v1.trns(shootAngle + 180f, bullet.recoil));
         Effect.shake(shake, shake, bulletX, bulletY);
         mount.recoil = 1f;
         if(recoils > 0){
@@ -534,7 +558,7 @@ public class Weapon implements Cloneable{
 
     //override to do special things to a bullet after spawning
     protected void handleBullet(Unit unit, WeaponMount mount, Bullet bullet){
-        if(continuous){
+        if(continuous && bullet != null){
             float
                 weaponRotation = unit.rotation - 90 + (rotate ? mount.rotation : baseRotation),
                 mountX = unit.x + Angles.trnsx(unit.rotation - 90, x, y),
@@ -542,9 +566,10 @@ public class Weapon implements Cloneable{
                 bulletX = mountX + Angles.trnsx(weaponRotation, this.shootX, this.shootY),
                 bulletY = mountY + Angles.trnsy(weaponRotation, this.shootX, this.shootY);
             //make sure the length updates to the last set value
-            Tmp.v1.trns(bulletRotation(unit, mount, bulletX, bulletY), shootY + mount.lastLength).add(bulletX, bulletY);
-            bullet.aimX = Tmp.v1.x;
-            bullet.aimY = Tmp.v1.y;
+            Vec2 v1 = ParallelContext.scratch().v1;
+            v1.trns(bulletRotation(unit, mount, bulletX, bulletY), shootY + mount.lastLength).add(bulletX, bulletY);
+            bullet.aimX = v1.x;
+            bullet.aimY = v1.y;
         }
     }
 
@@ -569,6 +594,9 @@ public class Weapon implements Cloneable{
     public void init(){
         if(alwaysContinuous){
             continuous = true;
+        }
+        if(ejectEffect != null){
+            ejectEffect.assignDedupGroup(mindustry.entities.Effect.DedupGroup.SHOOT);
         }
     }
 

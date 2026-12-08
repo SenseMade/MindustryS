@@ -390,16 +390,17 @@ public class Pathfinder implements Runnable{
 
         //if refresh rate is positive, queue a refresh
         if(path.refreshRate > 0 && path.refreshRate != neverRefresh && Time.timeSinceMillis(path.lastUpdateTime) > path.refreshRate && path.frontier.size == 0){
-            path.lastUpdateTime = Time.millis();
+            synchronized(path){
+                if(Time.timeSinceMillis(path.lastUpdateTime) > path.refreshRate && path.frontier.size == 0){
+                    path.lastUpdateTime = Time.millis();
 
-            tmpArray.clear();
-            path.getPositions(tmpArray);
+                    synchronized(path.targets){
+                        path.updateTargetPositions();
 
-            synchronized(path.targets){
-                path.updateTargetPositions();
-
-                //queue an update
-                queue.post(() -> updateTargets(path));
+                        //queue an update
+                        queue.post(() -> updateTargets(path));
+                    }
+                }
             }
         }
 

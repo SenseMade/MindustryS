@@ -71,6 +71,9 @@ public class Battery extends PowerDistributor{
     public class BatteryBuild extends Building{
         @Override
         public void draw(){
+            if(getClass() == BatteryBuild.class && minfo.mod == null && drawer instanceof DrawMulti multi && multi.getClass() == DrawMulti.class && multi.tryDrawInstanced(this)){
+                return;
+            }
             drawer.draw(this);
         }
 

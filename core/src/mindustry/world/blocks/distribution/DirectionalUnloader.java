@@ -104,6 +104,7 @@ public class DirectionalUnloader extends Block{
                                 front.handleItem(this, item);
                                 back.items.remove(item, 1);
                                 back.itemTaken(item);
+                                if(items != null) items.handleFlow(item, 1);
                                 offset = item.id + 1;
                                 break;
                             }
@@ -112,6 +113,7 @@ public class DirectionalUnloader extends Block{
                         front.handleItem(this, unloadItem);
                         back.items.remove(unloadItem, 1);
                         back.itemTaken(unloadItem);
+                        if(items != null) items.handleFlow(unloadItem, 1);
                     }
                 }
 
@@ -122,7 +124,6 @@ public class DirectionalUnloader extends Block{
         @Override
         public void draw(){
             Draw.rect(region, x, y);
-
             Draw.rect(topRegion, x, y, rotdeg());
 
             if(unloadItem != null){
@@ -132,7 +133,6 @@ public class DirectionalUnloader extends Block{
             }else{
                 Draw.rect(arrowRegion, x, y, rotdeg());
             }
-
         }
 
         @Override

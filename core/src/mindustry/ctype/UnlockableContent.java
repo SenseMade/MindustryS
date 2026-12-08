@@ -9,6 +9,7 @@ import arc.scene.ui.layout.*;
 import arc.struct.*;
 import arc.util.*;
 import mindustry.annotations.Annotations.*;
+import mindustry.async.*;
 import mindustry.content.*;
 import mindustry.content.TechTree.*;
 import mindustry.game.EventType.*;
@@ -250,6 +251,10 @@ public abstract class UnlockableContent extends MappableContent{
     /** Makes this piece of content unlocked; if it already unlocked, nothing happens. */
     public void unlock(){
         if(!unlocked && !alwaysUnlocked){
+            if(ParallelContext.isInParallelPass()){
+                ParallelContext.defer(this::unlock);
+                return;
+            }
             unlocked = true;
             Core.settings.put(name + "-unlocked", true);
 
@@ -261,6 +266,10 @@ public abstract class UnlockableContent extends MappableContent{
     /** Unlocks this content, but does not fire any events. */
     public void quietUnlock(){
         if(!unlocked()){
+            if(ParallelContext.isInParallelPass()){
+                ParallelContext.defer(this::quietUnlock);
+                return;
+            }
             unlocked = true;
             Core.settings.put(name + "-unlocked", true);
         }

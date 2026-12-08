@@ -2,6 +2,7 @@ package mindustry.world.consumers;
 
 import arc.scene.ui.layout.*;
 import arc.struct.*;
+import mindustry.core.*;
 import mindustry.gen.*;
 import mindustry.type.*;
 import mindustry.ui.*;
@@ -46,6 +47,10 @@ public class ConsumePayloads extends Consume{
 
     @Override
     public void build(Building build, Table table){
+        if(ForkQoL.consumeItemBars){
+            ConsumeBars.buildPayloads(table, build, payloads, multiplier);
+            return;
+        }
         var inv = build.getPayloads();
 
         table.table(c -> {

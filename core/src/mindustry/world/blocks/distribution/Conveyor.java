@@ -143,37 +143,51 @@ public class Conveyor extends Block implements Autotiler{
         @Override
         public void draw(){
             int frame = enabled && clogHeat <= 0.5f && !state.rules.editor ? (int)(((Time.time * speed * 8f * timeScale * efficiency)) % 4) : 0;
+            boolean instanced = renderer != null && renderer.instanced.isActive();
 
             //draw extra conveyors facing this one for non-square tiling purposes
-            Draw.z(Layer.blockUnder);
-            for(int i = 0; i < 4; i++){
-                if((blending & (1 << i)) != 0){
-                    int dir = rotation - i;
-                    float rot = i == 0 ? rotation * 90 : (dir)*90;
-
-                    Draw.rect(sliced(regions[0][frame], i != 0 ? SliceMode.bottom : SliceMode.top), x + Geometry.d4x(dir) * tilesize*0.75f, y + Geometry.d4y(dir) * tilesize*0.75f, rot);
+            if(Lod.l3){
+                for(int i = 0; i < 4; i++){
+                    if((blending & (1 << i)) != 0){
+                        int dir = rotation - i;
+                        float rot = i == 0 ? rotation * 90 : (dir)*90;
+                        float sx = x + Geometry.d4x(dir) * tilesize*0.75f, sy = y + Geometry.d4y(dir) * tilesize*0.75f;
+                        TextureRegion sliceReg = sliced(regions[0][frame], i != 0 ? SliceMode.bottom : SliceMode.top);
+                        if(!instanced || !renderer.instanced.addBlockUnder(sliceReg, sx, sy, rot)){
+                            Draw.z(Layer.blockUnder);
+                            Draw.rect(sliceReg, sx, sy, rot);
+                        }
+                    }
                 }
             }
 
-            Draw.z(Layer.block - 0.2f);
+            if(!instanced || !renderer.instanced.addConveyorBelt(regions[blendbits][frame], x, y, tilesize * blendsclx, tilesize * blendscly, rotation * 90)){
+                Draw.z(Layer.block - 0.2f);
+                Draw.rect(regions[blendbits][frame], x, y, tilesize * blendsclx, tilesize * blendscly, rotation * 90);
+            }
 
-            Draw.rect(regions[blendbits][frame], x, y, tilesize * blendsclx, tilesize * blendscly, rotation * 90);
+            if(Lod.l2 && len > 0){
+                float layer = Layer.block - 0.1f, wwidth = world.unitWidth(), wheight = world.unitHeight(), scaling = 0.01f;
+                float dx = Geometry.d4x(rotation), dy = Geometry.d4y(rotation);
+                float half = tilesize / 2f;
+                float v1x = dx * tilesize, v1y = dy * tilesize;
 
-            Draw.z(Layer.block - 0.1f);
-            float layer = Layer.block - 0.1f, wwidth = world.unitWidth(), wheight = world.unitHeight(), scaling = 0.01f;
+                for(int i = 0; i < len; i++){
+                    Item item = ids[i];
+                    float xsi = xs[i] * half;
+                    float v2x = -dx * half - dy * xsi;
+                    float v2y = -dy * half + dx * xsi;
 
-            for(int i = 0; i < len; i++){
-                Item item = ids[i];
-                Tmp.v1.trns(rotation * 90, tilesize, 0);
-                Tmp.v2.trns(rotation * 90, -tilesize / 2f, xs[i] * tilesize / 2f);
+                    float
+                    ix = x + v1x * ys[i] + v2x,
+                    iy = y + v1y * ys[i] + v2y;
 
-                float
-                ix = (x + Tmp.v1.x * ys[i] + Tmp.v2.x),
-                iy = (y + Tmp.v1.y * ys[i] + Tmp.v2.y);
-
-                //keep draw position deterministic.
-                Draw.z(layer + (ix / wwidth + iy / wheight) * scaling);
-                Draw.rect(item.fullIcon, ix, iy, itemSize, itemSize);
+                    if(!instanced || !renderer.instanced.addConveyorItem(item.fullIcon, ix, iy, itemSize, itemSize)){
+                        //keep draw position deterministic.
+                        Draw.z(layer + (ix / wwidth + iy / wheight) * scaling);
+                        Draw.rect(item.fullIcon, ix, iy, itemSize, itemSize);
+                    }
+                }
             }
         }
 

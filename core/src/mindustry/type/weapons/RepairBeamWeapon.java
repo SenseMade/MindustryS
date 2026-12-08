@@ -8,6 +8,7 @@ import arc.math.geom.*;
 import arc.scene.ui.layout.*;
 import arc.util.*;
 import mindustry.*;
+import mindustry.async.*;
 import mindustry.content.*;
 import mindustry.core.*;
 import mindustry.entities.*;
@@ -153,7 +154,14 @@ public class RepairBeamWeapon extends Weapon{
 
         if(canShoot && mount.target instanceof Healthc u){
             float baseAmount = repairSpeed * heal.strength * Time.delta + fractionRepairSpeed * heal.strength * Time.delta * u.maxHealth() / 100f;
-            u.heal((u instanceof Building b && b.wasRecentlyDamaged() ? recentDamageMultiplier : 1f) * baseAmount);
+            float healAmount = (u instanceof Building b && b.wasRecentlyDamaged() ? recentDamageMultiplier : 1f) * baseAmount;
+            if(ParallelContext.isInParallelPass()){
+                ParallelContext.defer(() -> {
+                    if(u.isValid()) u.heal(healAmount);
+                });
+            }else{
+                u.heal(healAmount);
+            }
         }
     }
 

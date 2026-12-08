@@ -6,6 +6,7 @@ import arc.scene.ui.layout.*;
 import arc.struct.*;
 import arc.util.io.*;
 import mindustry.*;
+import mindustry.async.*;
 import mindustry.content.*;
 import mindustry.ctype.*;
 import mindustry.entities.bullet.*;
@@ -156,11 +157,11 @@ public class ItemTurret extends Turret{
             //TODO instead of all this "entry" crap, turrets could just accept only one type of ammo at a time - simpler for both users and the code
 
             if(item == Items.pyratite){
-                Events.fire(Trigger.flameAmmo);
+                ParallelContext.defer(() -> Events.fire(Trigger.flameAmmo));
             }
 
             if(totalAmmo == 0){
-                Events.fire(Trigger.resupplyTurret);
+                ParallelContext.defer(() -> Events.fire(Trigger.resupplyTurret));
             }
 
             BulletType type = ammoTypes.get(item);

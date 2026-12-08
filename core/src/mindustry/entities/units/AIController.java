@@ -18,9 +18,10 @@ import mindustry.world.meta.*;
 import static mindustry.Vars.*;
 
 public class AIController implements UnitController{
-    protected static final Vec2 vec = new Vec2();
     protected static final float rotateBackTimer = 60f * 5f;
     protected static final int timerTarget = 0, timerTarget2 = 1, timerTarget3 = 2, timerTarget4 = 3;
+
+    protected final Vec2 vec = new Vec2();
 
     protected Unit unit;
     protected Interval timer = new Interval(4);
@@ -270,12 +271,12 @@ public class AIController implements UnitController{
 
     public Teamc targetFlag(float x, float y, BlockFlag flag, boolean enemy){
         if(unit.team == Team.derelict) return null;
-        return Geometry.findClosest(x, y, enemy ? indexer.getEnemy(unit.team, flag) : indexer.getFlagged(unit.team, flag));
+        return mindustry.async.ParallelContext.findClosest(x, y, enemy ? indexer.getEnemy(unit.team, flag) : indexer.getFlagged(unit.team, flag));
     }
 
     public Teamc targetFlagActive(float x, float y, BlockFlag flag, boolean enemy){
         if(unit.team == Team.derelict) return null;
-        return Geometry.findClosest(x, y, enemy ? indexer.getEnemy(unit.team, flag) : indexer.getFlagged(unit.team, flag), t -> ((t.items != null && t.items.any()) || t.status() != BlockStatus.noInput) && t.block.targetable);
+        return mindustry.async.ParallelContext.findClosest(x, y, enemy ? indexer.getEnemy(unit.team, flag) : indexer.getFlagged(unit.team, flag), t -> ((t.items != null && t.items.any()) || t.status() != BlockStatus.noInput) && t.block.targetable);
     }
 
     public Teamc target(float x, float y, float range, boolean air, boolean ground){
@@ -304,7 +305,7 @@ public class AIController implements UnitController{
     }
 
     public @Nullable Tile getClosestSpawner(){
-        return Geometry.findClosest(unit.x, unit.y, Vars.spawner.getSpawns());
+        return mindustry.async.ParallelContext.findClosest(unit.x, unit.y, Vars.spawner.getSpawns());
     }
 
     public void unloadPayloads(){
@@ -392,13 +393,14 @@ public class AIController implements UnitController{
         vec.setLength(speed * length);
 
         if(arrive && length > 0){
-            Tmp.v3.set(-unit.vel.x / unit.type.accel * 2f, -unit.vel.y / unit.type.accel * 2f).add((target.getX() - unit.x), (target.getY() - unit.y));
+            Vec2 v3 = ParallelContext.scratch().v3;
+            v3.set(-unit.vel.x / unit.type.accel * 2f, -unit.vel.y / unit.type.accel * 2f).add((target.getX() - unit.x), (target.getY() - unit.y));
 
             if(unit.type.omniMovement || unit.type.rotateMoveFirst){
-                vec.add(Tmp.v3).limit(speed * length);
+                vec.add(v3).limit(speed * length);
             }else{
                 //directly move the unit to prevent a backwards movement vector from messing things up
-                unit.moveAt(Tmp.v3.limit(speed * length));
+                unit.moveAt(v3.limit(speed * length));
             }
         }
 

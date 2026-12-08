@@ -6,6 +6,7 @@ import arc.util.*;
 import mindustry.*;
 import mindustry.ai.*;
 import mindustry.annotations.Annotations.*;
+import mindustry.async.*;
 import mindustry.content.*;
 import mindustry.core.GameState.*;
 import mindustry.ctype.*;
@@ -35,6 +36,18 @@ import static mindustry.Vars.*;
  * This class should <i>not</i> call any outside methods to change state of modules, but instead fire events.
  */
 public class Logic implements ApplicationListener{
+    private final ParallelUnitUpdater parallelUnits = new ParallelUnitUpdater();
+    private final ParallelBuildingUpdater parallelBuildings = new ParallelBuildingUpdater();
+    private final ParallelBulletUpdater parallelBullets = new ParallelBulletUpdater();
+    private final ParallelMiscUpdater parallelMisc = new ParallelMiscUpdater();
+
+    public ParallelBuildingUpdater parallelBuildings(){
+        return parallelBuildings;
+    }
+
+    public void onBuildingProximityChanged(Building b){
+        parallelBuildings.onBuildingProximityChanged(b);
+    }
 
     public Logic(){
 
@@ -468,32 +481,47 @@ public class Logic implements ApplicationListener{
 
         PerfCounter.entityMisc.begin();
         Groups.updatePooling();
-        Groups.bullet.updatePhysics();
-        Groups.unit.updatePhysics();
+        if(MultiCoreConfig.useParallelQuadTrees() && Groups.bullet.size() >= MultiCoreConfig.minQuadTreeEntitiesForParallel && Groups.unit.size() >= MultiCoreConfig.minQuadTreeEntitiesForParallel){
+            ParallelContext.runDual(Groups.bullet::updatePhysics, Groups.unit::updatePhysics);
+        }else{
+            Groups.bullet.updatePhysics();
+            Groups.unit.updatePhysics();
+        }
         Groups.player.update();
-        Groups.effect.update();
-        if(!editor) Groups.all.update();
+        parallelMisc.updateEffects(Groups.effect);
+        if(!editor) parallelMisc.updateAll(Groups.all);
         PerfCounter.entityMisc.end();
 
         PerfCounter.unitUpdate.begin();
         if(editor){
             Groups.unit.update(u -> u.isPlayer() || u.spawnedByCore);
         }else{
-            Groups.unit.update();
+            parallelUnits.update(Groups.unit);
         }
         PerfCounter.unitUpdate.end();
 
         PerfCounter.powerUpdate.begin();
-        if(!editor) Groups.powerGraph.update();
+        if(!editor){
+            int pgCount = Groups.powerGraph.size();
+            if(MultiCoreConfig.useParallelPower(pgCount)){
+                var pgItems = Groups.powerGraph.rawSeq().items;
+                ParallelContext.forEachRange(pgCount, 1, (start, end) -> {
+                    for(int i = start; i < end; i++){
+                        pgItems[i].update();
+                    }
+                });
+            }else{
+                Groups.powerGraph.update();
+            }
+        }
         PerfCounter.powerUpdate.end();
 
         PerfCounter.buildingUpdate.begin();
-        if(!editor) Groups.build.update();
+        if(!editor) parallelBuildings.update(Groups.build);
         PerfCounter.buildingUpdate.end();
 
         PerfCounter.bulletUpdate.begin();
-        if(!editor) Groups.bullet.update();
-        if(!editor) Groups.bullet.collide();
+        if(!editor) parallelBullets.updateAndCollide(Groups.bullet);
         PerfCounter.bulletUpdate.end();
 
         PerfCounter.entityUpdate.end();

@@ -49,7 +49,8 @@ public class Schematics implements Loadable{
 
     private static final byte[] header = {'m', 's', 'c', 'h'};
     private static final byte version = 1;
-    private static final boolean limitSchematicSize = true;
+    private static final boolean limitSchematicSize = false;
+    private static final int maxReadSchematicSize = 2048;
 
     private static final int padding = 2;
     private static final int maxPreviewsMobile = 32;
@@ -197,6 +198,12 @@ public class Schematics implements Loadable{
         return previews.containsKey(schematic);
     }
 
+    public static float previewResolution(int width, int height){
+        int maxDim = Math.max(1, Math.max(width + padding, height + padding));
+        float maxPixels = (maxSchematicSize + padding) * (float)resolution;
+        return Math.min((float)resolution, maxPixels / maxDim);
+    }
+
     public FrameBuffer getBuffer(Schematic schematic){
         //dispose unneeded previews to prevent memory outage errors.
         //only runs every 2 seconds
@@ -215,7 +222,18 @@ public class Schematics implements Loadable{
             Draw.reset();
             Tmp.m1.set(Draw.proj());
             Tmp.m2.set(Draw.trans());
-            FrameBuffer buffer = new FrameBuffer((schematic.width + padding) * resolution, (schematic.height + padding) * resolution);
+            float res = previewResolution(schematic.width, schematic.height);
+            int bufW = Math.max(1, Math.round((schematic.width + padding) * res));
+            int bufH = Math.max(1, Math.round((schematic.height + padding) * res));
+            FrameBuffer buffer = new FrameBuffer(bufW, bufH);
+
+            int sw = Math.max(1, schematic.width + padding);
+            int sh = Math.max(1, schematic.height + padding);
+            if(shadowBuffer == null){
+                shadowBuffer = new FrameBuffer(Math.max(maxSchematicSize + padding + 8, sw), Math.max(maxSchematicSize + padding + 8, sh));
+            }else if(shadowBuffer.getWidth() < sw || shadowBuffer.getHeight() < sh){
+                shadowBuffer.resize(Math.max(shadowBuffer.getWidth(), sw), Math.max(shadowBuffer.getHeight(), sh));
+            }
 
             shadowBuffer.begin(Color.clear);
 
@@ -259,7 +277,7 @@ public class Schematics implements Loadable{
 
             Draw.flush();
             //scale each plan to fit schematic
-            Draw.trans().scale(resolution / tilesize, resolution / tilesize).translate(tilesize*1.5f, tilesize*1.5f);
+            Draw.trans().scale(res / tilesize, res / tilesize).translate(tilesize*1.5f, tilesize*1.5f);
 
             QueryEachable eachPlans = new QueryEachable(null, plans);
 
@@ -388,11 +406,14 @@ public class Schematics implements Loadable{
     /** Creates a schematic from a world selection. */
     public Schematic create(int x, int y, int x2, int y2){
         Team team = headless ? null : Vars.player.team();
-        NormalizeResult result = Placement.normalizeArea(x, y, x2, y2, 0, false, maxSchematicSize);
-        x = result.x;
-        y = result.y;
-        x2 = result.x2;
-        y2 = result.y2;
+        NormalizeResult result = Placement.normalizeArea(x, y, x2, y2, 0, false, 0);
+        if(world.width() <= 0 || world.height() <= 0 || result.x2 < 0 || result.y2 < 0 || result.x >= world.width() || result.y >= world.height()){
+            return new Schematic(new Seq<>(), new StringMap(), 1, 1);
+        }
+        x = Math.max(result.x, 0);
+        y = Math.max(result.y, 0);
+        x2 = Math.min(result.x2, world.width() - 1);
+        y2 = Math.min(result.y2, world.height() - 1);
 
         int ox = x, oy = y, ox2 = x2, oy2 = y2;
 
@@ -581,6 +602,8 @@ public class Schematics implements Loadable{
         try(DataInputStream stream = new DataInputStream(new InflaterInputStream(input))){
             short width = stream.readShort(), height = stream.readShort();
 
+            if(width < 0 || height < 0) throw new IOException("Invalid schematic: Negative dimensions.");
+            if(width > maxReadSchematicSize || height > maxReadSchematicSize) throw new IOException("Invalid schematic: Too large (max possible size is " + maxReadSchematicSize + "x" + maxReadSchematicSize + ")");
             if(limitSchematicSize && (width > 128 || height > 128)) throw new IOException("Invalid schematic: Too large (max possible size is 128x128)");
 
             StringMap map = new StringMap();
@@ -622,13 +645,15 @@ public class Schematics implements Loadable{
 
             int total = stream.readInt();
 
+            if(total < 0) throw new IOException("Invalid schematic: Negative block count.");
+            if(total > (long)width * height) throw new IOException("Invalid schematic: Too many blocks.");
             if(limitSchematicSize && total > 128 * 128) throw new IOException("Invalid schematic: Too many blocks.");
 
             Reads read = new Reads(stream);
 
             Seq<Stile> tiles = new Seq<>(total);
             for(int i = 0; i < total; i++){
-                Block block = blocks.get(stream.readByte());
+                Block block = blocks.get(stream.readUnsignedByte());
                 int position = stream.readInt();
                 Object config = ver == 0 ? mapConfig(block, stream.readInt(), position) : TypeIO.readObject(read, false, mapper);
                 byte rotation = stream.readByte();

@@ -15,6 +15,7 @@ import arc.scene.ui.layout.*;
 import arc.struct.*;
 import arc.util.*;
 import arc.util.io.*;
+import mindustry.async.*;
 import mindustry.content.*;
 import mindustry.content.TechTree.*;
 import mindustry.core.*;
@@ -369,6 +370,13 @@ public class SettingsMenuDialog extends BaseDialog{
         sound.sliderPref("musicvol", 100, 0, 100, 1, i -> i + "%");
         sound.sliderPref("sfxvol", 100, 0, 100, 1, i -> i + "%");
         sound.sliderPref("ambientvol", 100, 0, 100, 1, i -> i + "%");
+        sound.checkPref("qol.balancedaudio", true, b -> ForkQoL.balancedAudio = b);
+        sound.checkPref("qol.muteonbackground", true, b -> {
+            ForkQoL.muteOnBackground = b;
+            if(control != null && control.sound != null){
+                control.sound.refreshBackgroundMute();
+            }
+        });
 
         game.sliderPref("saveinterval", 60, 10, 5 * 120, 10, i -> Core.bundle.format("setting.seconds", i));
 
@@ -408,6 +416,7 @@ public class SettingsMenuDialog extends BaseDialog{
 
         if(!mobile){
             game.checkPref("backgroundpause", true);
+            game.checkPref("qol.flashtaskbaronend", true, b -> ForkQoL.flashTaskbarOnEnd = b);
             game.checkPref("buildautopause", false);
             game.checkPref("distinctcontrolgroups", true);
         }
@@ -506,6 +515,12 @@ public class SettingsMenuDialog extends BaseDialog{
         graphics.checkPref("atmosphere", true);
         graphics.checkPref("drawlight", true);
         graphics.checkPref("destroyedblocks", true);
+        graphics.checkPref("hidedecorativeblocks", false, b -> {
+            ForkQoL.hideDecorativeBlocks = b;
+            if(renderer != null && renderer.blocks != null && world != null && world.tiles != null && !state.isMenu()){
+                renderer.blocks.reload();
+            }
+        });
         graphics.checkPref("blockstatus", false);
         graphics.checkPref("playerchat", true);
         if(!mobile){
@@ -554,6 +569,42 @@ public class SettingsMenuDialog extends BaseDialog{
         graphics.checkPref("skipcoreanimation", false);
         graphics.checkPref("hidedisplays", false);
         graphics.checkPref("logiclocalization", true);
+        graphics.checkPref("multicore", true, b -> MultiCoreConfig.enabled = b);
+        graphics.checkPref("gpuinstancing", true, b -> MultiCoreConfig.gpuInstancing = b);
+
+        if(!Core.settings.has("effectdedupmode") && Core.settings.has("effectdedup")){
+            Core.settings.put("effectdedupmode", Core.settings.getBool("effectdedup", true) ? MultiCoreConfig.DEDUP_DYNAMIC : MultiCoreConfig.DEDUP_OFF);
+        }
+        settings.defaults("effectdedupmode", MultiCoreConfig.DEDUP_DYNAMIC);
+        MultiCoreConfig.setEffectDedupMode(Core.settings.getInt("effectdedupmode", MultiCoreConfig.DEDUP_DYNAMIC));
+        graphics.pref(new SettingsTable.Setting("effectdedupmode"){
+            final String[] labels = {"Off", "Conservative", "Balanced", "Aggressive", "Dynamic"};
+
+            @Override
+            public void add(SettingsTable t){
+                MultiCoreConfig.setEffectDedupMode(settings.getInt(name, MultiCoreConfig.DEDUP_DYNAMIC));
+
+                Table row = new Table();
+                row.left();
+                row.add(title, Styles.outlineLabel).left().padRight(12f);
+
+                Table btns = new Table();
+                btns.left();
+                for(int i = 0; i < labels.length; i++){
+                    final int mode = i;
+                    TextButton btn = btns.button(labels[i], Styles.togglet, () -> {
+                        settings.put(name, mode);
+                        MultiCoreConfig.setEffectDedupMode(mode);
+                    }).height(36f).minWidth(80f).padRight(4f).get();
+                    btn.getLabel().setFontScale(0.88f);
+                    btn.update(() -> btn.setChecked(MultiCoreConfig.effectDedupMode == mode));
+                }
+
+                row.add(btns).left();
+                addDesc(t.add(row).minWidth(Math.min(500f, Core.graphics.getWidth() / 1.2f / Scl.scl(1f))).left().padTop(7f).get());
+                t.row();
+            }
+        });
 
         if(OS.isMac){
             graphics.checkPref("macnotch", false);
@@ -570,10 +621,103 @@ public class SettingsMenuDialog extends BaseDialog{
         });
         dev.checkPref("drawhitboxes", false);
         dev.checkPref("showperformance", false);
+        dev.checkPref("profilebuildings", false, b -> MultiCoreConfig.profileBuildings = b);
+        dev.checkPref("profilerender", false, b -> {
+            MultiCoreConfig.profileRender = b;
+            if(!b) mindustry.graphics.RenderProfiler.reset();
+        });
+
+        MultiCoreConfig.enabled = Core.settings.getBool("multicore", true);
+        MultiCoreConfig.gpuInstancing = Core.settings.getBool("gpuinstancing", true);
+        MultiCoreConfig.profileBuildings = Core.settings.getBool("profilebuildings", false);
+        MultiCoreConfig.profileRender = Core.settings.getBool("profilerender", false);
 
         if(!ios){
             dev.checkPref("modcrashdisable", true);
         }
+
+        ForkQoL.syncFromSettings();
+        addCategory("Fork QoL", Icon.settings, table -> {
+            table.pref(new SettingsTable.Setting(null){
+                @Override
+                public void add(SettingsTable t){
+                    ForkQoL.syncFromSettings();
+                }
+            });
+
+            addQoLSection(table, "Camera");
+            table.sliderPref("qol.minzoompct", 100, 20, 200, 10, i -> {
+                ForkQoL.minZoomMult = i / 100f;
+                return i + "%";
+            });
+            table.sliderPref("qol.maxzoompct", 100, 100, 300, 10, i -> {
+                ForkQoL.maxZoomMult = i / 100f;
+                return i + "%";
+            });
+
+            addQoLSection(table, "World Overlays");
+            table.checkPref("qol.unitbars", true, b -> ForkQoL.unitBars = b);
+            table.checkPref("qol.unitstatustimers", true, b -> ForkQoL.unitStatusTimers = b);
+            table.checkPref("qol.unititemcounts", true, b -> ForkQoL.unitItemCounts = b);
+            table.checkPref("qol.turretranges", false, b -> ForkQoL.turretRanges = b);
+            table.checkPref("qol.enemyturretranges", true, b -> ForkQoL.enemyTurretRanges = b);
+            table.checkPref("qol.enemyhoverinfo", true, b -> ForkQoL.enemyHoverInfo = b);
+            table.checkPref("qol.buildprogress", true, b -> ForkQoL.buildProgress = b);
+
+            addQoLSection(table, "Combat & Logic");
+            table.checkPref("qol.logiclinks", true, b -> ForkQoL.logicLinks = b);
+            table.sliderPref("qol.logicvarmaxrows", 12, 0, 40, 1, i -> {
+                ForkQoL.logicVarMaxRows = i;
+                return i == 0 ? Core.bundle.get("off") : i + "";
+            });
+            table.sliderPref("qol.logicvarfontpct", 100, 50, 150, 5, i -> {
+                ForkQoL.logicVarFontScale = i / 100f;
+                return i + "%";
+            });
+            table.checkPref("qol.damagepopup", true, b -> ForkQoL.damagePopup = b);
+            table.sliderPref("qol.damagepopupmin", 10, 1, 100, 5, i -> {
+                ForkQoL.damagePopupMin = i;
+                return i + " dmg";
+            });
+
+            addQoLSection(table, "HUD");
+            table.checkPref("qol.coreitemrates", true, b -> ForkQoL.coreItemRates = b);
+            table.checkPref("qol.wavepreview", true, b -> ForkQoL.wavePreview = b);
+            table.checkPref("qol.consumeitembars", true, b -> ForkQoL.consumeItemBars = b);
+            table.checkPref("qol.liquidbardetails", true, b -> ForkQoL.liquidBarDetails = b);
+            table.checkPref("qol.compactpowerdisplay", true, b -> ForkQoL.compactPowerDisplay = b);
+            table.checkPref("qol.buildinghealthbarnumbers", true, b -> ForkQoL.buildingHealthBarNumbers = b);
+            table.checkPref("qol.unititembar", true, b -> ForkQoL.unitItemBar = b);
+
+            table.pref(new SettingsTable.Setting(null){
+                @Override
+                public void add(SettingsTable t){
+                    t.button("Reset to Vanilla Defaults", Icon.refresh, Styles.flatt, () -> {
+                        ForkQoL.resetDefaults();
+                        t.rebuild();
+                        sound.rebuild();
+                        graphics.rebuild();
+                        if(renderer != null && renderer.blocks != null && world != null && world.tiles != null && !state.isMenu()){
+                            renderer.blocks.reload();
+                        }
+                        if(ui != null) ui.showInfoFade("Restored Fork QoL settings to vanilla defaults.");
+                    }).width(260f).height(46f).padTop(12f).padBottom(6f);
+                    t.row();
+                }
+            });
+        });
+    }
+
+    private static void addQoLSection(SettingsTable table, String heading){
+        table.pref(new SettingsTable.Setting(null){
+            @Override
+            public void add(SettingsTable t){
+                t.add(heading).color(mindustry.graphics.Pal.accent).left().padTop(14f).padBottom(3f);
+                t.row();
+                t.image().color(mindustry.graphics.Pal.accent).height(2f).growX().padBottom(6f);
+                t.row();
+            }
+        });
     }
 
     public void exportData(Fi file) throws IOException{

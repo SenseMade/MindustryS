@@ -7,6 +7,7 @@ import arc.math.*;
 import arc.util.*;
 import arc.util.io.*;
 import mindustry.annotations.Annotations.*;
+import mindustry.async.*;
 import mindustry.content.*;
 import mindustry.entities.*;
 import mindustry.gen.*;
@@ -46,6 +47,7 @@ public class TractorBeamTurret extends BaseTurret{
         rotateSpeed = 10f;
         coolantMultiplier = 1f;
         envEnabled |= Env.space;
+        drawCached = true;
     }
 
     @Override
@@ -114,7 +116,13 @@ public class TractorBeamTurret extends BaseTurret{
             //look at target
             if(target != null && target.within(this, range + target.hitSize/2f) && target.team() != team && target.checkTarget(targetAir, targetGround) && efficiency > 0.02f){
                 if(!headless){
-                    control.sound.loop(shootSound, this, shootSoundVolume);
+                    if(ParallelContext.isInParallelPass()){
+                        ParallelContext.defer(() -> {
+                            if(isValid()) control.sound.loop(shootSound, this, shootSoundVolume);
+                        });
+                    }else{
+                        control.sound.loop(shootSound, this, shootSoundVolume);
+                    }
                 }
 
                 float dest = angleTo(target);
@@ -125,20 +133,32 @@ public class TractorBeamTurret extends BaseTurret{
 
                 //shoot when possible
                 if(Angles.within(rotation, dest, shootCone)){
-                    if(damage > 0){
-                        target.damageContinuousPierce(damage * eff * timeScale * state.rules.blockDamage(team));
-                    }
-
-                    if(status != StatusEffects.none && Mathf.chance(statusChance)){
-                        target.apply(status, statusDuration);
-                    }
-
+                    float dmg = damage > 0 ? damage * eff * timeScale * state.rules.blockDamage(team) : 0f;
+                    float maxForce = (force + (1f - target.dst(this) / range) * scaledForce) * edelta;
                     any = true;
-                    target.impulseNet(Tmp.v1.set(this).sub(target).limit((force + (1f - target.dst(this) / range) * scaledForce) * edelta));
+                    final Unit hitTarget = target;
+                    if(ParallelContext.isInParallelPass()){
+                        ParallelContext.defer(() -> applyBeam(hitTarget, dmg, maxForce));
+                    }else{
+                        applyBeam(hitTarget, dmg, maxForce);
+                    }
                 }
             }else{
                 strength = Mathf.lerpDelta(strength, 0, 0.1f);
             }
+        }
+
+        void applyBeam(Unit hitTarget, float dmg, float maxForce){
+            if(!isValid() || hitTarget == null || !hitTarget.isAdded() || hitTarget.dead()) return;
+            if(dmg > 0){
+                hitTarget.damageContinuousPierce(dmg);
+            }
+
+            if(status != StatusEffects.none && Mathf.chance(statusChance)){
+                hitTarget.apply(status, statusDuration);
+            }
+
+            hitTarget.impulseNet(Tmp.v1.set(this).sub(hitTarget).limit(maxForce));
         }
 
         @Override
@@ -153,10 +173,20 @@ public class TractorBeamTurret extends BaseTurret{
         }
 
         @Override
-        public void draw(){
+        public void drawCached(){
             Draw.rect(baseRegion, x, y);
-            Drawf.shadow(region, x - (size / 2f), y - (size / 2f), rotation - 90);
-            Draw.rect(region, x, y, rotation - 90);
+        }
+
+        @Override
+        public void draw(){
+            float rot = rotation - 90;
+            boolean instanced = renderer != null && renderer.instanced.isActive() && Math.abs(Draw.z() - Layer.block) < 0.001f;
+            if(!instanced || !renderer.instanced.addTurretShadow(region, x - (size / 2f), y - (size / 2f), rot, Pal.shadow)){
+                Drawf.shadow(region, x - (size / 2f), y - (size / 2f), rot);
+            }
+            if(!instanced || !renderer.instanced.addTurretBody(region, x, y, rot)){
+                Draw.rect(region, x, y, rot);
+            }
 
             //draw laser if applicable
             if(any && !isPayload()){

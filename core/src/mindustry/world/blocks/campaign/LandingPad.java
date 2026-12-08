@@ -203,14 +203,56 @@ public class LandingPad extends Block{
 
         @Override
         public void draw(){
-            if(consumeLiquid != null){
-                Draw.color(bottomColor);
-                Fill.square(x, y, size * tilesize/2f - liquidPad);
-                Draw.color();
-                LiquidBlock.drawTiledFrames(block.size, x, y, liquidPad, liquidPad, liquidPad, liquidPad, consumeLiquid, liquids.get(consumeLiquid) / liquidCapacity);
+            boolean instancedBase = false;
+            if(getClass() == LandingPadBuild.class && minfo.mod == null && renderer != null && renderer.instanced.isBlockLayerActive(Layer.block)){
+                TextureRegion reg = (block.variants == 0 || block.variantRegions == null)
+                    ? block.region
+                    : block.variantRegions[Mathf.randomSeed(tile.pos(), 0, Math.max(0, block.variantRegions.length - 1))];
+                TextureRegion white = Core.atlas != null ? Core.atlas.white() : null;
+                boolean hasTeamTop = block.teamRegion.found();
+                TextureRegion teamReg = hasTeamTop ? block.teamRegions[team.id] : null;
+                float liquidAlpha = consumeLiquid != null ? liquids.get(consumeLiquid) / liquidCapacity : 0f;
+                boolean drawLiquid = consumeLiquid != null && liquidAlpha >= 1f / 255f;
+
+                boolean texturesOk = reg != null && reg.texture != null
+                    && (!hasTeamTop || (teamReg != null && teamReg.texture != null))
+                    && (consumeLiquid == null || (white != null && white.texture != null));
+                if(texturesOk && drawLiquid){
+                    if(renderer.fluidFrames == null){
+                        texturesOk = false;
+                    }else{
+                        TextureRegion fReg = renderer.fluidFrames[consumeLiquid.gas ? 1 : 0][consumeLiquid.getAnimationFrame()];
+                        if(fReg == null || fReg.texture == null) texturesOk = false;
+                    }
+                }
+                int slots = (consumeLiquid != null ? 1 + (drawLiquid ? block.size * block.size : 0) : 0) + 1 + (hasTeamTop ? 1 : 0);
+                if(texturesOk && renderer.instanced.canAcceptBlockBase(slots)){
+                    if(consumeLiquid != null){
+                        float side = size * tilesize - liquidPad * 2f;
+                        renderer.instanced.addBlockBaseRect(white, x, y, side, side, 0f, bottomColor.r, bottomColor.g, bottomColor.b, bottomColor.a);
+                        if(drawLiquid){
+                            LiquidBlock.drawTiledFramesInstanced(block.size, x, y, liquidPad, liquidPad, liquidPad, liquidPad, consumeLiquid, liquidAlpha);
+                        }
+                    }
+                    renderer.instanced.addBlockBase(reg, x, y, drawrot());
+                    if(hasTeamTop){
+                        Color tc = teamReg == block.teamRegion ? team.color : Color.white;
+                        renderer.instanced.addBlockBase(teamReg, x, y, 0f, tc.r, tc.g, tc.b, tc.a);
+                    }
+                    instancedBase = true;
+                }
             }
 
-            super.draw();
+            if(!instancedBase){
+                if(consumeLiquid != null){
+                    Draw.color(bottomColor);
+                    Fill.square(x, y, size * tilesize/2f - liquidPad);
+                    Draw.color();
+                    LiquidBlock.drawTiledFrames(block.size, x, y, liquidPad, liquidPad, liquidPad, liquidPad, consumeLiquid, liquids.get(consumeLiquid) / liquidCapacity);
+                }
+
+                super.draw();
+            }
 
             if(arriving != null){
                 float fin = Mathf.clamp(arrivingTimer), fout = 1f - fin;

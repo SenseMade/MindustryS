@@ -7,6 +7,7 @@ import arc.graphics.*;
 import arc.math.*;
 import arc.struct.*;
 import arc.util.*;
+import mindustry.async.*;
 import mindustry.entities.*;
 import mindustry.game.EventType.*;
 import mindustry.gen.*;
@@ -42,11 +43,15 @@ public class SoundEffect extends Effect{
         if(!shouldCreate()) return;
 
         if(startDelay > 0){
-            Time.run(startDelay, () -> sound.at(x, y, Mathf.random(minPitch, maxPitch), Mathf.random(minVolume, maxVolume)));
+            if(ParallelContext.isInParallelPass()){
+                ParallelContext.defer(() -> Time.run(startDelay, () -> sound.at(x, y, Mathf.random(minPitch, maxPitch), Mathf.random(minVolume, maxVolume))));
+            }else{
+                Time.run(startDelay, () -> sound.at(x, y, Mathf.random(minPitch, maxPitch), Mathf.random(minVolume, maxVolume)));
+            }
         }else{
-            sound.at(x, y, Mathf.random(minPitch, maxPitch), Mathf.random(minVolume, maxVolume));
+            ParallelContext.playSound(sound, x, y, Mathf.random(minPitch, maxPitch), Mathf.random(minVolume, maxVolume));
         }
-        
+
         effect.create(x, y, rotation, color, data);
     }
 }

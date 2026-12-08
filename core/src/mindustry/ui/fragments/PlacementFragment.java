@@ -1,8 +1,13 @@
 package mindustry.ui.fragments;
 
 import arc.*;
+import arc.Graphics.Cursor.*;
+import arc.func.*;
 import arc.graphics.*;
+import arc.graphics.g2d.*;
+import arc.graphics.gl.*;
 import arc.input.*;
+import arc.math.*;
 import arc.math.geom.*;
 import arc.scene.*;
 import arc.scene.event.*;
@@ -49,7 +54,19 @@ public class PlacementFragment{
     @Nullable Building lastFlowBuild, nextFlowBuild;
     @Nullable Object lastDisplayState;
     @Nullable Team lastTeam;
-    boolean wasHovered;
+    boolean wasHovered, lastEnemyHoverInfo, wasHeld, wasLockedMode;
+    @Nullable Displayable heldTarget, lockedTarget, stampSpectatingTarget;
+    int heldUnitId = -1, lockedUnitId = -1;
+    boolean lockedPermanentlyLost, lockedLost;
+    boolean stampPressed, draggingStamp;
+    boolean suppressSelectUntilRelease, suppressRightUntilRelease;
+    float stampPressStageX, stampPressStageY, stampDragStageX, stampDragStageY;
+    @Nullable StampCardTable stampCard;
+    @Nullable Table stampContent;
+    @Nullable Element dragOverlay;
+    private @Nullable Runnable stampClickAction;
+    private static @Nullable Shader grayscaleShader;
+    private static boolean grayscaleShaderAttempted = false;
     Table blockTable, toggler, topTable, blockCatTable, commandTable;
     Stack mainStack;
     ScrollPane blockPane;
@@ -78,7 +95,10 @@ public class PlacementFragment{
         Events.on(WorldLoadEvent.class, event -> {
             Core.app.post(() -> {
                 currentCategory = Category.distribution;
-                control.input.block = null;
+                if(control != null && control.input != null){
+                    control.input.block = null;
+                }
+                resetLockAndHoldState();
                 rebuild();
             });
         });
@@ -97,22 +117,399 @@ public class PlacementFragment{
 
         Events.on(ResetEvent.class, event -> {
             selectedBlocks.clear();
+            hover = null;
+            lastDisplayState = null;
+            resetLockAndHoldState();
+            updateFlowTracking(null);
         });
 
         Events.run(Trigger.update, () -> {
-            //disable flow updating on previous building so it doesn't waste CPU
-            if(lastFlowBuild != null && lastFlowBuild != nextFlowBuild){
-                if(lastFlowBuild.flowItems() != null) lastFlowBuild.flowItems().stopFlow();
-                if(lastFlowBuild.liquids != null) lastFlowBuild.liquids.stopFlow();
-            }
-
-            lastFlowBuild = nextFlowBuild;
-
-            if(nextFlowBuild != null){
-                if(nextFlowBuild.flowItems() != null) nextFlowBuild.flowItems().updateFlow();
-                if(nextFlowBuild.liquids != null) nextFlowBuild.liquids.updateFlow();
-            }
+            updateInfoHold();
+            updateLockedState();
+            updateFlowTracking(currentFlowTarget());
         });
+    }
+
+    public static @Nullable Building resolveFlowBuild(boolean gameActive, boolean hudShown, @Nullable Block menuHoverBlock, @Nullable Block inputBlock, @Nullable Displayable hover){
+        if(!gameActive || !hudShown || menuHoverBlock != null || inputBlock != null){
+            return null;
+        }
+        if(hover instanceof Building build){
+            return (build.tile != null ? build.isValid() : !build.dead()) ? build : null;
+        }
+        return null;
+    }
+
+    @Nullable Building currentFlowTarget(){
+        Displayable flowHover = heldTarget != null ? null : (lockedTarget != null ? (lockedLost ? null : lockedTarget) : hover);
+        boolean bypassBuildBlock = heldTarget != null || lockedTarget != null;
+        return resolveFlowBuild(
+            state.isGame(),
+            ui != null && ui.hudfrag != null && ui.hudfrag.shown(),
+            bypassBuildBlock ? null : menuHoverBlock,
+            bypassBuildBlock ? null : (control != null && control.input != null ? control.input.block : null),
+            flowHover
+        );
+    }
+
+    public static boolean isLockableTarget(@Nullable Displayable target){
+        return target instanceof Building || target instanceof Unit;
+    }
+
+    public static boolean shouldHighlightSpectated(@Nullable Displayable target){
+        if(target instanceof Building b){
+            return b.isValid();
+        }
+        if(target instanceof Unit u){
+            return u.isValid() && !u.isPlayer();
+        }
+        return false;
+    }
+
+    public static boolean isTargetAlive(@Nullable Displayable target, int expectedUnitId){
+        if(target instanceof Building b){
+            return b.isValid();
+        }
+        if(target instanceof Unit u){
+            return u.isAdded() && !u.dead && u.id == expectedUnitId;
+        }
+        return false;
+    }
+
+    public static boolean isTargetVisibleToTeam(@Nullable Displayable target, int expectedUnitId, @Nullable Team team, boolean enemyHoverInfo){
+        if(!isTargetAlive(target, expectedUnitId)) return false;
+        if(target instanceof Building b){
+            return team == null || !b.inFogTo(team);
+        }
+        if(target instanceof Unit u){
+            return team == null || (!u.inFogTo(team) && (u.team == team || enemyHoverInfo));
+        }
+        return false;
+    }
+
+    public static @Nullable TextureRegion targetIcon(@Nullable Displayable target){
+        if(target instanceof Building b && b.block != null){
+            return b.block.fullIcon.found() ? b.block.fullIcon : b.block.uiIcon;
+        }
+        if(target instanceof Unit u && u.type != null){
+            return u.type.fullIcon.found() ? u.type.fullIcon : u.type.uiIcon;
+        }
+        return null;
+    }
+
+    static boolean isLockModifierDown(){
+        if(Core.input == null) return false;
+        KeyCode bound = Binding.lockInfo.value.key;
+        return Core.input.keyDown(Binding.lockInfo)
+            || (bound == KeyCode.altLeft && Core.input.keyDown(KeyCode.altRight))
+            || (bound == KeyCode.controlLeft && Core.input.keyDown(KeyCode.controlRight))
+            || (bound == KeyCode.shiftLeft && Core.input.keyDown(KeyCode.shiftRight));
+    }
+
+    private static @Nullable Shader getGrayscaleShader(){
+        if(grayscaleShaderAttempted) return grayscaleShader;
+        grayscaleShaderAttempted = true;
+        if(headless || Core.gl20 == null) return null;
+        try{
+            grayscaleShader = new Shader(
+                """
+                attribute vec4 a_position;
+                attribute vec4 a_color;
+                attribute vec2 a_texCoord0;
+                attribute vec4 a_mix_color;
+                uniform mat4 u_projTrans;
+                varying vec4 v_color;
+                varying vec4 v_mix_color;
+                varying vec2 v_texCoords;
+
+                void main(){
+                    v_color = a_color;
+                    v_mix_color = a_mix_color;
+                    v_texCoords = a_texCoord0;
+                    gl_Position = u_projTrans * a_position;
+                }
+                """,
+                """
+                varying lowp vec4 v_color;
+                varying lowp vec4 v_mix_color;
+                varying vec2 v_texCoords;
+                uniform sampler2D u_texture;
+
+                void main(){
+                    vec4 c = texture2D(u_texture, v_texCoords);
+                    vec4 col = v_color * mix(c, vec4(v_mix_color.rgb, c.a), v_mix_color.a);
+                    float gray = dot(col.rgb, vec3(0.299, 0.587, 0.114));
+                    gl_FragColor = vec4(vec3(gray), col.a);
+                }
+                """
+            );
+        }catch(Throwable t){
+            grayscaleShader = null;
+        }
+        return grayscaleShader;
+    }
+
+    public boolean isHoldingInfoTarget(){
+        return heldTarget != null;
+    }
+
+    public boolean isSuppressingWorldSelect(){
+        return heldTarget != null || suppressSelectUntilRelease;
+    }
+
+    public boolean isSuppressingWorldRightClick(){
+        return heldTarget != null || suppressRightUntilRelease;
+    }
+
+    static boolean isQuickDropModifierDown(){
+        return isLockModifierDown();
+    }
+
+    public boolean tryQuickDropInfoHold(){
+        if(heldTarget == null) return false;
+        if(isTargetAlive(heldTarget, heldUnitId)){
+            lockTarget(heldTarget);
+        }
+        heldTarget = null;
+        heldUnitId = -1;
+        lastDisplayState = null;
+        suppressSelectUntilRelease = Core.input != null && Core.input.keyDown(Binding.select);
+        suppressRightUntilRelease = Core.input != null && (Core.input.keyDown(Binding.quickLockInfo) || Core.input.keyDown(KeyCode.mouseRight));
+        return true;
+    }
+
+    public @Nullable Displayable lockedTarget(){
+        return lockedTarget;
+    }
+
+    public boolean isLockedLost(){
+        return lockedTarget != null && lockedLost;
+    }
+
+    public @Nullable Displayable stampSpectatedTarget(){
+        updateLockedState();
+        return stampSpectatingTarget;
+    }
+
+    public static boolean canFocusProcessor(@Nullable Building controller, @Nullable Team viewerTeam, boolean allowEnemyHover){
+        return controller != null && controller.isValid() && controller.displayable()
+            && isTargetVisibleToTeam(controller, -1, viewerTeam, allowEnemyHover);
+    }
+
+    void setPendingStampClick(@Nullable Runnable action){
+        stampClickAction = action;
+    }
+
+    public boolean focusProcessor(@Nullable Building processor){
+        if(processor == null || control == null || control.input == null) return false;
+        Team team = player != null ? player.team() : null;
+        if(!canFocusProcessor(processor, team, ForkQoL.enemyHoverInfo)) return false;
+        control.input.spectating = null;
+        control.input.panCamera(Tmp.v1.set(processor.x, processor.y));
+        stampSpectatingTarget = processor;
+        return true;
+    }
+
+    public void focusLockedTarget(){
+        if(lockedTarget == null || lockedLost || control == null || control.input == null) return;
+        if(lockedTarget instanceof Unit u){
+            control.input.spectate(u);
+            stampSpectatingTarget = u;
+        }else if(lockedTarget instanceof Building b){
+            control.input.panCamera(Tmp.v1.set(b.x, b.y));
+            stampSpectatingTarget = b;
+        }
+    }
+
+    private void resetLockAndHoldState(){
+        if(control != null && control.input != null && control.input.spectating != null && control.input.spectating == lockedTarget){
+            control.input.spectating = null;
+        }
+        heldTarget = null;
+        heldUnitId = -1;
+        lockedTarget = null;
+        stampSpectatingTarget = null;
+        lockedUnitId = -1;
+        lockedPermanentlyLost = false;
+        lockedLost = false;
+        wasHeld = false;
+        wasLockedMode = false;
+        stampPressed = false;
+        draggingStamp = false;
+        stampCard = null;
+        stampContent = null;
+        stampClickAction = null;
+        suppressSelectUntilRelease = false;
+        suppressRightUntilRelease = false;
+    }
+
+    public void lockTarget(@Nullable Displayable target){
+        if(!isLockableTarget(target)) return;
+        if(control != null && control.input != null && control.input.spectating != null && control.input.spectating == lockedTarget && lockedTarget != target){
+            control.input.spectating = null;
+        }
+        if(lockedTarget != target){
+            stampSpectatingTarget = null;
+        }
+        lockedTarget = target;
+        lockedUnitId = target instanceof Unit u ? u.id : -1;
+        lockedPermanentlyLost = !isTargetAlive(target, lockedUnitId);
+        Team team = player != null ? player.team() : null;
+        lockedLost = lockedPermanentlyLost || !isTargetVisibleToTeam(target, lockedUnitId, team, ForkQoL.enemyHoverInfo);
+        stampPressed = false;
+        draggingStamp = false;
+        lastDisplayState = null;
+    }
+
+    public void clearLock(){
+        if(control != null && control.input != null && control.input.spectating != null && control.input.spectating == lockedTarget){
+            control.input.spectating = null;
+        }
+        lockedTarget = null;
+        stampSpectatingTarget = null;
+        lockedUnitId = -1;
+        lockedPermanentlyLost = false;
+        lockedLost = false;
+        stampPressed = false;
+        draggingStamp = false;
+        stampCard = null;
+        stampContent = null;
+        stampClickAction = null;
+        suppressSelectUntilRelease = false;
+        suppressRightUntilRelease = false;
+        lastDisplayState = null;
+    }
+
+    public boolean tryBeginInfoHold(){
+        if(mobile || !state.isGame() || state.isEditor() || ui == null || ui.hudfrag == null || !ui.hudfrag.shown()){
+            return false;
+        }
+        if(draggingStamp || !isLockModifierDown() || Core.scene.hasKeyboard()){
+            return false;
+        }
+        Displayable target = hoveredWorldTarget();
+        if(!isLockableTarget(target)){
+            return false;
+        }
+        heldTarget = target;
+        heldUnitId = target instanceof Unit u ? u.id : -1;
+        lastDisplayState = null;
+        return true;
+    }
+
+    private void updateInfoHold(){
+        if(Core.input == null || !Core.input.keyDown(Binding.select)){
+            suppressSelectUntilRelease = false;
+        }
+        if(Core.input == null || (!Core.input.keyDown(Binding.quickLockInfo) && !Core.input.keyDown(KeyCode.mouseRight))){
+            suppressRightUntilRelease = false;
+        }
+        if(heldTarget == null) return;
+        if(!state.isGame() || (ui != null && ui.hudfrag != null && !ui.hudfrag.shown())){
+            heldTarget = null;
+            heldUnitId = -1;
+            lastDisplayState = null;
+            return;
+        }
+        if(isQuickDropModifierDown() && Core.input.keyTap(Binding.quickLockInfo)){
+            tryQuickDropInfoHold();
+            return;
+        }
+        if(!Core.input.keyDown(Binding.select)){
+            if(isPointOverInfoBox(Core.input.mouseX(), Core.input.mouseY()) && isTargetAlive(heldTarget, heldUnitId)){
+                lockTarget(heldTarget);
+            }
+            heldTarget = null;
+            heldUnitId = -1;
+            lastDisplayState = null;
+        }
+    }
+
+    public static boolean isCameraAwayFrom(float camX, float camY, float shakeX, float shakeY, float targetX, float targetY){
+        return Mathf.dst2(camX - shakeX, camY - shakeY, targetX, targetY) > 4f;
+    }
+
+    private static boolean isCameraAwayFrom(Building b){
+        if(Core.camera == null) return false;
+        float shakeX = renderer != null ? renderer.shakeOffsetX() : 0f;
+        float shakeY = renderer != null ? renderer.shakeOffsetY() : 0f;
+        return isCameraAwayFrom(Core.camera.position.x, Core.camera.position.y, shakeX, shakeY, b.x, b.y);
+    }
+
+    private void updateLockedState(){
+        Team team = player != null ? player.team() : null;
+        if(lockedTarget != null){
+            if(!lockedPermanentlyLost && !isTargetAlive(lockedTarget, lockedUnitId)){
+                lockedPermanentlyLost = true;
+            }
+            boolean nowLost = lockedPermanentlyLost || !isTargetVisibleToTeam(lockedTarget, lockedUnitId, team, ForkQoL.enemyHoverInfo);
+            if(nowLost != lockedLost){
+                lockedLost = nowLost;
+                setBarsFrozen(stampContent, lockedLost);
+                if(lockedLost && control != null && control.input != null && control.input.spectating == lockedTarget){
+                    control.input.spectating = null;
+                }
+            }
+        }
+        if(stampSpectatingTarget != null){
+            if(stampSpectatingTarget == lockedTarget){
+                if(lockedLost){
+                    stampSpectatingTarget = null;
+                }else if(stampSpectatingTarget instanceof Unit u){
+                    if(control == null || control.input == null || control.input.spectating != u){
+                        stampSpectatingTarget = null;
+                    }
+                }else if(stampSpectatingTarget instanceof Building b){
+                    if(isCameraAwayFrom(b)){
+                        stampSpectatingTarget = null;
+                    }
+                }
+            }else if(stampSpectatingTarget instanceof Building b){
+                if(!canFocusProcessor(b, team, ForkQoL.enemyHoverInfo) || isCameraAwayFrom(b)){
+                    stampSpectatingTarget = null;
+                }
+            }else{
+                stampSpectatingTarget = null;
+            }
+        }
+    }
+
+    private static void setBarsFrozen(@Nullable Element elem, boolean freeze){
+        if(elem == null) return;
+        if(elem instanceof Bar bar){
+            if(freeze) bar.freeze();
+            else bar.unfreeze();
+            return;
+        }
+        if(elem instanceof Group group){
+            for(Element child : group.getChildren()){
+                setBarsFrozen(child, freeze);
+            }
+        }
+    }
+
+    boolean isPointOverInfoBox(float stageX, float stageY){
+        if(topTable == null || !topTable.visible) return false;
+        Vec2 local = topTable.stageToLocalCoordinates(Tmp.v2.set(stageX, stageY));
+        return local.x >= 0f && local.y >= 0f && local.x <= topTable.getWidth() && local.y <= topTable.getHeight();
+    }
+
+    void stopStaleFlow(@Nullable Building target){
+        nextFlowBuild = target;
+        if(lastFlowBuild != null && lastFlowBuild != target){
+            if(lastFlowBuild.flowItems() != null) lastFlowBuild.flowItems().stopFlow();
+            if(lastFlowBuild.liquids != null) lastFlowBuild.liquids.stopFlow();
+            lastFlowBuild = null;
+        }
+    }
+
+    public void updateFlowTracking(@Nullable Building target){
+        stopStaleFlow(target);
+        lastFlowBuild = nextFlowBuild;
+        if(nextFlowBuild != null){
+            if(nextFlowBuild.flowItems() != null) nextFlowBuild.flowItems().updateFlow();
+            if(nextFlowBuild.liquids != null) nextFlowBuild.liquids.updateFlow();
+        }
     }
 
     public Displayable hover(){
@@ -343,32 +740,60 @@ public class PlacementFragment{
                     });
                 };
 
-                //top table with hover info
-                frame.table(Tex.buttonEdge2, top -> {
-                    topTable = top;
-                    top.add(new Table()).growX().update(topTable -> {
+                //top table with hover info (2-part recessed backing + draggable stamp when locked)
+                topTable = new InfoBackingTable();
+                frame.add(topTable).colspan(3).fillX().visible(this::hasInfoBox).touchable(Touchable.enabled).with(top -> {
+                    top.add(new Table()).growX().update(contentRoot -> {
+                        boolean isHeld = heldTarget != null;
+                        boolean lockedMode = !isHeld && lockedTarget != null;
 
-                        //find current hovered thing
-                        Displayable hovered = hover;
-                        Block displayBlock = menuHoverBlock != null ? menuHoverBlock : control.input.block;
-                        Object displayState = displayBlock != null ? displayBlock : hovered;
-                        boolean isHovered = displayBlock == null; //use hovered thing if displayblock is null
+                        Displayable hovered = (isHeld || lockedMode) ? null : hover;
+                        Block displayBlock = (isHeld || lockedMode) ? null : (menuHoverBlock != null ? menuHoverBlock : control.input.block);
+                        Object displayState = isHeld ? heldTarget : lockedMode ? lockedTarget : (displayBlock != null ? displayBlock : hovered);
+                        boolean isHovered = !isHeld && !lockedMode && displayBlock == null;
 
-                        //don't refresh unnecessarily
-                        //refresh only when the hover state changes, or the displayed block changes
-                        if(wasHovered == isHovered && lastDisplayState == displayState && lastTeam == player.team()) return;
+                        //refresh only when the mode, hover state, team, or displayed target changes
+                        if(wasHeld == isHeld && wasLockedMode == lockedMode && wasHovered == isHovered && lastDisplayState == displayState && lastTeam == player.team() && lastEnemyHoverInfo == ForkQoL.enemyHoverInfo) return;
 
-                        topTable.clear();
-                        topTable.top().left().margin(5);
+                        contentRoot.clear();
+                        ((InfoBackingTable)topTable).setLockedMargins(lockedMode || isHeld);
+                        contentRoot.top().left().margin((lockedMode || isHeld) ? 0 : 5);
+                        stampCard = null;
+                        stampContent = null;
 
                         lastDisplayState = displayState;
+                        wasHeld = isHeld;
+                        wasLockedMode = lockedMode;
                         wasHovered = isHovered;
                         lastTeam = player.team();
+                        lastEnemyHoverInfo = ForkQoL.enemyHoverInfo;
 
-                        //show details of selected block, with costs
-                        if(displayBlock != null){
+                        if(isHeld){
+                            contentRoot.add().growX().height(72f);
+                        }else if(lockedMode){
+                            StampCardTable card = new StampCardTable();
+                            Table inner = new Table(){
+                                @Override
+                                public void act(float delta){
+                                    if(!lockedLost){
+                                        super.act(delta);
+                                    }
+                                }
+                            };
+                            inner.top().left().margin(5);
+                            if(isTargetAlive(lockedTarget, lockedUnitId)){
+                                lockedTarget.display(inner);
+                                if(lockedLost){
+                                    setBarsFrozen(inner, true);
+                                }
+                            }
+                            card.add(inner).growX();
+                            stampCard = card;
+                            stampContent = inner;
+                            contentRoot.add(card).growX().pad(0f);
+                        }else if(displayBlock != null){
 
-                            topTable.table(header -> {
+                            contentRoot.table(header -> {
                                 String keyCombo = "";
                                 if(!mobile){
                                     Seq<Block> blocks = getByCategory(currentCategory);
@@ -394,9 +819,9 @@ public class PlacementFragment{
                                     }).size(8 * 5).padTop(-5).padRight(-5).right().grow().name("blockinfo");
                                 }
                             }).growX().left();
-                            topTable.row();
+                            contentRoot.row();
                             //add requirement table
-                            topTable.table(req -> {
+                            contentRoot.table(req -> {
                                 req.top().left();
 
                                 for(ItemStack stack : displayBlock.requirements){
@@ -419,8 +844,8 @@ public class PlacementFragment{
                                 }
                             }).growX().left().margin(3);
 
-                            topTable.row();
-                            topTable.collapser(b -> {
+                            contentRoot.row();
+                            contentRoot.collapser(b -> {
                                 b.left();
                                 b.marginTop(2f);
                                 b.image(Icon.cancel).padRight(2).color(Color.scarlet);
@@ -432,10 +857,10 @@ public class PlacementFragment{
 
                         }else if(hovered != null){
                             //show hovered item, whatever that may be
-                            hovered.display(topTable);
+                            hovered.display(contentRoot);
                         }
                     });
-                }).colspan(3).fillX().visible(this::hasInfoBox).touchable(Touchable.enabled).row();
+                }).row();
 
                 frame.image().color(Pal.gray).colspan(3).height(4).growX().row();
 
@@ -747,7 +1172,247 @@ public class PlacementFragment{
                     }
                 });
             });
+
+            dragOverlay = new Element(){
+                {
+                    touchable = Touchable.disabled;
+                    setFillParent(true);
+                }
+
+                @Override
+                public void draw(){
+                    if(heldTarget != null){
+                        TextureRegion icon = targetIcon(heldTarget);
+                        if(icon != null){
+                            float pulse = 0.5f + 0.5f * Mathf.sin(Time.globalTime * 0.25f);
+                            boolean over = isPointOverInfoBox(Core.input.mouseX(), Core.input.mouseY());
+                            float size = Scl.scl(40f) * (over ? 1.12f : 1f);
+                            Draw.color(1f, 1f, 1f, 0.65f + 0.35f * pulse);
+                            Draw.mixcol(Pal.accent, 0.25f + 0.35f * pulse);
+                            Draw.rect(icon, Core.input.mouseX(), Core.input.mouseY(), size, size);
+                            Draw.reset();
+                        }
+                    }else if(draggingStamp && stampCard != null && lockedTarget != null){
+                        Vec2 origin = stampCard.localToStageCoordinates(Tmp.v1.set(0f, 0f));
+                        float dx = stampDragStageX - stampPressStageX;
+                        float dy = stampDragStageY - stampPressStageY;
+                        boolean inside = isPointOverInfoBox(stampDragStageX, stampDragStageY);
+                        stampCard.drawFloating(origin.x + dx, origin.y + dy, inside ? 1f : 0.62f);
+                    }
+                }
+            };
+            full.addChild(dragOverlay);
         });
+    }
+
+    private static final float
+        backingGapTop = 7f,
+        backingGapLeft = 7f,
+        backingGapBottom = 3f,
+        backingGapRight = 7f,
+        stampChamferCut = 5.5f;
+
+    private static void fillChamferedRect(float x, float y, float w, float h, float cut){
+        if(w <= 0f || h <= 0f) return;
+        float c = Math.min(Math.max(0f, cut), Math.min(w, h));
+        Fill.crect(x, y, w, h - c);
+        Fill.crect(x + c, y + h - c, w - c, c);
+        if(c > 0f){
+            Fill.tri(x, y + h - c, x + c, y + h - c, x + c, y + h);
+        }
+    }
+
+    private static void drawChamferedDashedOutline(float x, float y, float w, float h, float cut, float stroke, float dashLen, float gapLen){
+        if(w <= stroke || h <= stroke) return;
+        float half = stroke * 0.5f;
+        float x0 = x + half, y0 = y + half, x1 = x + w - half, y1 = y + h - half;
+        float c = Math.min(Math.max(0f, cut), Math.min(x1 - x0, y1 - y0));
+        Lines.stroke(stroke);
+
+        float[] px = {x0, x1, x1, x0 + c, x0, x0};
+        float[] py = {y0, y0, y1, y1, y1 - c, y0};
+        float cycle = dashLen + gapLen;
+        float phase = 0f;
+
+        for(int i = 0; i < 5; i++){
+            float ax = px[i], ay = py[i], bx = px[i + 1], by = py[i + 1];
+            float dx = bx - ax, dy = by - ay;
+            float segLen = Mathf.len(dx, dy);
+            if(segLen <= 0.001f) continue;
+            float nx = dx / segLen, ny = dy / segLen;
+            float pos = 0f;
+            while(pos < segLen){
+                float inCycle = phase % cycle;
+                if(inCycle < dashLen){
+                    float step = Math.min(dashLen - inCycle, segLen - pos);
+                    Lines.line(ax + nx * pos, ay + ny * pos, ax + nx * (pos + step), ay + ny * (pos + step), false);
+                    pos += step;
+                    phase += step;
+                }else{
+                    float step = Math.min(cycle - inCycle, segLen - pos);
+                    pos += step;
+                    phase += step;
+                }
+            }
+        }
+    }
+
+    class InfoBackingTable extends Table{
+        InfoBackingTable(){
+            super(Tex.buttonEdge2);
+        }
+
+        void setLockedMargins(boolean locked){
+            if(locked){
+                margin(backingGapTop, backingGapLeft, backingGapBottom, backingGapRight);
+            }else{
+                margin(Float.NEGATIVE_INFINITY);
+            }
+            invalidateHierarchy();
+        }
+
+        @Override
+        protected void drawBackground(float x, float y){
+            boolean holdingMode = heldTarget != null;
+            boolean dropGlow = holdingMode && isPointOverInfoBox(Core.input.mouseX(), Core.input.mouseY());
+
+            if(holdingMode){
+                Draw.mixcol(Pal.accent, dropGlow ? 0.30f : 0.12f);
+                super.drawBackground(x, y);
+                Draw.mixcol();
+            }else if(draggingStamp && lockedTarget != null && !isPointOverInfoBox(stampDragStageX, stampDragStageY)){
+                Draw.mixcol(Color.scarlet, 0.35f);
+                super.drawBackground(x, y);
+                Draw.mixcol();
+            }else{
+                super.drawBackground(x, y);
+            }
+        }
+
+        @Override
+        public void draw(){
+            super.draw();
+
+            if(heldTarget != null){
+                boolean dropGlow = isPointOverInfoBox(Core.input.mouseX(), Core.input.mouseY());
+                float pulse = 0.5f + 0.5f * Mathf.sin(Time.globalTime * 0.25f);
+
+                float ml = Scl.scl(backingGapLeft), mr = Scl.scl(backingGapRight);
+                float mt = Scl.scl(backingGapTop), mb = Scl.scl(backingGapBottom);
+                float sx = x + ml, sy = y + mb, sw = width - ml - mr, sh = height - mt - mb;
+
+                Draw.color(Color.lightGray, dropGlow ? (0.75f + 0.15f * pulse) : 0.50f);
+                drawChamferedDashedOutline(sx, sy, sw, sh, Scl.scl(stampChamferCut), Scl.scl(2f), Scl.scl(8f), Scl.scl(5f));
+
+                float cx = sx + sw / 2f, cy = sy + sh / 2f;
+                float iconSize = Scl.scl(26f) * (dropGlow ? (1.06f + 0.06f * pulse) : 1f);
+                Draw.color(0f, 0f, 0f, dropGlow ? 0.55f : 0.35f);
+                Fill.circle(cx, cy, iconSize * 0.72f);
+                Draw.color(dropGlow ? Pal.accent : Color.lightGray, dropGlow ? 0.95f : 0.70f);
+                Icon.download.draw(cx - iconSize / 2f, cy - iconSize / 2f, iconSize, iconSize);
+                Draw.reset();
+            }
+        }
+    }
+
+    class StampCardTable extends Table{
+        StampCardTable(){
+            margin(8f, 8f, 6f, 8f);
+            touchable = Touchable.enabled;
+            addCaptureListener(new InputListener(){
+                @Override
+                public boolean touchDown(InputEvent event, float x, float y, int pointer, KeyCode button){
+                    if(button == KeyCode.mouseLeft && pointer == 0){
+                        stampClickAction = null;
+                    }
+                    return false;
+                }
+            });
+            addListener(new InputListener(){
+                @Override
+                public boolean touchDown(InputEvent event, float x, float y, int pointer, KeyCode button){
+                    if(button == KeyCode.mouseLeft && pointer == 0){
+                        stampPressed = true;
+                        draggingStamp = false;
+                        stampPressStageX = stampDragStageX = Core.input.mouseX();
+                        stampPressStageY = stampDragStageY = Core.input.mouseY();
+                        event.stop();
+                        return true;
+                    }
+                    return false;
+                }
+
+                @Override
+                public void touchDragged(InputEvent event, float x, float y, int pointer){
+                    if(!stampPressed || pointer != 0) return;
+                    stampDragStageX = Core.input.mouseX();
+                    stampDragStageY = Core.input.mouseY();
+                    if(!draggingStamp && Mathf.dst(stampDragStageX, stampDragStageY, stampPressStageX, stampPressStageY) >= Scl.scl(8f)){
+                        draggingStamp = true;
+                    }
+                }
+
+                @Override
+                public void touchUp(InputEvent event, float x, float y, int pointer, KeyCode button){
+                    if(!stampPressed || pointer != 0) return;
+                    if(draggingStamp){
+                        if(!isPointOverInfoBox(Core.input.mouseX(), Core.input.mouseY())){
+                            clearLock();
+                        }
+                    }else if(stampClickAction != null){
+                        stampClickAction.run();
+                    }
+                    stampClickAction = null;
+                    stampPressed = false;
+                    draggingStamp = false;
+                }
+            });
+        }
+
+        @Override
+        public void draw(){
+            if(draggingStamp) return;
+            drawCardInternal(color.a * parentAlpha);
+        }
+
+        void drawFloating(float stageX, float stageY, float alpha){
+            float oldX = x, oldY = y, oldA = color.a;
+            x = stageX;
+            y = stageY;
+            color.a = alpha;
+            try{
+                drawCardInternal(alpha);
+            }finally{
+                x = oldX;
+                y = oldY;
+                color.a = oldA;
+            }
+        }
+
+        private void drawCardInternal(float alpha){
+            Shader gs = lockedLost ? getGrayscaleShader() : null;
+            if(gs != null){
+                Draw.flush();
+                Draw.shader(gs);
+            }
+            try{
+                float cut = Scl.scl(stampChamferCut);
+                Draw.color(0f, 0f, 0f, 0.72f * alpha);
+                fillChamferedRect(x, y, width, height, cut);
+                Draw.reset();
+
+                super.draw();
+
+                Draw.color(Pal.accent, (lockedLost ? 0.65f : 0.95f) * alpha);
+                drawChamferedDashedOutline(x, y, width, height, cut, Scl.scl(2.2f), Scl.scl(8f), Scl.scl(5f));
+                Draw.reset();
+            }finally{
+                if(gs != null){
+                    Draw.flush();
+                    Draw.shader();
+                }
+            }
+        }
     }
 
     @Nullable String getUnplaceableReason(Block block){
@@ -782,8 +1447,174 @@ public class PlacementFragment{
     }
 
     boolean hasInfoBox(){
-        hover = hovered();
-        return control.input.block != null || menuHoverBlock != null || hover != null;
+        updateInfoHold();
+        updateLockedState();
+        hover = (heldTarget == null && (lockedTarget == null || draggingStamp)) ? hovered() : null;
+        stopStaleFlow(currentFlowTarget());
+        boolean shown = heldTarget != null || lockedTarget != null || control.input.block != null || menuHoverBlock != null || hover != null;
+        if(!shown){
+            lastDisplayState = null;
+        }
+        return shown;
+    }
+
+    public @Nullable Displayable hoveredWorldTarget(){
+        //check for a unit (prioritize friendly units over enemy units when overlapping)
+        Unit unit = Units.closestOverlap(player.team(), Core.input.mouseWorldX(), Core.input.mouseWorldY(), 5f, u -> !u.isLocal() && u.displayable());
+        if(unit == null && ForkQoL.enemyHoverInfo){
+            unit = Units.closestOverlap(null, Core.input.mouseWorldX(), Core.input.mouseWorldY(), 5f, u -> !u.isLocal() && u.displayable() && !u.inFogTo(player.team()));
+        }
+        if(unit != null) return unit;
+
+        Tile hoverTile = world.tileWorld(Core.input.mouseWorld().x, Core.input.mouseWorld().y);
+        if(hoverTile != null && hoverTile.inMapArea()){
+            if(hoverTile.build != null && hoverTile.build.displayable() && !hoverTile.build.inFogTo(player.team()) && hoverTile.build.inMapArea()){
+                return hoverTile.build;
+            }
+        }
+        return null;
+    }
+
+    public static boolean isTargetHeaderInteractive(@Nullable PlacementFragment frag, @Nullable Displayable target){
+        return frag != null && target != null && frag.lockedTarget() == target && !frag.isLockedLost();
+    }
+
+    public static Table addTargetHeaderRow(Table parent, Displayable target, Cons<Table> contentBuilder){
+        return addStampActionRow(
+            parent,
+            () -> isTargetHeaderInteractive(ui != null && ui.hudfrag != null ? ui.hudfrag.blockfrag : null, target),
+            () -> {
+                PlacementFragment frag = ui != null && ui.hudfrag != null ? ui.hudfrag.blockfrag : null;
+                if(frag != null) frag.focusLockedTarget();
+            },
+            contentBuilder
+        );
+    }
+
+    public static Table addStampActionRow(Table parent, Boolp interactive, Runnable onClick, Cons<Table> contentBuilder){
+        boolean[] hovered = {false};
+        Table row = new Table(){
+            @Override
+            public void draw(){
+                if(interactive.get()){
+                    PlacementFragment frag = ui != null && ui.hudfrag != null ? ui.hudfrag.blockfrag : null;
+                    boolean pressed = hovered[0] && frag != null && frag.stampPressed && !frag.draggingStamp;
+                    float bgAlpha = pressed ? 0.24f : hovered[0] ? 0.16f : 0.06f;
+                    Draw.color(1f, 1f, 1f, bgAlpha * parentAlpha);
+                    Fill.crect(x, y, width, height);
+                    Draw.reset();
+                }
+                super.draw();
+            }
+        };
+        row.touchable = Touchable.enabled;
+        row.margin(3f, 4f, 3f, 4f);
+
+        Table content = new Table();
+        content.touchable = Touchable.disabled;
+        contentBuilder.get(content);
+        row.add(content).growX().left();
+
+        Image arrow = row.image(Icon.rightOpen).size(16f).center().right().padLeft(4f).get();
+        arrow.touchable = Touchable.disabled;
+        arrow.visible = interactive.get();
+
+        row.update(() -> {
+            boolean canClick = interactive.get();
+            arrow.visible = canClick;
+            arrow.color.set(hovered[0] && canClick ? Color.white : Color.lightGray);
+            if(hovered[0] && !canClick){
+                hovered[0] = false;
+                if(Core.graphics != null) Core.graphics.restoreCursor();
+            }
+        });
+
+        row.addListener(new InputListener(){
+            @Override
+            public void enter(InputEvent event, float x, float y, int pointer, Element fromActor){
+                if(pointer == -1 && interactive.get()){
+                    hovered[0] = true;
+                    if(Core.graphics != null) Core.graphics.cursor(SystemCursor.hand);
+                }
+            }
+
+            @Override
+            public void exit(InputEvent event, float x, float y, int pointer, Element toActor){
+                if(pointer == -1 && hovered[0]){
+                    hovered[0] = false;
+                    if(Core.graphics != null) Core.graphics.restoreCursor();
+                }
+            }
+
+            @Override
+            public boolean touchDown(InputEvent event, float x, float y, int pointer, KeyCode button){
+                if(button == KeyCode.mouseLeft && pointer == 0 && interactive.get()){
+                    PlacementFragment frag = ui != null && ui.hudfrag != null ? ui.hudfrag.blockfrag : null;
+                    if(frag != null){
+                        frag.setPendingStampClick(onClick);
+                    }
+                }
+                return false;
+            }
+        });
+
+        parent.add(row).growX().left();
+        return row;
+    }
+
+    public static Table addProcessorControlRow(Table parent, Prov<Building> controllerProv){
+        int[] lastPos = {Integer.MIN_VALUE, Integer.MIN_VALUE};
+        boolean[] lastShowPos = {false};
+        Table[] infoHolder = {null};
+        Runnable rebuildInfo = () -> {
+            Table info = infoHolder[0];
+            if(info == null) return;
+            info.clearChildren();
+            info.add(Blocks.microProcessor.emoji() + " " + Core.bundle.get("units.processorcontrol")).growX().wrap().left();
+            Building ctrl = controllerProv.get();
+            boolean showPos = ctrl != null && (Core.settings.getBool("mouseposition") || Core.settings.getBool("position"));
+            lastShowPos[0] = showPos;
+            lastPos[0] = ctrl != null ? ctrl.tileX() : Integer.MIN_VALUE;
+            lastPos[1] = ctrl != null ? ctrl.tileY() : Integer.MIN_VALUE;
+            if(showPos){
+                info.row();
+                info.add("[lightgray](" + ctrl.tileX() + ", " + ctrl.tileY() + ")").growX().wrap().left();
+            }
+        };
+
+        Table row = addStampActionRow(
+            parent,
+            () -> {
+                PlacementFragment frag = ui != null && ui.hudfrag != null ? ui.hudfrag.blockfrag : null;
+                Building ctrl = controllerProv.get();
+                Team team = player != null ? player.team() : null;
+                return frag != null && frag.lockedTarget() != null && !frag.isLockedLost()
+                    && canFocusProcessor(ctrl, team, ForkQoL.enemyHoverInfo);
+            },
+            () -> {
+                PlacementFragment frag = ui != null && ui.hudfrag != null ? ui.hudfrag.blockfrag : null;
+                Building target = controllerProv.get();
+                if(frag != null && target != null){
+                    frag.focusProcessor(target);
+                }
+            },
+            info -> {
+                infoHolder[0] = info;
+                rebuildInfo.run();
+            }
+        );
+
+        row.update(() -> {
+            Building ctrl = controllerProv.get();
+            boolean showPos = ctrl != null && (Core.settings.getBool("mouseposition") || Core.settings.getBool("position"));
+            int tx = ctrl != null ? ctrl.tileX() : Integer.MIN_VALUE;
+            int ty = ctrl != null ? ctrl.tileY() : Integer.MIN_VALUE;
+            if(showPos != lastShowPos[0] || tx != lastPos[0] || ty != lastPos[1]){
+                rebuildInfo.run();
+            }
+        });
+
+        return row;
     }
 
     /** @return the thing being hovered over. */
@@ -793,23 +1624,13 @@ public class PlacementFragment{
         //if the mouse intersects the table or the UI has the mouse, no hovering can occur
         if(Core.scene.hasMouse(Core.input.mouseX(), Core.input.mouseY()) || topTable.hit(v.x, v.y, false) != null) return null;
 
-        //check for a unit
-        Unit unit = Units.closestOverlap(player.team(), Core.input.mouseWorldX(), Core.input.mouseWorldY(), 5f, u -> !u.isLocal() && u.displayable());
-        //if cursor has a unit, display it
-        if(unit != null) return unit;
+        Displayable worldTarget = hoveredWorldTarget();
+        if(worldTarget != null) return worldTarget;
 
         //check tile being hovered over
         Tile hoverTile = world.tileWorld(Core.input.mouseWorld().x, Core.input.mouseWorld().y);
-        if(hoverTile != null && hoverTile.inMapArea()){
-            //if the tile has a building, display it
-            if(hoverTile.build != null && hoverTile.build.displayable() && !hoverTile.build.inFogTo(player.team()) && hoverTile.build.inMapArea()){
-                return nextFlowBuild = hoverTile.build;
-            }
-
-            //if the tile has a drop, display the drop
-            if(hoverTile.displayable()){
-                return hoverTile;
-            }
+        if(hoverTile != null && hoverTile.inMapArea() && hoverTile.displayable()){
+            return hoverTile;
         }
 
         return null;

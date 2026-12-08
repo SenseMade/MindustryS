@@ -9,6 +9,7 @@ import arc.math.geom.*;
 import arc.scene.*;
 import arc.scene.style.*;
 import arc.scene.ui.layout.*;
+import arc.util.*;
 import arc.util.pooling.*;
 import mindustry.gen.*;
 
@@ -17,7 +18,9 @@ public class Bar extends Element{
 
     private Floatp fraction;
     private CharSequence name = "";
+    private @Nullable Prov<TextureRegion> icon;
     private float value, lastValue, blink, outlineRadius;
+    private boolean frozen;
     private Color blinkColor = new Color(), outlineColor = new Color();
 
     public Bar(String name, Color color, Floatp fraction){
@@ -68,8 +71,26 @@ public class Bar extends Element{
         blink = 1f;
     }
 
+    public void freeze(){
+        frozen = true;
+        blink = 0f;
+    }
+
+    public void unfreeze(){
+        frozen = false;
+    }
+
+    public boolean isFrozen(){
+        return frozen;
+    }
+
     public Bar blink(Color color){
         blinkColor.set(color);
+        return this;
+    }
+
+    public Bar icon(Prov<TextureRegion> icon){
+        this.icon = icon;
         return this;
     }
 
@@ -77,23 +98,25 @@ public class Bar extends Element{
     public void draw(){
         if(fraction == null) return;
 
-        float computed = Mathf.clamp(fraction.get());
+        if(!frozen){
+            float computed = Mathf.clamp(fraction.get());
 
 
-        if(lastValue > computed){
-            blink = 1f;
-            lastValue = computed;
+            if(lastValue > computed){
+                blink = 1f;
+                lastValue = computed;
+            }
+
+            if(Float.isNaN(lastValue)) lastValue = 0;
+            if(Float.isInfinite(lastValue)) lastValue = 1f;
+            if(Float.isNaN(value)) value = 0;
+            if(Float.isInfinite(value)) value = 1f;
+            if(Float.isNaN(computed)) computed = 0;
+            if(Float.isInfinite(computed)) computed = 1f;
+
+            blink = Mathf.lerpDelta(blink, 0f, 0.2f);
+            value = Mathf.lerpDelta(value, computed, 0.15f);
         }
-
-        if(Float.isNaN(lastValue)) lastValue = 0;
-        if(Float.isInfinite(lastValue)) lastValue = 1f;
-        if(Float.isNaN(value)) value = 0;
-        if(Float.isInfinite(value)) value = 1f;
-        if(Float.isNaN(computed)) computed = 0;
-        if(Float.isInfinite(computed)) computed = 1f;
-
-        blink = Mathf.lerpDelta(blink, 0f, 0.2f);
-        value = Mathf.lerpDelta(value, computed, 0.15f);
 
         Drawable bar = Tex.bar;
 
@@ -126,10 +149,29 @@ public class Bar extends Element{
         GlyphLayout lay = Pools.obtain(GlyphLayout.class, GlyphLayout::new);
         lay.setText(font, name);
 
-        font.setColor(1f, 1f, 1f, 1f);
-        font.getCache().clear();
-        font.getCache().addText(name, x + width / 2f - lay.width / 2f, y + height / 2f + lay.height / 2f + 1);
-        font.getCache().draw(parentAlpha);
+        TextureRegion iconRegion = icon == null ? null : icon.get();
+        if(iconRegion != null){
+            float iconSize = Math.min(height - Scl.scl(2f), Scl.scl(16f));
+            float gap = lay.width > 0f ? Scl.scl(4f) : 0f;
+            float totalWidth = iconSize + gap + lay.width;
+            float startX = x + width / 2f - totalWidth / 2f;
+
+            Draw.color(Color.white, parentAlpha);
+            Draw.rect(iconRegion, startX + iconSize / 2f, y + height / 2f, iconSize, iconSize);
+            Draw.color();
+
+            if(lay.width > 0f){
+                font.setColor(1f, 1f, 1f, 1f);
+                font.getCache().clear();
+                font.getCache().addText(name, startX + iconSize + gap, y + height / 2f + lay.height / 2f + 1);
+                font.getCache().draw(parentAlpha);
+            }
+        }else{
+            font.setColor(1f, 1f, 1f, 1f);
+            font.getCache().clear();
+            font.getCache().addText(name, x + width / 2f - lay.width / 2f, y + height / 2f + lay.height / 2f + 1);
+            font.getCache().draw(parentAlpha);
+        }
 
         Pools.free(lay);
     }

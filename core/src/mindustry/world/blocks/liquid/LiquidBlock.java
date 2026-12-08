@@ -73,6 +73,47 @@ public class LiquidBlock extends Block{
         }
     }
 
+    public static boolean drawTiledFramesInstanced(int size, float x, float y, float padLeft, float padRight, float padTop, float padBottom, Liquid liquid, float alpha){
+        if(alpha < 1f / 255f) return true;
+        if(liquid == null || renderer == null || renderer.fluidFrames == null) return false;
+        TextureRegion region = renderer.fluidFrames[liquid.gas ? 1 : 0][liquid.getAnimationFrame()];
+        if(region == null || region.texture == null) return false;
+
+        TextureRegion toDraw = Tmp.tr1;
+        float leftBounds = size / 2f * tilesize - padRight;
+        float bottomBounds = size / 2f * tilesize - padTop;
+        float r = liquid.color.r, g = liquid.color.g, b = liquid.color.b;
+
+        for(int sx = 0; sx < size; sx++){
+            for(int sy = 0; sy < size; sy++){
+                float relx = sx - (size - 1) / 2f, rely = sy - (size - 1) / 2f;
+
+                toDraw.set(region);
+
+                float rightBorder = relx * tilesize + padLeft, topBorder = rely * tilesize + padBottom;
+                float squishX = rightBorder + tilesize / 2f - leftBounds, squishY = topBorder + tilesize / 2f - bottomBounds;
+                float ox = 0f, oy = 0f;
+
+                if(squishX >= 8 || squishY >= 8) continue;
+
+                if(squishX > 0){
+                    toDraw.setWidth(toDraw.width - squishX * 4f);
+                    ox = -squishX / 2f;
+                }
+
+                if(squishY > 0){
+                    toDraw.setY(toDraw.getY() + squishY * 4f);
+                    oy = -squishY / 2f;
+                }
+
+                if(!renderer.instanced.addBlockBase(toDraw, x + rightBorder + ox, y + topBorder + oy, 0f, r, g, b, alpha)){
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
     public class LiquidBuild extends Building{
         @Override
         public void draw(){

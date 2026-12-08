@@ -123,9 +123,14 @@ public class PowerNode extends PowerBlock{
     }
 
     public static Func<Building, Bar> makePowerBalance(){
-        return entity -> new Bar(() ->
-        Core.bundle.format("bar.powerbalance",
-            ((entity.power.graph.getPowerBalance() >= 0 ? "+" : "") + UI.formatAmount((long)(entity.power.graph.getPowerBalance() * 60)))),
+        return entity -> new Bar(() -> {
+            String base = Core.bundle.format("bar.powerbalance",
+                ((entity.power.graph.getPowerBalance() >= 0 ? "+" : "") + UI.formatAmount((long)(entity.power.graph.getPowerBalance() * 60))));
+            if(!ForkQoL.compactPowerDisplay) return base;
+            return ConsumeBars.formatPowerBalanceText(base,
+                entity.power.graph.getLastScaledPowerIn(),
+                entity.power.graph.getLastScaledPowerOut());
+        },
             () -> Pal.powerBar,
             () -> Mathf.clamp(entity.power.graph.getLastPowerProduced() / entity.power.graph.getLastPowerNeeded())
         );
@@ -192,8 +197,17 @@ public class PowerNode extends PowerBlock{
         float angle1 = Angles.angle(x1, y1, x2, y2),
             vx = Mathf.cosDeg(angle1), vy = Mathf.sinDeg(angle1),
             len1 = size1 * tilesize / 2f - 1.5f, len2 = size2 * tilesize / 2f - 1.5f;
+        float lx1 = x1 + vx * len1, ly1 = y1 + vy * len1, lx2 = x2 - vx * len2, ly2 = y2 - vy * len2;
 
-        Drawf.laser(laser, laserEnd, laserEnd, x1 + vx*len1, y1 + vy*len1, x2 - vx*len2, y2 - vy*len2, laserScale, light, useLod);
+        if(renderer != null && renderer.instanced.isActive() && Math.abs(Draw.z() - Layer.power) < 0.001f){
+            Color c = Draw.getColor();
+            if(renderer.instanced.addPowerLaser(laser, laserEnd, laserEnd, lx1, ly1, lx2, ly2, laserScale, useLod, c.r, c.g, c.b, c.a)){
+                if(light) Drawf.light(lx1, ly1, lx2, ly2);
+                return;
+            }
+        }
+
+        Drawf.laser(laser, laserEnd, laserEnd, lx1, ly1, lx2, ly2, laserScale, light, useLod);
     }
 
     protected boolean overlaps(float srcx, float srcy, Tile other, Block otherBlock, float range){

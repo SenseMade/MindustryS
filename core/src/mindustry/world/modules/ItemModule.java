@@ -19,18 +19,26 @@ public class ItemModule extends BlockModule{
     public static float flowPollInterval = 10f;
     /** Visual refresh rate of the value, in ticks. Doesn't affect values, just reduces high-frequency flickering. */
     public static float flowVisualRefreshInterval = 15f;
+    /** Minimum elapsed game ticks (0.5s) before displaying cumulative flux rates. */
+    public static float flowWarmupTicks = 30f;
 
-    private static WindowedMean[] cacheFlow;
-    private static float[] cacheSums;
+    private static float[] cacheTotals;
+    private static float cacheTotalAll;
+    private static float cacheElapsedTicks;
     private static float[] displayFlow;
+    private static float displayTotalFlow = -1f;
     private static final Bits cacheBits = new Bits();
+    private static final Seq<Item> cacheFlowOrder = new Seq<>(Item.class);
+    private static final Seq<Item> emptyFlowOrder = new Seq<>(0);
+    private static int cacheFlowOrderVersion = 0;
+    private static int lastRefreshedOrderVersion = -1;
     private static final Interval flowTimer = new Interval(2);
 
     protected int[] items = new int[content.items().size];
     protected int total;
     protected int takeRotation;
 
-    private @Nullable WindowedMean[] flow;
+    private boolean flowActive;
 
     public ItemModule copy(){
         ItemModule out = new ItemModule();
@@ -45,63 +53,70 @@ public class ItemModule extends BlockModule{
     }
 
     public void updateFlow(){
-        //update the flow at N fps at most
-        if(flowTimer.get(1, flowPollInterval)){
-            int len = content.items().size;
-            if(items.length != len) items = Arrays.copyOf(items, len);
+        int len = content.items().size;
+        if(items.length != len) items = Arrays.copyOf(items, len);
 
-            if(flow == null || flow.length != len || cacheSums == null || cacheFlow == null){
-                if(cacheFlow == null || cacheFlow.length != items.length){
-                    cacheFlow = new WindowedMean[items.length];
-                    for(int i = 0; i < items.length; i++){
-                        cacheFlow[i] = new WindowedMean(flowWindowSize);
-                    }
-                    cacheSums = new float[items.length];
-                    displayFlow = new float[items.length];
-                }else{
-                    for(int i = 0; i < items.length; i++){
-                        cacheFlow[i].reset();
-                    }
-                    Arrays.fill(cacheSums, 0);
-                    cacheBits.clear();
-                }
-
-                Arrays.fill(displayFlow, -1);
-
-                flow = cacheFlow;
+        if(!flowActive || cacheTotals == null || cacheTotals.length != len || displayFlow == null || displayFlow.length != len){
+            if(cacheTotals == null || cacheTotals.length != len){
+                cacheTotals = new float[len];
+                displayFlow = new float[len];
+            }else{
+                Arrays.fill(cacheTotals, 0f);
             }
+            Arrays.fill(displayFlow, -1f);
+            cacheTotalAll = 0f;
+            cacheElapsedTicks = 0f;
+            displayTotalFlow = -1f;
+            cacheBits.clear();
+            cacheFlowOrder.clear();
+            cacheFlowOrderVersion++;
+            lastRefreshedOrderVersion = -1;
+            flowTimer.clear();
+            flowActive = true;
+        }
 
-            boolean updateFlow = flowTimer.get(flowVisualRefreshInterval);
+        if(state == null || !state.isPaused()){
+            cacheElapsedTicks += Time.delta;
+        }
 
-            for(int i = 0; i < items.length; i++){
-                flow[i].add(cacheSums[i]);
-                if(cacheSums[i] > 0){
-                    cacheBits.set(i);
-                }
-                cacheSums[i] = 0;
-
-                if(updateFlow){
-                    displayFlow[i] = flow[i].hasEnoughData() ? flow[i].mean() / flowPollInterval : -1;
-                }
+        if(cacheElapsedTicks >= flowWarmupTicks && (displayTotalFlow < 0f || cacheFlowOrderVersion != lastRefreshedOrderVersion || flowTimer.get(0, flowVisualRefreshInterval))){
+            float invElapsed = 1f / cacheElapsedTicks;
+            displayTotalFlow = cacheTotalAll * invElapsed;
+            for(int i = 0; i < len; i++){
+                displayFlow[i] = cacheTotals[i] * invElapsed;
             }
+            lastRefreshedOrderVersion = cacheFlowOrderVersion;
         }
     }
 
     public void stopFlow(){
-        flow = null;
+        flowActive = false;
     }
 
     public int length(){
         return items.length;
     }
 
-    /** @return a specific item's flow rate in items/s; any value < 0 means not ready.*/
+    /** @return a specific item's cumulative flow rate in items/s; any value < 0 means not ready.*/
     public float getFlowRate(Item item){
-        return flow == null ? -1f : displayFlow != null ? displayFlow[item.id] * 60 : -1f;
+        return (!flowActive || displayFlow == null || item.id >= displayFlow.length || displayFlow[item.id] < 0f) ? -1f : displayFlow[item.id] * 60f;
+    }
+
+    /** @return total cumulative flow rate across all items in items/s; any value < 0 means not ready.*/
+    public float getTotalFlowRate(){
+        return !flowActive || displayTotalFlow < 0f ? -1f : displayTotalFlow * 60f;
+    }
+
+    public Seq<Item> flowOrder(){
+        return flowActive ? cacheFlowOrder : emptyFlowOrder;
+    }
+
+    public int flowOrderVersion(){
+        return flowActive ? cacheFlowOrderVersion : -1;
     }
 
     public boolean hasFlowItem(Item item){
-        return flow != null && cacheBits.get(item.id);
+        return flowActive && cacheBits.get(item.id);
     }
 
     public void each(ItemConsumer cons){
@@ -242,23 +257,38 @@ public class ItemModule extends BlockModule{
         add(item.id, amount);
     }
 
+    private void recordFlow(int itemId, int amount){
+        if(flowActive && cacheTotals != null && itemId >= 0 && itemId < cacheTotals.length){
+            cacheTotals[itemId] += amount;
+            cacheTotalAll += amount;
+            if(amount > 0 && !cacheBits.get(itemId)){
+                cacheBits.set(itemId);
+                Item item = content.item(itemId);
+                if(item != null){
+                    cacheFlowOrder.add(item);
+                    cacheFlowOrderVersion++;
+                }
+            }
+        }
+    }
+
     private void add(int item, int amount){
         items[item] += amount;
         total += amount;
-        if(flow != null){
-            cacheSums[item] += amount;
-        }
+        recordFlow(item, amount);
     }
 
     public void handleFlow(Item item, int amount){
-        if(flow != null){
-            cacheSums[item.id] += amount;
-        }
+        recordFlow(item.id, amount);
     }
 
     public void undoFlow(Item item){
-        if(flow != null){
-            cacheSums[item.id] -= 1;
+        if(flowActive && cacheTotals != null && item != null && item.id >= 0 && item.id < cacheTotals.length){
+            float sub = Math.min(1f, cacheTotals[item.id]);
+            if(sub > 0f){
+                cacheTotals[item.id] -= sub;
+                cacheTotalAll = Math.max(0f, cacheTotalAll - sub);
+            }
         }
     }
 
@@ -292,10 +322,16 @@ public class ItemModule extends BlockModule{
 
     public void checkArrayCapacity(int size){
         if(items.length != size) items = Arrays.copyOf(items, size);
-        cacheFlow = null;
-        cacheSums = null;
+        cacheTotals = null;
         displayFlow = null;
-        flow = null;
+        displayTotalFlow = -1f;
+        cacheTotalAll = 0f;
+        cacheElapsedTicks = 0f;
+        cacheBits.clear();
+        cacheFlowOrder.clear();
+        cacheFlowOrderVersion++;
+        lastRefreshedOrderVersion = -1;
+        flowActive = false;
     }
 
     @Override

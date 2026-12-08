@@ -53,17 +53,29 @@ public class BasicBulletType extends BulletType{
         float offset = -90 + (spin != 0 ? Mathf.randomSeed(b.id, 360f) + b.time * spin : 0f) + rotationOffset;
 
         Color mix = Tmp.c1.set(mixColorFrom).lerp(mixColorTo, b.fin());
+        float rot = b.rotation() + offset;
 
-        Draw.mixcol(mix, mix.a);
+        boolean instanced = mindustry.Vars.renderer != null
+            && mindustry.Vars.renderer.instanced.isActive()
+            && Math.abs(Draw.z() - Layer.bullet) < 0.02f;
 
-        if(backRegion.found()){
-            Draw.color(backColor);
-            Draw.rect(backRegion, b.x, b.y, width, height, b.rotation() + offset);
+        boolean drewBack = !backRegion.found() || (instanced && mindustry.Vars.renderer.instanced.addBulletBack(backRegion, b.x, b.y, width, height, rot, backColor, mix));
+        boolean drewFront = instanced && mindustry.Vars.renderer.instanced.addBulletFront(frontRegion, b.x, b.y, width, height, rot, frontColor, mix);
+
+        if(!drewBack || !drewFront){
+            Draw.mixcol(mix, mix.a);
+
+            if(!drewBack){
+                Draw.color(backColor);
+                Draw.rect(backRegion, b.x, b.y, width, height, rot);
+            }
+
+            if(!drewFront){
+                Draw.color(frontColor);
+                Draw.rect(frontRegion, b.x, b.y, width, height, rot);
+            }
+
+            Draw.reset();
         }
-
-        Draw.color(frontColor);
-        Draw.rect(frontRegion, b.x, b.y, width, height, b.rotation() + offset);
-
-        Draw.reset();
     }
 }

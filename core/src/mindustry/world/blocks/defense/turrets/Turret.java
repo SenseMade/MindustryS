@@ -10,6 +10,7 @@ import arc.math.geom.*;
 import arc.struct.*;
 import arc.util.*;
 import arc.util.io.*;
+import mindustry.async.*;
 import mindustry.audio.*;
 import mindustry.content.*;
 import mindustry.core.*;
@@ -460,7 +461,7 @@ public class Turret extends ReloadTurret{
             if(!hasAmmo() || pos == null) return;
             BulletType bullet = peekAmmo();
 
-            var offset = Tmp.v1.setZero();
+            var offset = ParallelContext.scratch().v1.setZero();
 
             //when delay is accurate, assume unit has moved by chargeTime already
             if(accurateDelay && !moveWhileCharging && pos instanceof Hitboxc h){
@@ -556,7 +557,7 @@ public class Turret extends ReloadTurret{
                 float newRange = hasAmmo() ? peekAmmo().rangeChange : 0f;
                 if(newRange != lastRangeChange){
                     lastRangeChange = newRange;
-                    fogControl.forceUpdate(team, this);
+                    ParallelContext.defer(() -> fogControl.forceUpdate(team, this));
                 }
             }
 
@@ -616,7 +617,7 @@ public class Turret extends ReloadTurret{
         @Override
         public void handleLiquid(Building source, Liquid liquid, float amount){
             if(coolant != null && liquids.currentAmount() <= 0.001f){
-                Events.fire(Trigger.turretCool);
+                ParallelContext.defer(() -> Events.fire(Trigger.turretCool));
             }
 
             super.handleLiquid(source, liquid, amount);
@@ -754,7 +755,7 @@ public class Turret extends ReloadTurret{
             bulletY = y + Angles.trnsy(rotation - 90, shootX, shootY);
 
             if(shoot.firstShotDelay > 0){
-                chargeSound.at(bulletX, bulletY, Mathf.random(soundPitchMin, soundPitchMax));
+                ParallelContext.playSound(chargeSound, bulletX, bulletY, Mathf.random(soundPitchMin, soundPitchMax), 1f);
                 type.chargeEffect.at(bulletX, bulletY, rotation);
             }
 
@@ -765,13 +766,13 @@ public class Turret extends ReloadTurret{
                 int barrel = barrelCounter;
 
                 if(delay > 0f){
-                    Time.run(delay, () -> {
+                    ParallelContext.defer(() -> Time.run(delay, () -> {
                         //hack: make sure the barrel is the same as what it was when the bullet was queued to fire
                         int prev = barrelCounter;
                         barrelCounter = barrel;
                         bullet(type, xOffset, yOffset, angle, mover);
                         barrelCounter = prev;
-                    });
+                    }));
                 }else{
                     bullet(type, xOffset, yOffset, angle, mover);
                 }
@@ -794,14 +795,16 @@ public class Turret extends ReloadTurret{
             shootAngle = rotation + angleOffset + Mathf.range(inaccuracy + type.inaccuracy);
             
             float baseLife = (1f - lifeRnd) + Mathf.random(lifeRnd) + extraLife,
-                  lifeScl = type.scaleLife ? Mathf.clamp((baseLife + scaleLifetimeOffset) * Mathf.dst(bulletX, bulletY, targetPos.x, targetPos.y) / type.range, minRange() / type.range, range() / type.range) : baseLife;
+                  lifeScl = type.scaleLife ? Mathf.clamp((baseLife + scaleLifetimeOffset) * Mathf.dst(bulletX, bulletY, targetPos.x, targetPos.y) / type.range, minRange() / type.range, range() / type.range) : baseLife,
+                  velScl = (1f - velocityRnd) + Mathf.random(velocityRnd) + extraVelocity;
 
             //TODO aimX / aimY for multi shot turrets?
-            handleBullet(type.create(this, team, bulletX, bulletY, shootAngle, -1f, (1f - velocityRnd) + Mathf.random(velocityRnd) + extraVelocity, lifeScl, null, mover, targetPos.x, targetPos.y), xOffset, yOffset, shootAngle - rotation);
+            type.createDeferredOrNow(this, this, team, bulletX, bulletY, shootAngle, -1f, velScl, lifeScl, null, mover, targetPos.x, targetPos.y, null,
+                b -> handleBullet(b, xOffset, yOffset, shootAngle - rotation));
 
             (shootEffect == null ? type.shootEffect : shootEffect).at(bulletX, bulletY, rotation + angleOffset, type.hitColor);
             (smokeEffect == null ? type.smokeEffect : smokeEffect).at(bulletX, bulletY, rotation + angleOffset, type.hitColor);
-            (type.shootSound != Sounds.none ? type.shootSound : shootSound).at(bulletX, bulletY, Mathf.random(soundPitchMin, soundPitchMax), shootSoundVolume);
+            ParallelContext.playSound(type.shootSound != Sounds.none ? type.shootSound : shootSound, bulletX, bulletY, Mathf.random(soundPitchMin, soundPitchMax), shootSoundVolume);
 
             ammoUseEffect.at(
                 x - Angles.trnsx(rotation, ammoEjectBack),

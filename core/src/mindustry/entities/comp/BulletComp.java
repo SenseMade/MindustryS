@@ -53,6 +53,7 @@ abstract class BulletComp implements Timedc, Damagec, Hitboxc, Teamc, Posc, Draw
     transient boolean absorbed, hit;
     transient @Nullable Trail trail;
     transient int frags;
+    transient int fusedBroadphaseId;
 
     transient Posc stickyTarget;
     transient float stickyX, stickyY, stickyRotation, stickyRotationOffset;
@@ -179,7 +180,7 @@ abstract class BulletComp implements Timedc, Damagec, Hitboxc, Teamc, Posc, Draw
             //only stick to things that still exist in the world
             if(stickyTarget instanceof Healthc h && h.isValid()){
                 float rotate = (stickyTarget instanceof Rotc rot ? rot.rotation() - stickyRotation : 0f);
-                set(Tmp.v1.set(stickyX, stickyY).rotate(rotate).add(stickyTarget));
+                set(mindustry.async.ParallelContext.scratch().v1.set(stickyX, stickyY).rotate(rotate).add(stickyTarget));
                 this.rotation = rotate + stickyRotationOffset;
                 vel.setAngle(this.rotation);
             }
@@ -188,8 +189,17 @@ abstract class BulletComp implements Timedc, Damagec, Hitboxc, Teamc, Posc, Draw
         }
 
         if(type.removeAfterPierce && type.pierceCap != -1 && collided.size >= type.pierceCap){
-            hit = true;
-            remove();
+            if(mindustry.async.ParallelContext.isInParallelPass()){
+                mindustry.async.ParallelContext.defer(() -> {
+                    if(isAdded()){
+                        hit = true;
+                        remove();
+                    }
+                });
+            }else{
+                hit = true;
+                remove();
+            }
         }
 
         if(keepAlive){
@@ -227,6 +237,9 @@ abstract class BulletComp implements Timedc, Damagec, Hitboxc, Teamc, Posc, Draw
     //copy-paste of World#raycastEach, inlined for lambda capture performance.
     @Override
     public void tileRaycast(int x1, int y1, int x2, int y2){
+        if(x1 == x2 && y1 == y2 && !type.collideFloor && !type.collideTerrain && world.build(x1, y1) == null){
+            return;
+        }
         int x = x1, dx = Math.abs(x2 - x), sx = x < x2 ? 1 : -1;
         int y = y1, dy = Math.abs(y2 - y), sy = y < y2 ? 1 : -1;
         int e2, err = dx - dy;
@@ -241,8 +254,17 @@ abstract class BulletComp implements Timedc, Damagec, Hitboxc, Teamc, Posc, Draw
                     type.collideFloor && (tile == null || tile.floor().hasSurface() || tile.block() != Blocks.air) ||
                     type.collideTerrain && tile != null && tile.block() instanceof StaticWall
                 ){
-                    remove();
-                    hit = true;
+                    if(mindustry.async.ParallelContext.isInParallelPass()){
+                        mindustry.async.ParallelContext.defer(() -> {
+                            if(isAdded()){
+                                hit = true;
+                                remove();
+                            }
+                        });
+                    }else{
+                        remove();
+                        hit = true;
+                    }
                     return;
                 }
             }
@@ -251,6 +273,16 @@ abstract class BulletComp implements Timedc, Damagec, Hitboxc, Teamc, Posc, Draw
                 && checkUnderBuild(build, x * tilesize, y * tilesize)
                 && build.collide(self()) && type.testCollision(self(), build)
                 && !build.dead() && (type.collidesTeam || build.team != team) && !(type.pierceBuilding && hasCollided(build.id))){
+
+                if(mindustry.async.ParallelContext.isInParallelPass()){
+                    fusedBroadphaseId = 0;
+                    mindustry.async.ParallelContext.defer(() -> {
+                        if(isAdded()){
+                            tileRaycast(x1, y1, x2, y2);
+                        }
+                    });
+                    return;
+                }
 
                 if(type.sticky){
                     if(build.team != team){
@@ -277,6 +309,7 @@ abstract class BulletComp implements Timedc, Damagec, Hitboxc, Teamc, Posc, Draw
                         if(Mathf.dst2(lastX, lastY, x * tilesize, y * tilesize) < Mathf.dst2(lastX, lastY, this.x, this.y)){
                             this.x = x * tilesize;
                             this.y = y * tilesize;
+                            fusedBroadphaseId = 0;
                         }
 
                         if(!type.pierceBuilding){

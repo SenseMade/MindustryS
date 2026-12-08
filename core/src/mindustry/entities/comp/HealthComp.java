@@ -71,6 +71,10 @@ abstract class HealthComp implements Entityc, Posc{
     void damage(float amount){
         if(Float.isNaN(health)) health = 0f;
 
+        if(amount > 0f && !dead && mindustry.core.ForkQoL.damagePopup && amount >= mindustry.core.ForkQoL.damagePopupMin){
+            mindustry.graphics.DamagePopupRenderer.recordEntity(getX(), getY(), amount, false, this);
+        }
+
         health -= amount;
         hitTime = 1f;
         if(health <= 0 && !dead){
@@ -107,6 +111,10 @@ abstract class HealthComp implements Entityc, Posc{
 
     /** Heals by a flat amount. */
     void heal(float amount){
+        if(amount > 0f && !dead && mindustry.core.ForkQoL.damagePopup && amount >= mindustry.core.ForkQoL.damagePopupMin){
+            mindustry.graphics.DamagePopupRenderer.recordEntity(getX(), getY(), amount, true, this);
+        }
+
         health += amount;
         clampHealth();
     }

@@ -5,6 +5,7 @@ import arc.struct.*;
 import arc.util.*;
 import arc.util.pooling.*;
 import mindustry.annotations.Annotations.*;
+import mindustry.async.*;
 import mindustry.content.*;
 import mindustry.ctype.*;
 import mindustry.entities.units.*;
@@ -56,7 +57,11 @@ abstract class StatusComp implements Posc{
 
         //unlock status effects regardless of whether they were applied to friendly units
         if(state.isCampaign()){
-            effect.unlock();
+            if(ParallelContext.isInParallelPass()){
+                ParallelContext.defer(effect::unlock);
+            }else{
+                effect.unlock();
+            }
         }
 
         if(statuses.size > 0){
@@ -78,7 +83,7 @@ abstract class StatusComp implements Posc{
 
         if(!effect.reactive){
             //otherwise, no opposites found, add direct effect
-            StatusEntry entry = Pools.obtain(StatusEntry.class, StatusEntry::new);
+            StatusEntry entry = ParallelContext.isInParallelPass() ? new StatusEntry() : Pools.obtain(StatusEntry.class, StatusEntry::new);
             entry.damageTime = 0f;
             entry.set(effect, duration);
             applied.set(effect.id);
@@ -97,7 +102,7 @@ abstract class StatusComp implements Posc{
         statuses.remove(e -> {
             if(e.effect == effect){
                 e.effect.onRemoved(self());
-                Pools.free(e);
+                if(!ParallelContext.isInParallelPass()) Pools.free(e);
                 return true;
             }
             return false;
@@ -113,8 +118,9 @@ abstract class StatusComp implements Posc{
     }
 
     public Color statusColor(){
+        Color c1 = ParallelContext.scratch().c1;
         if(statuses.size == 0){
-            return Tmp.c1.set(Color.white);
+            return c1.set(Color.white);
         }
 
         float r = 1f, g = 1f, b = 1f, total = 0f;
@@ -126,7 +132,7 @@ abstract class StatusComp implements Posc{
             total += intensity;
         }
         float count = statuses.size + total;
-        return Tmp.c1.set(r / count, g / count, b / count, 1f);
+        return c1.set(r / count, g / count, b / count, 1f);
     }
 
     /**
@@ -139,7 +145,7 @@ abstract class StatusComp implements Posc{
             if(entry != null) return entry;
         }
 
-        StatusEntry entry = Pools.obtain(StatusEntry.class, StatusEntry::new);
+        StatusEntry entry = ParallelContext.isInParallelPass() ? new StatusEntry() : Pools.obtain(StatusEntry.class, StatusEntry::new);
         entry.set(StatusEffects.dynamic, Float.POSITIVE_INFINITY);
         statuses.add(entry);
         applied.set(StatusEffects.dynamic.id);
@@ -215,7 +221,7 @@ abstract class StatusComp implements Posc{
                     entry.effect.onRemoved(self());
                 }
 
-                Pools.free(entry);
+                if(!ParallelContext.isInParallelPass()) Pools.free(entry);
                 index --;
                 statuses.remove(index);
             }else{

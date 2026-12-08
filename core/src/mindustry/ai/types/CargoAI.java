@@ -3,6 +3,7 @@ package mindustry.ai.types;
 import arc.struct.*;
 import arc.util.*;
 import mindustry.*;
+import mindustry.async.*;
 import mindustry.entities.units.*;
 import mindustry.gen.*;
 import mindustry.type.*;
@@ -22,6 +23,15 @@ public class CargoAI extends AIController{
     public @Nullable Item itemTarget;
     public float noDestTimer = 0f;
     public int targetIndex = 0;
+
+    @Override
+    public void updateUnit(){
+        if(ParallelContext.isInParallelPass()){
+            ParallelContext.defer(super::updateUnit);
+            return;
+        }
+        super.updateUnit();
+    }
 
     @Override
     public void updateMovement(){

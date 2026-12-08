@@ -2,6 +2,7 @@ package mindustry.world.blocks.power;
 
 import arc.math.*;
 import arc.struct.*;
+import mindustry.world.draw.*;
 import mindustry.world.meta.*;
 
 import static mindustry.Vars.*;
@@ -13,6 +14,15 @@ public class SolarGenerator extends PowerGenerator{
         //remove the BlockFlag.generator flag to make this a lower priority target than other generators.
         flags = EnumSet.of();
         envEnabled = Env.any;
+    }
+
+    @Override
+    public void init(){
+        super.init();
+        if(minfo.mod == null && drawer.getClass() == DrawDefault.class){
+            drawCached = true;
+            drawDynamic = false;
+        }
     }
 
     @Override

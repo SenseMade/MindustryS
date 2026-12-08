@@ -43,6 +43,7 @@ public class OverdriveProjector extends Block{
         envEnabled |= Env.space;
         ambientSound = Sounds.loopCircuit;
         ambientSoundVolume = 0.13f;
+        drawCached = true;
     }
 
     @Override
@@ -105,9 +106,16 @@ public class OverdriveProjector extends Block{
 
             if(charge >= reload){
                 float realRange = range + phaseHeat * phaseRangeBoost;
+                float boost = realBoost();
 
                 charge = 0f;
-                indexer.eachBlock(this, realRange, other -> other.block.canOverdrive, other -> other.applyBoost(realBoost(), reload + 1f));
+                if(mindustry.async.ParallelContext.isInParallelPass()){
+                    mindustry.async.ParallelContext.defer(() -> {
+                        if(isValid()) indexer.eachBlock(this, realRange, other -> other.block.canOverdrive, other -> other.applyBoost(boost, reload + 1f));
+                    });
+                }else{
+                    indexer.eachBlock(this, realRange, other -> other.block.canOverdrive, other -> other.applyBoost(boost, reload + 1f));
+                }
             }
 
             if(efficiency > 0){
@@ -134,17 +142,27 @@ public class OverdriveProjector extends Block{
         }
 
         @Override
-        public void draw(){
+        public void drawCached(){
             super.draw();
+        }
 
+        @Override
+        public void draw(){
             if(!Lod.l2) return;
 
             float f = 1f - (Time.time / 100f) % 1f;
 
-            Draw.color(baseColor, phaseColor, phaseHeat);
-            Draw.alpha(heat * Mathf.absin(Time.time, 50f / Mathf.PI2, 1f) * 0.5f * Lod.alpha2);
-            Draw.rect(topRegion, x, y);
-            Draw.alpha(Lod.alpha2);
+            Color col = Tmp.c1.set(baseColor).lerp(phaseColor, phaseHeat);
+            float topAlpha = heat * Mathf.absin(Time.time, 50f / Mathf.PI2, 1f) * 0.5f * Lod.alpha2;
+            if(topAlpha >= 1f / 255f){
+                boolean instanced = renderer != null && renderer.instanced.isActive() && Math.abs(Draw.z() - Layer.block) < 0.001f
+                    && renderer.instanced.addBlockOverlay(topRegion, x, y, 0f, col.r, col.g, col.b, topAlpha);
+                if(!instanced){
+                    Draw.color(col, topAlpha);
+                    Draw.rect(topRegion, x, y);
+                }
+            }
+            Draw.color(col, Lod.alpha2);
             Lines.stroke((2f * f + 0.1f) * heat);
 
             float r = Math.max(0f, Mathf.clamp(2f - f * 2f) * size * tilesize / 2f - f - 0.2f), w = Mathf.clamp(0.5f - f) * size * tilesize;

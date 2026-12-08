@@ -3,6 +3,7 @@ package mindustry.logic;
 import arc.*;
 import arc.audio.*;
 import arc.files.*;
+import arc.func.*;
 import arc.graphics.*;
 import arc.math.*;
 import arc.struct.*;
@@ -231,6 +232,13 @@ public class GlobalVars{
 
     public Seq<VarEntry> getEntries(){
         return varEntries;
+    }
+
+    public void eachVar(boolean privileged, Cons2<String, LVar> cons){
+        for(var entry : vars.entries()){
+            if(!privileged && privilegedNames.contains(entry.key)) continue;
+            cons.get(entry.key, entry.value);
+        }
     }
 
     /** @return a piece of content based on its logic ID. This is not equivalent to content ID. In the case of teams, the return value may not be Content. */

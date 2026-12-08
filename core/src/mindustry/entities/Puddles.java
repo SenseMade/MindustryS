@@ -3,6 +3,7 @@ package mindustry.entities;
 import arc.math.*;
 import arc.util.*;
 import mindustry.*;
+import mindustry.async.*;
 import mindustry.content.*;
 import mindustry.game.*;
 import mindustry.gen.*;
@@ -36,6 +37,10 @@ public class Puddles{
 
     public static void deposit(Tile tile, Tile source, Liquid liquid, float amount, boolean initial, boolean cap){
         if(tile == null) return;
+        if(ParallelContext.isInParallelPass()){
+            ParallelContext.defer(() -> deposit(tile, source, liquid, amount, initial, cap));
+            return;
+        }
 
         float ax = (tile.worldx() + source.worldx()) / 2f, ay = (tile.worldy() + source.worldy()) / 2f;
 

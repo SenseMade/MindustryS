@@ -145,7 +145,12 @@ public class UnitPayload implements Payload{
         //TODO should not happen
         if(unit.type == null) return;
 
-        unit.type.drawSoftShadow(unit, alpha);
+        if(renderer != null) renderer.instanced.pushSuppress();
+        try{
+            unit.type.drawSoftShadow(unit, alpha);
+        }finally{
+            if(renderer != null) renderer.instanced.popSuppress();
+        }
     }
 
     @Override
@@ -156,7 +161,12 @@ public class UnitPayload implements Payload{
         float e = unit.elevation;
         unit.elevation = 0f;
         Draw.scl(1f, 1f);
-        unit.type.draw(unit);
+        if(renderer != null) renderer.instanced.pushSuppress();
+        try{
+            unit.type.draw(unit);
+        }finally{
+            if(renderer != null) renderer.instanced.popSuppress();
+        }
         unit.elevation = e;
 
         //draw warning

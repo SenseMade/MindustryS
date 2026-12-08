@@ -5,8 +5,11 @@ import arc.graphics.g2d.*;
 import arc.util.*;
 import mindustry.entities.units.*;
 import mindustry.gen.*;
+import mindustry.graphics.*;
 import mindustry.world.*;
 import mindustry.world.blocks.production.*;
+
+import static mindustry.Vars.*;
 
 /** This must be used in conjunction with another DrawBlock; it only draws outputs. */
 public class DrawLiquidOutputs extends DrawBlock{

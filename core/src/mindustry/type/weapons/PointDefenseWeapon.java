@@ -5,6 +5,7 @@ import arc.graphics.*;
 import arc.math.*;
 import arc.math.geom.*;
 import arc.scene.ui.layout.*;
+import mindustry.async.*;
 import mindustry.content.*;
 import mindustry.entities.*;
 import mindustry.entities.units.*;
@@ -47,7 +48,7 @@ public class PointDefenseWeapon extends Weapon{
 
     @Override
     protected Teamc findTarget(Unit unit, float x, float y, float range, boolean air, boolean ground){
-        return Groups.bullet.intersect(x - range, y - range, range*2, range*2).min(b -> b.team != unit.team && b.type().hittable, b -> b.dst2(x, y));
+        return Groups.bullet.intersect(x - range, y - range, range*2, range*2).min(b -> b.team != unit.team && b.type() != null && b.type().hittable, b -> b.dst2(x, y));
     }
 
     @Override
@@ -61,16 +62,29 @@ public class PointDefenseWeapon extends Weapon{
 
         // not sure whether it should multiply by the damageMultiplier of the unit
         float bulletDamage = bullet.damage * unit.damageMultiplier() * state.rules.unitDamage(unit.team);
-        if(target.damage() > bulletDamage){
-            target.damage(target.damage() - bulletDamage);
+        float tx = target.x, ty = target.y;
+        if(ParallelContext.isInParallelPass()){
+            ParallelContext.defer(() -> {
+                if(target.isAdded()){
+                    if(target.damage() > bulletDamage){
+                        target.damage(target.damage() - bulletDamage);
+                    }else{
+                        target.remove();
+                    }
+                }
+            });
         }else{
-            target.remove();
+            if(target.damage() > bulletDamage){
+                target.damage(target.damage() - bulletDamage);
+            }else{
+                target.remove();
+            }
         }
 
-        beamEffect.at(shootX, shootY, rotation, color, new Vec2().set(target));
+        beamEffect.at(shootX, shootY, rotation, color, new Vec2(tx, ty));
         bullet.shootEffect.at(shootX, shootY, rotation, color);
-        bullet.hitEffect.at(target.x, target.y, color);
-        shootSound.at(shootX, shootY, Mathf.random(0.9f, 1.1f));
+        bullet.hitEffect.at(tx, ty, color);
+        ParallelContext.playSound(shootSound, shootX, shootY, Mathf.random(0.9f, 1.1f), 1f);
         mount.recoil = 1f;
         mount.heat = 1f;
     }

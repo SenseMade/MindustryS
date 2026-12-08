@@ -13,6 +13,8 @@ import arc.scene.ui.layout.*;
 import arc.struct.*;
 import arc.util.*;
 import mindustry.*;
+import mindustry.async.*;
+import mindustry.entities.*;
 import mindustry.game.EventType.*;
 import mindustry.gen.*;
 import mindustry.graphics.*;
@@ -34,6 +36,7 @@ public class Renderer implements ApplicationListener{
     public final OverlayRenderer overlays = new OverlayRenderer();
     public final LightRenderer lights = new LightRenderer();
     public final Pixelator pixelator = new Pixelator();
+    public final InstancedRenderer instanced = new InstancedRenderer();
     public PlanetRenderer planets;
 
     public @Nullable Bloom bloom;
@@ -72,6 +75,14 @@ public class Renderer implements ApplicationListener{
     private Vec2 camShakeOffset = new Vec2();
     private int glErrors;
 
+    public float shakeOffsetX(){
+        return camShakeOffset.x;
+    }
+
+    public float shakeOffsetY(){
+        return camShakeOffset.y;
+    }
+
     public Renderer(){
         camera = new Camera();
         Shaders.init();
@@ -79,6 +90,8 @@ public class Renderer implements ApplicationListener{
         Events.on(ResetEvent.class, e -> {
             shakeTime = shakeIntensity = shakeReduction = 0f;
             camShakeOffset.setZero();
+            DamagePopupRenderer.clear();
+            Effect.resetDedup();
         });
     }
 
@@ -120,6 +133,8 @@ public class Renderer implements ApplicationListener{
         };
 
         Events.on(WorldLoadEvent.class, e -> {
+            DamagePopupRenderer.clear();
+            Effect.resetDedup();
             //reset background buffer on every world load, so it can be re-cached first render
             if(backgroundBuffer != null){
                 backgroundBuffer.dispose();
@@ -151,6 +166,9 @@ public class Renderer implements ApplicationListener{
     @Override
     public void update(){
         PerfCounter.render.begin();
+        boolean prof = MultiCoreConfig.profileRender;
+        long frameStart = prof ? System.nanoTime() : 0L;
+        if(prof) RenderProfiler.beginFrame();
         Color.white.set(1f, 1f, 1f, 1f);
 
         float baseTarget = targetscale;
@@ -170,8 +188,9 @@ public class Renderer implements ApplicationListener{
         drawStatus = settings.getBool("blockstatus");
         enableEffects = settings.getBool("effects");
         drawDisplays = !settings.getBool("hidedisplays");
-        maxZoomInGame = settings.getFloat("maxzoomingamemultiplier", 1) * maxZoom;
-        minZoomInGame = minZoom / settings.getFloat("minzoomingamemultiplier", 1);
+        ForkQoL.syncFromSettings();
+        maxZoomInGame = settings.getFloat("maxzoomingamemultiplier", 1) * maxZoom * ForkQoL.maxZoomMult;
+        minZoomInGame = (minZoom / settings.getFloat("minzoomingamemultiplier", 1)) * ForkQoL.minZoomMult;
         drawLight = settings.getBool("drawlight", true);
         showPings = settings.getBool("showpings", true);
         showOtherBuildPlans = settings.getBool("showotherbuildplans", true);
@@ -204,7 +223,7 @@ public class Renderer implements ApplicationListener{
             landTime = 0f;
             graphics.clear(Color.black);
         }else{
-            minimap.update();
+            RenderProfiler.time(RenderProfiler.S_MINIMAP, minimap::update);
 
             if(shakeTime > 0){
                 float intensity = shakeIntensity * (settings.getInt("screenshake", 4) / 4f) * 0.75f;
@@ -218,17 +237,21 @@ public class Renderer implements ApplicationListener{
                 shakeIntensity = 0f;
             }
 
-            if(renderer.pixelate){
-                pixelator.drawPixelate();
-            }else{
-                draw();
+            try{
+                if(renderer.pixelate){
+                    pixelator.drawPixelate();
+                }else{
+                    draw();
+                }
+            }finally{
+                camera.position.sub(camShakeOffset);
+                camShakeOffset.setZero();
             }
-
-            camera.position.sub(camShakeOffset);
         }
 
         //glGetError can be expensive, so only check it periodically
         if(glErrors < maxGlErrors && graphics.getFrameId() % 10 == 0){
+            long tg = prof ? System.nanoTime() : 0L;
             int error = Gl.getError();
             if(error != Gl.noError){
                 String message = switch(error){
@@ -243,8 +266,10 @@ public class Renderer implements ApplicationListener{
                 Log.err("[GL] Error: @", message);
                 glErrors ++;
             }
+            if(prof) RenderProfiler.add(RenderProfiler.S_GLERR, System.nanoTime() - tg);
         }
 
+        if(prof) RenderProfiler.endFrame(System.nanoTime() - frameStart);
         PerfCounter.render.end();
     }
 
@@ -264,6 +289,7 @@ public class Renderer implements ApplicationListener{
 
     @Override
     public void dispose(){
+        instanced.dispose();
         Events.fire(new DisposeEvent());
     }
 
@@ -324,6 +350,11 @@ public class Renderer implements ApplicationListener{
         blocks.processBlocks();
 
         Draw.sort(true);
+        if(Core.batch instanceof TrackedSpriteBatch tsb){
+            tsb.resetLayerTracking();
+        }
+        instanced.beginFrame();
+        if(!state.isPaused()) Effect.beginFrame();
 
         Events.fire(Trigger.draw);
         MapPreviewLoader.checkPreviews();
@@ -333,12 +364,12 @@ public class Renderer implements ApplicationListener{
         }
 
         Draw.draw(Layer.background, this::drawBackground);
-        Draw.draw(Layer.floor, blocks.floor::drawFloor);
-        Draw.draw(Layer.block - 1, blocks::drawShadows);
-        Draw.draw(Layer.block - 0.09f, () -> {
+        Draw.draw(Layer.floor, () -> RenderProfiler.time(RenderProfiler.S_FLOOR, blocks.floor::drawFloor));
+        Draw.draw(Layer.block - 1, () -> RenderProfiler.time(RenderProfiler.S_FLOOR, blocks::drawShadows));
+        Draw.draw(Layer.block - 0.09f, () -> RenderProfiler.time(RenderProfiler.S_FLOOR, () -> {
             blocks.floor.beginDraw();
             blocks.floor.drawLayer(CacheLayer.walls);
-        });
+        }));
 
         Draw.drawRange(Layer.blockBuilding, () -> Draw.shader(Shaders.blockbuild, true), Draw::shader);
 
@@ -381,19 +412,19 @@ public class Renderer implements ApplicationListener{
         });
 
         if(state.rules.lighting && drawLight){
-            Draw.draw(Layer.light, lights::draw);
+            Draw.draw(Layer.light, () -> RenderProfiler.time(RenderProfiler.S_POST, lights::draw));
         }
 
         if(enableDarkness){
-            Draw.draw(Layer.darkness, blocks::drawDarkness);
+            Draw.draw(Layer.darkness, () -> RenderProfiler.time(RenderProfiler.S_POST, blocks::drawDarkness));
         }
 
         if(bloom != null){
             bloom.resize(graphics.getWidth(), graphics.getHeight());
             bloom.setBloomIntensity(settings.getInt("bloomintensity", 6) / 4f + 1f);
             bloom.blurPasses = settings.getInt("bloomblur", 1);
-            Draw.draw(Layer.bullet - 0.02f, bloom::capture);
-            Draw.draw(Layer.effect + 0.02f, bloom::render);
+            Draw.draw(Layer.bullet - 0.02f, () -> RenderProfiler.time(RenderProfiler.S_POST, bloom::capture));
+            Draw.draw(Layer.effect + 0.02f, () -> RenderProfiler.time(RenderProfiler.S_POST, bloom::render));
         }
 
         control.input.drawCommanded();
@@ -401,22 +432,41 @@ public class Renderer implements ApplicationListener{
         Draw.draw(Layer.plans, overlays::drawBottom);
 
         if(animateShields && Shaders.shield != null){
-            //TODO would be nice if there were a way to detect if any shields or build beams actually *exist* before beginning/ending buffers, otherwise you're just blitting and swapping shaders for nothing
-            Draw.drawRange(Layer.shields, 1f, () -> effectBuffer.begin(Color.clear), () -> {
-                effectBuffer.end();
-                effectBuffer.blit(Shaders.shield);
+            Draw.drawRange(Layer.shields, 1f, () -> {
+                if(!(Core.batch instanceof TrackedSpriteBatch tsb) || tsb.hasShieldDraw){
+                    RenderProfiler.time(RenderProfiler.S_POST, () -> effectBuffer.begin(Color.clear));
+                }
+            }, () -> {
+                if(!(Core.batch instanceof TrackedSpriteBatch tsb) || tsb.hasShieldDraw){
+                    RenderProfiler.time(RenderProfiler.S_POST, () -> {
+                        effectBuffer.end();
+                        effectBuffer.blit(Shaders.shield);
+                    });
+                }
             });
 
-            Draw.drawRange(Layer.buildBeam, 1f, () -> effectBuffer.begin(Color.clear), () -> {
-                effectBuffer.end();
-                effectBuffer.blit(Shaders.buildBeam);
+            Draw.drawRange(Layer.buildBeam, 1f, () -> {
+                if(!(Core.batch instanceof TrackedSpriteBatch tsb) || tsb.hasBuildBeamDraw){
+                    RenderProfiler.time(RenderProfiler.S_POST, () -> effectBuffer.begin(Color.clear));
+                }
+            }, () -> {
+                if(!(Core.batch instanceof TrackedSpriteBatch tsb) || tsb.hasBuildBeamDraw){
+                    RenderProfiler.time(RenderProfiler.S_POST, () -> {
+                        effectBuffer.end();
+                        effectBuffer.blit(Shaders.buildBeam);
+                    });
+                }
             });
         }
 
         Draw.reset();
 
+        if(ForkQoL.hasAnyWorldOverlay()) Draw.draw(Layer.overlayUI - 1f, ForkOverlayRenderer::draw);
+        if(ForkQoL.damagePopup) Draw.draw(Layer.overlayUI - 0.5f, DamagePopupRenderer::draw);
         Draw.draw(Layer.overlayUI, overlays::drawTop);
-        if(state.rules.fog) Draw.draw(Layer.fogOfWar, fog::drawFog);
+        if(state.rules.fog){
+            Draw.draw(Layer.fogOfWar, () -> RenderProfiler.time(RenderProfiler.S_POST, fog::drawFog));
+        }
         Draw.draw(Layer.space, () -> {
             if(launchAnimator == null || landTime <= 0f) return;
             launchAnimator.drawLaunch();
@@ -430,15 +480,51 @@ public class Renderer implements ApplicationListener{
         Events.fire(Trigger.drawOver);
         blocks.drawBlocks();
 
-        Groups.draw.draw(Drawc::draw);
+        if(MultiCoreConfig.profileRender){
+            Groups.draw.draw(d -> {
+                long td = System.nanoTime();
+                d.draw();
+                long dt = System.nanoTime() - td;
+                if(d instanceof Unit){
+                    RenderProfiler.add(RenderProfiler.S_UNIT, dt);
+                    RenderProfiler.count(RenderProfiler.C_UNITS, 1);
+                }else if(d instanceof Bullet){
+                    RenderProfiler.add(RenderProfiler.S_BULLET, dt);
+                    RenderProfiler.count(RenderProfiler.C_BULLETS, 1);
+                }else if(d instanceof EffectState){
+                    RenderProfiler.add(RenderProfiler.S_FX, dt);
+                    RenderProfiler.count(RenderProfiler.C_FX, 1);
+                }else{
+                    RenderProfiler.add(RenderProfiler.S_OTH_DRAW, dt);
+                }
+            });
+        }else{
+            Groups.draw.draw(Drawc::draw);
+        }
 
         if(settings.getBool("drawhitboxes")){
             DebugCollisionRenderer.draw();
         }
 
+        if(!disableUI){
+            overlays.drawStampSpectatedHighlight();
+        }
+
         Draw.reset();
-        Draw.flush();
-        Draw.sort(false);
+        instanced.endFrame();
+        if(MultiCoreConfig.profileRender){
+            long tf = System.nanoTime();
+            Draw.flush();
+            Draw.sort(false);
+            RenderProfiler.add(RenderProfiler.S_FLUSH, System.nanoTime() - tf);
+            if(Core.batch instanceof TrackedSpriteBatch tsb){
+                RenderProfiler.setCount(RenderProfiler.C_SB, tsb.spriteDraws);
+                RenderProfiler.setCount(RenderProfiler.C_RUN, tsb.runnableDraws);
+            }
+        }else{
+            Draw.flush();
+            Draw.sort(false);
+        }
 
         Events.fire(Trigger.postDraw);
     }

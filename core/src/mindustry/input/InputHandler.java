@@ -948,7 +948,8 @@ public abstract class InputHandler implements InputProcessor, GestureListener{
     }
 
     public void update(){
-        if(spectating != null && (!spectating.isValid() || spectating.team != player.team())){
+        if(spectating != null && (!spectating.isValid()
+            || (spectating.team != player.team() && (!mindustry.core.ForkQoL.enemyHoverInfo || spectating.inFogTo(player.team()))))){
             spectating = null;
         }
 
@@ -1685,8 +1686,10 @@ public abstract class InputHandler implements InputProcessor, GestureListener{
         NormalizeDrawResult result = Placement.normalizeDrawArea(Blocks.air, x1, y1, x2, y2, false, maxLength, 1f);
         NormalizeResult dresult = Placement.normalizeArea(x1, y1, x2, y2, rotation, false, maxLength);
 
-        for(int x = dresult.x; x <= dresult.x2; x++){
-            for(int y = dresult.y; y <= dresult.y2; y++){
+        int minX = Math.max(dresult.x, 0), minY = Math.max(dresult.y, 0);
+        int maxX = Math.min(dresult.x2, world.width() - 1), maxY = Math.min(dresult.y2, world.height() - 1);
+        for(int x = minX; x <= maxX; x++){
+            for(int y = minY; y <= maxY; y++){
                 Tile tile = world.tileBuilding(x, y);
                 if(tile == null || !validBreak(tile.x, tile.y)) continue;
 
@@ -1888,19 +1891,24 @@ public abstract class InputHandler implements InputProcessor, GestureListener{
     /** Remove everything from the queue in a selection. */
     protected void removeSelection(int x1, int y1, int x2, int y2, boolean flush, int maxLength){
         NormalizeResult result = Placement.normalizeArea(x1, y1, x2, y2, rotation, false, maxLength);
-        for(int x = 0; x <= Math.abs(result.x2 - result.x); x++){
-            for(int y = 0; y <= Math.abs(result.y2 - result.y); y++){
-                int wx = x1 + x * Mathf.sign(x2 - x1);
-                int wy = y1 + y * Mathf.sign(y2 - y1);
+        int minX = Math.max(result.x, 0), minY = Math.max(result.y, 0);
+        int maxX = Math.min(result.x2, world.width() - 1), maxY = Math.min(result.y2, world.height() - 1);
+        int sx = x2 >= x1 ? 1 : -1;
+        int sy = y2 >= y1 ? 1 : -1;
+        int startX = sx > 0 ? minX : maxX, endX = sx > 0 ? maxX : minX;
+        int startY = sy > 0 ? minY : maxY, endY = sy > 0 ? maxY : minY;
+        if(minX <= maxX && minY <= maxY){
+            for(int wx = startX; sx > 0 ? wx <= endX : wx >= endX; wx += sx){
+                for(int wy = startY; sy > 0 ? wy <= endY : wy >= endY; wy += sy){
+                    Tile tile = world.tileBuilding(wx, wy);
 
-                Tile tile = world.tileBuilding(wx, wy);
+                    if(tile == null) continue;
 
-                if(tile == null) continue;
-
-                if(!flush){
-                    tryBreakBlock(wx, wy);
-                }else if(validBreak(tile.x, tile.y) && !selectPlans.contains(r -> r.tile() != null && r.tile() == tile)){
-                    selectPlans.add(new BuildPlan(tile.x, tile.y));
+                    if(!flush){
+                        tryBreakBlock(wx, wy);
+                    }else if(validBreak(tile.x, tile.y) && !selectPlans.contains(r -> r.tile() != null && r.tile() == tile)){
+                        selectPlans.add(new BuildPlan(tile.x, tile.y));
+                    }
                 }
             }
         }

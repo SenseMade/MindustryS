@@ -107,7 +107,7 @@ public class JoinDialog extends BaseDialog{
             setupRemote();
             refreshRemote();
             add.hide();
-        }).disabled(b -> Core.settings.getString("ip").isEmpty() || net.active());
+        }).disabled(b -> Core.settings.getString("ip").isEmpty());
 
         add.shown(() -> {
             add.title.setText(renaming != null ? "@server.edit" : "@server.add");
@@ -624,6 +624,8 @@ public class JoinDialog extends BaseDialog{
     }
 
     public void connect(String ip, int port){
+        player.name = Core.settings.getString("name");
+        player.color.set(Core.settings.getInt("color-0"));
         if(player.name.trim().isEmpty()){
             ui.showInfo("@noname");
             return;
@@ -637,10 +639,25 @@ public class JoinDialog extends BaseDialog{
         });
 
         ui.editor.hide();
+        ui.paused.hide();
+
+        if(net.client()){
+            netClient.disconnectNoReset();
+        }else if(net.server()){
+            net.closeServer();
+        }else if(state.isGame() && control.saves.getCurrent() != null && control.saves.getCurrent().isAutosave() && !state.gameOver && !disableSave){
+            try{
+                control.saves.getCurrent().save();
+            }catch(Throwable e){
+                Log.err(e);
+            }
+        }
 
         Time.runTask(2f, () -> {
             logic.reset();
             net.reset();
+            player.name = Core.settings.getString("name");
+            player.color.set(Core.settings.getInt("color-0"));
             Vars.netClient.beginConnecting();
             net.connect(lastIp = ip, lastPort = port, () -> {
                 if(net.client()){

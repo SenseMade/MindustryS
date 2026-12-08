@@ -74,7 +74,6 @@ public class Sorter extends Block{
 
         @Override
         public void draw(){
-
             if(sortItem == null){
                 Draw.rect(cross, x, y);
             }else{

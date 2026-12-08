@@ -246,6 +246,7 @@ public class Unloader extends Block{
                 if(dumpingFrom.loadFactor != dumpingTo.loadFactor || !dumpingFrom.canLoad){
                     to.handleItem(this, item);
                     from.removeStack(item, 1);
+                    if(items != null) items.handleFlow(item, 1);
                     dumpingTo.lastUsed = dumpingFrom.lastUsed = 0;
                     unloadTimer -= speed;
                     any = true;
@@ -263,7 +264,8 @@ public class Unloader extends Block{
         public void draw(){
             super.draw();
 
-            Draw.color(sortItem == null ? Color.clear : sortItem.color);
+            if(sortItem == null) return;
+            Draw.color(sortItem.color);
             Draw.rect(centerRegion, x, y);
             Draw.color();
         }

@@ -6,6 +6,8 @@ import mindustry.gen.*;
 import mindustry.graphics.*;
 import mindustry.world.*;
 
+import static mindustry.Vars.*;
+
 public class DrawBlurSpin extends DrawBlock{
     public TextureRegion region, blurRegion;
     public String suffix = "";

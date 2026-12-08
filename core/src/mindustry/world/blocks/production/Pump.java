@@ -115,6 +115,9 @@ public class Pump extends LiquidBlock{
 
         @Override
         public void draw(){
+            if(getClass() == PumpBuild.class && minfo.mod == null && drawer instanceof DrawMulti multi && multi.getClass() == DrawMulti.class && multi.tryDrawInstanced(this)){
+                return;
+            }
             drawer.draw(this);
         }
 

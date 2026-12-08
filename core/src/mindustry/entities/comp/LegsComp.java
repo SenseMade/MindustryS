@@ -136,7 +136,8 @@ abstract class LegsComp implements Posc, Rotc, Hitboxc, Unitc{
 
         //rotation + offset vector
         boolean moving = moving();
-        Vec2 moveOffset = !moving ? Tmp.v4.setZero() : Tmp.v4.trns(Angles.angle(deltaX(), deltaY()), trns);
+        var scratch = mindustry.async.ParallelContext.scratch();
+        Vec2 moveOffset = !moving ? scratch.v4.setZero() : scratch.v4.trns(Angles.angle(deltaX(), deltaY()), trns);
         //make it smooth, not jumpy
         moveOffset = curMoveOffset.lerpDelta(moveOffset, 0.1f);
 
@@ -145,7 +146,7 @@ abstract class LegsComp implements Posc, Rotc, Hitboxc, Unitc{
 
         for(int i = 0; i < legs.length; i++){
             float dstRot = legAngle(i);
-            Vec2 baseOffset = legOffset(Tmp.v5, i).add(x, y);
+            Vec2 baseOffset = legOffset(scratch.v5, i).add(x, y);
             Leg l = legs[i];
 
             //TODO is limiting twice necessary?
@@ -181,10 +182,10 @@ abstract class LegsComp implements Posc, Rotc, Hitboxc, Unitc{
                     if(!headless && !inFogTo(player.team())){
                         if(floor.isLiquid && tile != null && tile.block() == Blocks.air){
                             floor.walkEffect.at(l.base.x, l.base.y, type.rippleScale, floorColor);
-                            floor.walkSound.at(x, y, 1f, floor.walkSoundVolume);
+                            mindustry.async.ParallelContext.playSound(floor.walkSound, x, y, 1f, floor.walkSoundVolume);
                         }else{
                             Fx.unitLandSmall.at(l.base.x, l.base.y, type.rippleScale, floorColor);
-                            type.stepSound.at(l.base.x, l.base.y, type.stepSoundPitch + Mathf.range(type.stepSoundPitchRange), type.stepSoundVolume);
+                            mindustry.async.ParallelContext.playSound(type.stepSound, l.base.x, l.base.y, type.stepSoundPitch + Mathf.range(type.stepSoundPitchRange), type.stepSoundVolume);
                         }
 
                         //shake when legs contact ground
@@ -194,11 +195,14 @@ abstract class LegsComp implements Posc, Rotc, Hitboxc, Unitc{
                     }
 
                     if(type.legSplashDamage > 0 && !disarmed){
-                        Damage.damage(team, l.base.x, l.base.y, type.legSplashRange, type.legSplashDamage * state.rules.unitDamage(team), false, true);
+                        float bx = l.base.x, by = l.base.y;
+                        mindustry.async.ParallelContext.defer(() -> {
+                            Damage.damage(team, bx, by, type.legSplashRange, type.legSplashDamage * state.rules.unitDamage(team), false, true);
 
-                        if(tile != null && tile.block().unitMoveBreakable){
-                            ConstructBlock.deconstructFinish(tile, tile.block(), self());
-                        }
+                            if(tile != null && tile.block().unitMoveBreakable){
+                                ConstructBlock.deconstructFinish(tile, tile.block(), self());
+                            }
+                        });
                     }
                 }
 
@@ -206,12 +210,12 @@ abstract class LegsComp implements Posc, Rotc, Hitboxc, Unitc{
             }
 
             //leg destination
-            Vec2 legDest = Tmp.v1.trns(dstRot, legLength * type.legLengthScl).add(baseOffset).add(moveOffset);
+            Vec2 legDest = scratch.v1.trns(dstRot, legLength * type.legLengthScl).add(baseOffset).add(moveOffset);
             //join destination
-            Vec2 jointDest = Tmp.v2;
-            InverseKinematics.solve(legLength/2f, legLength/2f, Tmp.v6.set(l.base).sub(baseOffset), side, jointDest);
+            Vec2 jointDest = scratch.v2;
+            InverseKinematics.solve(legLength/2f, legLength/2f, scratch.v6.set(l.base).sub(baseOffset), side, jointDest);
             jointDest.add(baseOffset);
-            Tmp.v6.set(baseOffset).lerp(l.base, 0.5f);
+            scratch.v6.set(baseOffset).lerp(l.base, 0.5f);
 
             if(move){
                 float moveFract = stageF % 1f;

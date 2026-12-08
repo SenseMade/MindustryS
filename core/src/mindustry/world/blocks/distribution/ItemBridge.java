@@ -62,6 +62,7 @@ public class ItemBridge extends Block{
         diagonalConfigInventory = true;
         priority = TargetPriority.transport;
         delayLandingConfig = true;
+        drawCached = true;
 
         //point2 config is relative
         config(Point2.class, (ItemBridgeBuild tile, Point2 i) -> tile.link = Point2.pack(i.x + tile.tileX(), i.y + tile.tileY()));
@@ -381,25 +382,60 @@ public class ItemBridge extends Block{
         }
 
         @Override
-        public void draw(){
+        public void drawCached(){
             super.draw();
+        }
 
-            Draw.z(Layer.power);
-
+        @Override
+        public void draw(){
             Tile other = world.tile(link);
             if(!linkValid(tile, other)) return;
 
             if(Mathf.zero(Renderer.bridgeOpacity)) return;
 
-            int i = relativeTo(other.x, other.y);
+            Draw.z(Layer.power);
 
+            int i = relativeTo(other.x, other.y);
+            float warmup = hasPower ? this.warmup : 1f;
+            float baseAlpha = (fadeIn ? Math.max(warmup, 0.25f) : 1f) * Renderer.bridgeOpacity;
+            float pr = 1f, pg = 1f, pb = 1f;
             if(pulse){
-                Draw.color(Color.white, Color.black, Mathf.absin(Time.time, 6f, 0.07f));
+                Color pc = Tmp.c1.set(Color.white).lerp(Color.black, Mathf.absin(Time.time, 6f, 0.07f));
+                pr = pc.r;
+                pg = pc.g;
+                pb = pc.b;
             }
 
-            float warmup = hasPower ? this.warmup : 1f;
+            if(renderer != null && renderer.instanced.isActive()){
+                float ox = other.worldx(), oy = other.worldy();
+                float len = Math.max(0f, Mathf.dst(x, y, ox, oy) - tilesize);
+                boolean ok = renderer.instanced.addItemBridgeRegion(endRegion, x, y, i * 90 + 90, pr, pg, pb, baseAlpha)
+                    && renderer.instanced.addItemBridgeRegion(endRegion, other.drawx(), other.drawy(), i * 90 + 270, pr, pg, pb, baseAlpha)
+                    && renderer.instanced.addItemBridge(bridgeRegion, (x + ox) * 0.5f, (y + oy) * 0.5f, len, bridgeWidth, i * 90f, pr, pg, pb, baseAlpha);
+                if(ok){
+                    if(Lod.l1){
+                        int dist = Math.max(Math.abs(other.x - tile.x), Math.abs(other.y - tile.y)) - 1;
+                        int arrows = (int)(dist * tilesize / arrowSpacing), dx = Geometry.d4x(i), dy = Geometry.d4y(i);
+                        for(int a = 0; a < arrows; a++){
+                            float aa = Mathf.absin(a - time / arrowTimeScl, arrowPeriod, 1f) * warmup * Renderer.bridgeOpacity * Lod.alpha1;
+                            if(!renderer.instanced.addItemBridgeRegion(arrowRegion,
+                                x + dx * (tilesize / 2f + a * arrowSpacing + arrowOffset),
+                                y + dy * (tilesize / 2f + a * arrowSpacing + arrowOffset),
+                                i * 90f, 1f, 1f, 1f, aa)){
+                                Draw.alpha(aa);
+                                Draw.rect(arrowRegion,
+                                    x + dx * (tilesize / 2f + a * arrowSpacing + arrowOffset),
+                                    y + dy * (tilesize / 2f + a * arrowSpacing + arrowOffset),
+                                    i * 90f);
+                            }
+                        }
+                    }
+                    Draw.reset();
+                    return;
+                }
+            }
 
-            Draw.alpha((fadeIn ? Math.max(warmup, 0.25f) : 1f) * Renderer.bridgeOpacity);
+            Draw.color(pr, pg, pb, baseAlpha);
 
             Draw.rect(endRegion, x, y, i * 90 + 90);
             Draw.rect(endRegion, other.drawx(), other.drawy(), i * 90 + 270);

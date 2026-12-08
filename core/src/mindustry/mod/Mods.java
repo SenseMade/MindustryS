@@ -133,8 +133,8 @@ public class Mods implements Loadable{
             lastOrderedMods = null;
             requiresReload = true;
             //enable the mod on import
-            Core.settings.put("mod-" + loaded.name + "-failed", false);
-            if(forceEnable) Core.settings.put("mod-" + loaded.name + "-enabled", true);
+            ForkModConfig.setFailed(loaded.name, false);
+            if(forceEnable && !loaded.isForkIncompatible()) ForkModConfig.setEnabled(loaded.name, true);
             sortMods();
             //try to load the mod's icon so it displays on import
             Core.app.post(() -> loadIcon(loaded));
@@ -971,9 +971,10 @@ public class Mods implements Loadable{
 
     /** Makes a mod enabled or disabled. shifts it.*/
     public void setEnabled(LoadedMod mod, boolean enabled){
+        if(enabled && mod.isForkIncompatible()) return;
         if(mod.enabled() != enabled){
-            Core.settings.put("mod-" + mod.name + "-enabled", enabled);
-            Core.settings.put("mod-" + mod.name + "-failed", false);
+            ForkModConfig.setEnabled(mod.name, enabled);
+            ForkModConfig.setFailed(mod.name, false);
             requiresReload = true;
             mod.state = enabled ? ModState.enabled : ModState.disabled;
             mods.each(this::updateDependencies);
@@ -1080,7 +1081,7 @@ public class Mods implements Loadable{
                 return false;
                 // If dependency present, resolve it, or if it's not required, ignore it
             }else if(context.dependencies.containsKey(dependency.name)){
-                if(((!context.ordered.contains(dependency.name) && !resolve(dependency.name, context)) || !Core.settings.getBool("mod-" + dependency.name + "-enabled", true)) && dependency.required){
+                if(((!context.ordered.contains(dependency.name) && !resolve(dependency.name, context)) || !ForkModConfig.isEnabled(dependency.name, null)) && dependency.required){
                     context.invalid.put(element, ModState.incompleteDependencies);
                     return false;
                 }
@@ -1175,7 +1176,8 @@ public class Mods implements Loadable{
             if(
                 (mainFile.exists() || meta.java) &&
                 !skipModLoading() &&
-                Core.settings.getBool("mod-" + baseName + "-enabled", true) &&
+                !ForkModConfig.isIncompatible(baseName, meta.main) &&
+                ForkModConfig.isEnabled(baseName, meta.main) &&
                 Version.isAtLeast(meta.minGameVersion) &&
                 (meta.getMinMajor() >= minJavaModGameVersion || headless || meta.legacyCompatible) &&
                 !meta.isBlacklisted() &&
@@ -1221,12 +1223,12 @@ public class Mods implements Loadable{
 
             //skip mod loading if it failed
             if(skipModLoading()){
-                boolean wasEnabled = Core.settings.getBool("mod-" + baseName + "-enabled", true);
-                Core.settings.put("mod-" + baseName + "-enabled", false);
-                Core.settings.put("mod-" + baseName + "-failed", wasEnabled);
+                boolean wasEnabled = ForkModConfig.isEnabled(baseName, meta.main);
+                ForkModConfig.setEnabled(baseName, false);
+                ForkModConfig.setFailed(baseName, wasEnabled);
             }
 
-            if(!headless && Core.settings.getBool("mod-" + baseName + "-enabled", true)){
+            if(!headless && ForkModConfig.isEnabled(baseName, meta.main)){
                 Log.info("Loading mod: @", meta.name);
             }
 
@@ -1295,11 +1297,19 @@ public class Mods implements Loadable{
         }
 
         public boolean shouldBeEnabled(){
-            return Core.settings.getBool("mod-" + name + "-enabled", true);
+            return ForkModConfig.isEnabled(name, meta.main);
         }
 
         public boolean failed(){
-            return Core.settings.getBool("mod-" + name + "-failed", false);
+            return ForkModConfig.isFailed(name);
+        }
+
+        public boolean isForkIncompatible(){
+            return ForkModConfig.isIncompatible(name, meta.main);
+        }
+
+        public @Nullable String forkIncompatibleReason(){
+            return ForkModConfig.incompatibleReason(name, meta.main);
         }
 
         public boolean hasUnmetDependencies(){
@@ -1315,7 +1325,7 @@ public class Mods implements Loadable{
             //no unsupported mods on servers
             if(headless) return true;
 
-            if(isOutdated() || isBlacklisted()) return false;
+            if(isOutdated() || isBlacklisted() || isForkIncompatible()) return false;
 
             return Version.isAtLeast(meta.minGameVersion);
         }

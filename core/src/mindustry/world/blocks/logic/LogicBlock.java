@@ -8,6 +8,8 @@ import arc.graphics.*;
 import arc.graphics.g2d.*;
 import arc.math.*;
 import arc.math.geom.*;
+import arc.scene.event.*;
+import arc.scene.ui.*;
 import arc.scene.ui.layout.*;
 import arc.struct.Bits;
 import arc.struct.*;
@@ -37,6 +39,10 @@ public class LogicBlock extends Block{
     private static final int maxCompressedLen = 16_000;
     private static final int maxLinks = 6000;
     public static final int maxNameLength = 32;
+    public static final int maxDisplayVars = 12;
+    public static final int maxDisplayNameLen = 14;
+    public static final int maxDisplayValueLen = 18;
+    private static final float varRefreshPeriod = 10f;
 
     private static final IntSet usedBuildings = new IntSet();
     private static final IntSeq waitIndices = new IntSeq();
@@ -221,6 +227,76 @@ public class LogicBlock extends Block{
             }
         }
         return config;
+    }
+
+    public static Seq<LVar> collectDisplayVars(@Nullable LExecutor executor){
+        Seq<LVar> out = new Seq<>();
+        if(executor == null || !executor.initialized()) return out;
+
+        for(LVar s : executor.vars){
+            if(s != null && !s.constant){
+                out.add(s);
+            }
+        }
+
+        if(executor.unit != null && executor.unit.objval != null){
+            int insertIndex = !out.isEmpty() && "@counter".equals(out.get(0).name) ? 1 : 0;
+            out.insert(insertIndex, executor.unit);
+        }
+
+        return out;
+    }
+
+    private static String flattenNewlines(String text){
+        if(text.indexOf('\n') == -1 && text.indexOf('\r') == -1) return text;
+        return text.replace("\r\n", " ").replace('\r', ' ').replace('\n', ' ');
+    }
+
+    private static String truncateText(String text, int maxLen){
+        return text.length() > maxLen ? text.substring(0, maxLen - 3) + "..." : text;
+    }
+
+    public static String formatDisplayName(@Nullable String name){
+        if(name == null) return "";
+        return truncateText(flattenNewlines(name), maxDisplayNameLen);
+    }
+
+    public static String formatDisplayValue(@Nullable LVar var){
+        if(var == null) return "null";
+
+        String text;
+        if(var.isobj){
+            text = flattenNewlines(PrintI.toString(var.objval));
+        }else{
+            double v = var.numval;
+            if(LVar.invalid(v)){
+                text = "null";
+            }else if(Math.abs(v) < 9e15 && Math.abs(v - Math.round(v)) < 0.00001){
+                long rounded = Math.round(v);
+                text = rounded == 0L ? "0" : Long.toString(rounded);
+            }else if(Math.abs(v) < 1e7 && Math.abs(v) >= 1e-4){
+                text = Strings.autoFixed((float)v, 4);
+            }else{
+                text = Double.toString(v);
+            }
+        }
+
+        return truncateText(text, maxDisplayValueLen);
+    }
+
+    public static String escapeMarkup(@Nullable String text){
+        if(text == null) return "";
+        return text.indexOf('[') == -1 ? text : text.replace("[", "[[");
+    }
+
+    public static Color displayValueColor(@Nullable LVar var, Color out){
+        if(var == null || (var.isobj && var.objval == null)){
+            return out.set(Color.gray);
+        }
+        if(!var.isobj){
+            return out.set(Color.white);
+        }
+        return LogicDialog.typeColor(var, out);
     }
 
     public static class LogicLink{
@@ -441,6 +517,85 @@ public class LogicBlock extends Block{
         @Override
         public boolean displayable(){
             return accessible();
+        }
+
+        @Override
+        public void display(Table table){
+            super.display(table);
+            if(!ForkQoL.canInspectBuilding(this, player.team()) || !accessible()) return;
+
+            table.row();
+            Table varsTable = new Table();
+            varsTable.touchable = Touchable.disabled;
+
+            LVar[][] lastVars = {null};
+            boolean[] lastInitialized = {false};
+            boolean[] lastHasUnit = {false};
+            int[] lastMaxRows = {ForkQoL.logicVarMaxRows};
+            float[] lastFontScale = {ForkQoL.logicVarFontScale};
+            Color tmpColor = new Color();
+
+            Runnable rebuild = () -> {
+                varsTable.clearChildren();
+                lastVars[0] = executor.vars;
+                lastInitialized[0] = executor.initialized();
+                lastHasUnit[0] = executor.unit != null && executor.unit.objval != null;
+                int maxRows = lastMaxRows[0] = ForkQoL.logicVarMaxRows;
+                float fontScale = lastFontScale[0] = ForkQoL.logicVarFontScale;
+
+                if(maxRows <= 0){
+                    varsTable.marginBottom(0f);
+                    return;
+                }
+
+                Seq<LVar> vars = collectDisplayVars(executor);
+                if(vars.isEmpty()){
+                    varsTable.marginBottom(0f);
+                    return;
+                }
+
+                varsTable.marginBottom(6f);
+                varsTable.image(Tex.whiteui, Pal.gray).height(2f).growX().colspan(2).padTop(2f).padBottom(3f).row();
+
+                int count = Math.min(vars.size, maxRows);
+                for(int i = 0; i < count; i++){
+                    LVar var = vars.get(i);
+                    Label nameLabel = varsTable.add(escapeMarkup(formatDisplayName(var.name))).color(Color.lightGray).left().padRight(8f).get();
+                    nameLabel.setFontScale(fontScale);
+                    Label valueLabel = varsTable.add(escapeMarkup(formatDisplayValue(var)))
+                        .color(displayValueColor(var, tmpColor)).right().expandX().get();
+                    valueLabel.setFontScale(fontScale);
+
+                    float[] timer = {0f};
+                    valueLabel.update(() -> {
+                        if((timer[0] += Time.delta) < varRefreshPeriod) return;
+                        timer[0] = 0f;
+                        String nextText = escapeMarkup(formatDisplayValue(var));
+                        if(!valueLabel.textEquals(nextText)){
+                            valueLabel.setText(nextText);
+                        }
+                        valueLabel.setColor(displayValueColor(var, tmpColor));
+                    });
+                    varsTable.row();
+                }
+
+                if(vars.size > maxRows){
+                    Label moreLabel = varsTable.add("+" + (vars.size - maxRows) + " ...").color(Color.gray).colspan(2).left().padTop(2f).get();
+                    moreLabel.setFontScale(fontScale);
+                    varsTable.row();
+                }
+            };
+
+            rebuild.run();
+            varsTable.update(() -> {
+                boolean hasUnit = executor.unit != null && executor.unit.objval != null;
+                if(lastVars[0] != executor.vars || lastInitialized[0] != executor.initialized() || lastHasUnit[0] != hasUnit
+                    || lastMaxRows[0] != ForkQoL.logicVarMaxRows || lastFontScale[0] != ForkQoL.logicVarFontScale){
+                    rebuild.run();
+                }
+            });
+
+            table.add(varsTable).growX().padLeft(4f).padRight(4f);
         }
 
         @Override

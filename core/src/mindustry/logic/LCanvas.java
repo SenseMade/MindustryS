@@ -36,6 +36,7 @@ public class LCanvas extends Table{
     StatementElem hovered;
     float targetWidth;
     boolean privileged;
+    @Nullable LogicAutocomplete autocomplete;
     Seq<Tooltip> tooltips = new Seq<>();
 
     public LCanvas(){
@@ -104,7 +105,17 @@ public class LCanvas extends Table{
         }
     }
 
+    void registerAutocompleteField(TextField field, Cons<String> setter){
+        if(autocomplete != null){
+            autocomplete.registerField(field, setter);
+        }
+    }
+
     public void rebuild(){
+        if(autocomplete != null){
+            autocomplete.clearFields();
+            autocomplete.hide();
+        }
         targetWidth = getTargetWidth();
         float s = pane != null ? pane.getVisualScrollY() : 0f;
         String toLoad = statements != null ? save() : null;
@@ -146,6 +157,10 @@ public class LCanvas extends Table{
     }
 
     public void load(String asm){
+        if(autocomplete != null){
+            autocomplete.clearFields();
+            autocomplete.hide();
+        }
         statements.jumps.clear();
 
         Seq<LStatement> statements = LAssembler.read(asm, privileged);
@@ -163,6 +178,10 @@ public class LCanvas extends Table{
     }
 
     public void clearStatements(){
+        if(autocomplete != null){
+            autocomplete.clearFields();
+            autocomplete.hide();
+        }
         statements.jumps.clear();
         statements.clearChildren();
     }

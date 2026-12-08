@@ -42,16 +42,17 @@ abstract class TankComp implements Posc, Hitboxc, Unitc, ElevationMovec{
                 float yOffset = (-(treadRect.y + treadRect.height/2f)) / 4f;
 
                 for(int i : Mathf.signs){
-                    Tmp.v1.set(xOffset * i, yOffset - treadRect.height / 2f / 4f).rotate(rotation - 90);
+                    Vec2 v1 = mindustry.async.ParallelContext.scratch().v1;
+                    v1.set(xOffset * i, yOffset - treadRect.height / 2f / 4f).rotate(rotation - 90);
 
                     //TODO could fin for a while
-                    Effect.floorDustAngle(type.treadEffect, Tmp.v1.x + x, Tmp.v1.y + y, rotation + 180f);
+                    Effect.floorDustAngle(type.treadEffect, v1.x + x, v1.y + y, rotation + 180f);
                 }
 
                 treadEffectTime = 0f;
             }
 
-            control.sound.loop(type.tankMoveSound, this, type.tankMoveVolume);
+            mindustry.async.ParallelContext.defer(() -> control.sound.loop(type.tankMoveSound, this, type.tankMoveVolume));
         }
 
         lastDeepFloor = null;
@@ -62,7 +63,7 @@ abstract class TankComp implements Posc, Hitboxc, Unitc, ElevationMovec{
                 Point2 offset = Geometry.d8[i];
                 var other = Vars.world.buildWorld(x + offset.x * tilesize, y + offset.y * tilesize);
                 if(other != null && other.team != team && other.block.crushFragile){
-                    other.damage(team, 999999999f);
+                    mindustry.async.ParallelContext.defer(() -> other.damage(team, 999999999f));
                 }
             }
         }

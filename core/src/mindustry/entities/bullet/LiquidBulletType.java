@@ -5,6 +5,7 @@ import arc.graphics.g2d.*;
 import arc.math.*;
 import arc.math.geom.*;
 import arc.util.*;
+import mindustry.async.*;
 import mindustry.content.*;
 import mindustry.entities.*;
 import mindustry.gen.*;
@@ -52,16 +53,32 @@ public class LiquidBulletType extends BulletType{
 
         if(liquid.willBoil() && b.time >= Mathf.randomSeed(b.id, boilTime)){
             Fx.vaporSmall.at(b.x, b.y, liquid.gasColor);
-            b.remove();
+            if(ParallelContext.isInParallelPass()){
+                ParallelContext.defer(() -> {
+                    if(b.isAdded()) b.remove();
+                });
+            }else{
+                b.remove();
+            }
             return;
         }
 
         if(liquid.canExtinguish()){
             Tile tile = world.tileWorld(b.x, b.y);
             if(tile != null && Fires.has(tile.x, tile.y)){
-                Fires.extinguish(tile, 100f);
-                b.remove();
-                hit(b);
+                if(ParallelContext.isInParallelPass()){
+                    ParallelContext.defer(() -> {
+                        Fires.extinguish(tile, 100f);
+                        if(b.isAdded()){
+                            b.remove();
+                            hit(b);
+                        }
+                    });
+                }else{
+                    Fires.extinguish(tile, 100f);
+                    b.remove();
+                    hit(b);
+                }
             }
         }
     }

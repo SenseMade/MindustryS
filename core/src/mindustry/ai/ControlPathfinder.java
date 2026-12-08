@@ -8,6 +8,7 @@ import arc.math.geom.*;
 import arc.struct.*;
 import arc.util.*;
 import mindustry.annotations.Annotations.*;
+import mindustry.async.*;
 import mindustry.content.*;
 import mindustry.core.*;
 import mindustry.game.EventType.*;
@@ -83,7 +84,7 @@ public class ControlPathfinder implements Runnable{
     private static final int updateStepInterval = 200;
     private static final int updateFPS = 30;
     private static final int updateInterval = 1000 / updateFPS, invalidateCheckInterval = 1000;
-    private static final PathfindResult pathResult = new PathfindResult();
+    private static final ThreadLocal<PathfindResult> localPathResult = ThreadLocal.withInitial(PathfindResult::new);
 
     static final int clusterSize = 12;
 
@@ -239,13 +240,19 @@ public class ControlPathfinder implements Runnable{
 
         //invalidate paths
         Events.run(Trigger.update, () -> {
-            for(var req : controlPath.unitRequests.values()){
-                //skipped N update -> drop it
-                if(req.lastUpdateId <= state.updateId - 10 || !req.unit.isAdded()){
-                    req.invalidated = true;
-                    //concurrent modification!
-                    controlPath.queue.post(() -> controlPath.threadPathRequests.remove(req));
-                    Time.run(0f, () -> controlPath.unitRequests.remove(req.unit));
+            synchronized(controlPath.unitRequests){
+                for(var req : controlPath.unitRequests.values()){
+                    //skipped N update -> drop it
+                    if(req.lastUpdateId <= state.updateId - 10 || !req.unit.isAdded()){
+                        req.invalidated = true;
+                        //concurrent modification!
+                        controlPath.queue.post(() -> controlPath.threadPathRequests.remove(req));
+                        Time.run(0f, () -> {
+                            synchronized(controlPath.unitRequests){
+                                controlPath.unitRequests.remove(req.unit);
+                            }
+                        });
+                    }
                 }
             }
 
@@ -1132,6 +1139,7 @@ public class ControlPathfinder implements Runnable{
     }
 
     public PathfindResult getPathPosition(Unit unit, Vec2 destination, Vec2 mainDestination){
+        PathfindResult pathResult = localPathResult.get();
         pathResult.unreachable = false;
         pathResult.move = false;
         pathResult.next = null;
@@ -1161,11 +1169,15 @@ public class ControlPathfinder implements Runnable{
             return pathResult;
         }
 
-        PathRequest request = unitRequests.get(unit);
+        PathRequest request;
+        synchronized(unitRequests){
+            request = unitRequests.get(unit);
+        }
 
-        unit.hitboxTile(Tmp.r3);
+        Rect r3 = ParallelContext.scratch().r3;
+        unit.hitboxTile(r3);
         //tile rect size has tile size factored in, since the ray cannot have thickness
-        float tileRectSize = tilesize + Tmp.r3.height;
+        float tileRectSize = tilesize + r3.height;
 
         int lastRaycastTile = request == null || world.tileChanges != request.lastWorldUpdate ? -1 : request.lastRaycastTile;
         boolean raycastResult = request != null && request.lastRaycastResult;
@@ -1335,7 +1347,9 @@ public class ControlPathfinder implements Runnable{
             }
 
             //queue new request.
-            unitRequests.put(unit, request = new PathRequest(unit, team, costId, destPos));
+            synchronized(unitRequests){
+                unitRequests.put(unit, request = new PathRequest(unit, team, costId, destPos));
+            }
             request.oldCache = previousField;
 
             PathRequest f = request;
