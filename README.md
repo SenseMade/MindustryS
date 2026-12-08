@@ -1,3 +1,29 @@
+# MindustryS
+
+A performance-focused fork of **[Anuken/Mindustry](https://github.com/Anuken/Mindustry)** (v8 build 160.8), licensed under **GPLv3** (see [LICENSE](LICENSE)).
+
+### Key Enhancements
+- **Multi-Core Simulation:** Up to 8 worker threads for parallel building, turret, unit, bullet, collision, physics, avoidance, power graph, and quadtree updates (with a `MultiCoreConfig.enabled` vanilla-parity toggle).
+- **OpenGL 3.3+ GPU Instancing & Static Caching:** Hardware-instanced rendering for high-volume world layers (conveyors, ducts, conduits, turrets & parts, unit bands, power lasers, bridges, pumps, basic bullets) plus expanded `drawCached` static chunks, with automatic fallback to `SpriteBatch` on older GPUs.
+- **Zero-Allocation Spatial Indexing:** Flat `SpatialGridQuadTree` and 16×16 chunked `TileSpatialIndex` replacing recursive `QuadTree` allocations.
+- **Adaptive Effect Deduplication:** Startup-probed (`EffectSizeProber`), visual-size-aware staggered dual-grid effect deduplication to prevent late-game particle lag without dropping gameplay-critical effects.
+- **Integrated Desktop QoL & Launcher:** World/HUD overlays (`ForkQoL`), logic autocomplete, unlimited schematic sizes, audio/taskbar QoL, and `Mindustry-MultiCore-Launcher` with P-core affinity and SHA-256 verified auto-updates.
+
+### Requirements & Running
+- **Java 17+** required. **OpenGL 3.3+** recommended for GPU instancing (automatically falls back to `SpriteBatch` when unavailable).
+- **Back up your saves** before running a custom fork.
+- **Desktop Client:** `java -jar Mindustry.jar`
+- **Dedicated Server:** `java -jar server-release.jar`
+- **Multi-Core Launcher:** `java -jar Mindustry-MultiCore-Launcher.jar`
+
+### Building from Source
+- Desktop JAR: `./gradlew desktop:dist` (`gradlew.bat desktop:dist` on Windows)
+- Server JAR: `./gradlew server:dist`
+- Launcher JAR: `./gradlew :launcher:jar`
+- Tests: `./gradlew :tests:test --tests MultiCoreTests`, `ForkQoLTests`, `ApplicationTests`, `:launcher:test`
+
+---
+
 ![Logo](core/assets-raw/sprites/ui/logo.png)
 
 [![Build Status](https://github.com/Anuken/Mindustry/workflows/Tests/badge.svg?event=push)](https://github.com/Anuken/Mindustry/actions)
