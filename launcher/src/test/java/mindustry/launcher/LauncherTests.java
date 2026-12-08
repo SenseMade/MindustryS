@@ -1,0 +1,304 @@
+package mindustry.launcher;
+
+import org.junit.jupiter.api.*;
+import org.junit.jupiter.api.io.*;
+
+import java.nio.charset.*;
+import java.nio.file.*;
+import java.util.*;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+public class LauncherTests{
+
+    @Test
+    void testParseLibraryFoldersVdf(){
+        String vdf = ""
+            + "\"libraryfolders\"\n"
+            + "{\n"
+            + "    \"0\"\n"
+            + "    {\n"
+            + "        \"path\"        \"C:\\\\Program Files (x86)\\\\Steam\"\n"
+            + "        \"label\"       \"\"\n"
+            + "        \"apps\"\n"
+            + "        {\n"
+            + "            \"1127400\" \"158923410\"\n"
+            + "        }\n"
+            + "    }\n"
+            + "    \"1\"\n"
+            + "    {\n"
+            + "        \"path\"        \"D:\\\\Games\\\\SteamLibrary\"\n"
+            + "        \"apps\"\n"
+            + "        {\n"
+            + "            \"228980\" \"1024\"\n"
+            + "        }\n"
+            + "    }\n"
+            + "}\n";
+
+        List<String> libs = SteamLocator.parseLibraryFoldersVdf(vdf);
+        assertEquals(2, libs.size());
+        assertEquals("C:\\Program Files (x86)\\Steam", libs.get(0));
+        assertEquals("D:\\Games\\SteamLibrary", libs.get(1));
+    }
+
+    @Test
+    void testParseGithubReleaseJson(){
+        String json = ""
+            + "{\n"
+            + "  \"tag_name\": \"v160.8-multicore.1\",\n"
+            + "  \"author\": { \"login\": \"player\", \"id\": 1 },\n"
+            + "  \"assets\": [\n"
+            + "    {\n"
+            + "      \"name\": \"Mindustry-steam.jar\",\n"
+            + "      \"uploader\": { \"name\": \"bot\" },\n"
+            + "      \"browser_download_url\": \"https://example.invalid/releases/Mindustry-steam.jar\"\n"
+            + "    },\n"
+            + "    {\n"
+            + "      \"name\": \"Mindustry.jar\",\n"
+            + "      \"browser_download_url\": \"https://example.invalid/releases/Mindustry.jar\"\n"
+            + "    },\n"
+            + "    {\n"
+            + "      \"name\": \"checksums.sha256\",\n"
+            + "      \"browser_download_url\": \"https://example.invalid/releases/checksums.sha256\"\n"
+            + "    }\n"
+            + "  ]\n"
+            + "}\n";
+
+        UpdateManager.ReleaseInfo info = UpdateManager.parseGithubReleaseJson(json);
+        assertEquals("v160.8-multicore.1", info.tagName());
+        assertEquals("https://example.invalid/releases/Mindustry-steam.jar", info.assets().get("Mindustry-steam.jar"));
+        assertEquals("https://example.invalid/releases/Mindustry.jar", info.assets().get("Mindustry.jar"));
+        assertEquals("https://example.invalid/releases/checksums.sha256", info.assets().get("checksums.sha256"));
+    }
+
+    @Test
+    void testSha256Verification(@TempDir Path tempDir) throws Exception{
+        Path jar = tempDir.resolve("Mindustry-steam.jar");
+        Files.write(jar, "hello-mindustry-multicore".getBytes(StandardCharsets.UTF_8));
+        String actualHash = UpdateManager.sha256Hex(jar);
+        assertEquals(64, actualHash.length());
+
+        String validChecksums = actualHash + " *Mindustry-steam.jar\n"
+            + "0000000000000000000000000000000000000000000000000000000000000000  Mindustry.jar\n";
+        assertTrue(UpdateManager.verifySha256(jar, validChecksums, "Mindustry-steam.jar"));
+        assertFalse(UpdateManager.verifySha256(jar, validChecksums, "Mindustry.jar"));
+        assertFalse(UpdateManager.verifySha256(jar, validChecksums, "missing.jar"));
+    }
+
+    @Test
+    void testConfigRoundTrip(@TempDir Path tempDir) throws Exception{
+        Path cfgFile = tempDir.resolve("nested").resolve("launcher.properties");
+
+        LauncherConfig out = new LauncherConfig();
+        out.mode = "steam";
+        out.steamDir = "D:\\Steam\\steamapps\\common\\Mindustry";
+        out.githubRepo = "user/Mindustry";
+        out.installedTag = "v160.8-multicore.1";
+        out.localJarPath = "C:\\Temp\\Mindustry.jar";
+        out.preferPCores = false;
+        out.cachedCpuId = "AMD64:24";
+        out.cachedPCoreMask = "FF";
+        out.autoLaunch = false;
+        out.firstRun = false;
+        out.useSteamSavesWithoutSteam = true;
+        out.save(cfgFile);
+
+        LauncherConfig in = LauncherConfig.load(cfgFile);
+        assertEquals(out.mode, in.mode);
+        assertEquals(out.steamDir, in.steamDir);
+        assertEquals(out.githubRepo, in.githubRepo);
+        assertEquals(out.installedTag, in.installedTag);
+        assertEquals(out.localJarPath, in.localJarPath);
+        assertFalse(in.preferPCores);
+        assertEquals("AMD64:24", in.cachedCpuId);
+        assertEquals("FF", in.cachedPCoreMask);
+        assertFalse(in.autoLaunch);
+        assertFalse(in.firstRun);
+        assertTrue(in.useSteamSavesWithoutSteam);
+    }
+
+    @Test
+    void testBuildLaunchCommandSteamAndAffinity(@TempDir Path tempDir){
+        Path steamDir = tempDir.resolve("Steam Mindustry");
+        Path cacheDir = tempDir.resolve("Cache");
+        Path javaExe = Paths.get("C:\\Program Files\\Java\\bin\\java.exe");
+        Path gameJar = cacheDir.resolve("Mindustry-steam.jar");
+
+        LauncherConfig cfg = new LauncherConfig();
+        cfg.mode = "steam";
+        cfg.steamDir = steamDir.toString();
+        cfg.preferPCores = true;
+
+        ProcessBuilder steamAffinityPb = GameProcessLauncher.buildProcessBuilder(javaExe, gameJar, cfg, cacheDir, "FF", true);
+        assertEquals(steamDir.toFile(), steamAffinityPb.directory());
+        assertEquals("1127400", steamAffinityPb.environment().get("SteamAppId"));
+        assertEquals("1127400", steamAffinityPb.environment().get("SteamGameId"));
+        assertEquals(Arrays.asList(
+            "cmd.exe", "/c", "start", "\"\"", "/b", "/affinity", "FF",
+            javaExe.toString(),
+            "-XX:+ShowCodeDetailsInExceptionMessages",
+            "-XX:ErrorFile=" + steamDir.toAbsolutePath().resolve("saves").resolve("hs_err_pid%p.log"),
+            "-jar",
+            gameJar.toAbsolutePath().toString()
+        ), steamAffinityPb.command());
+
+        cfg.mode = "standalone";
+        ProcessBuilder standalonePb = GameProcessLauncher.buildProcessBuilder(javaExe, gameJar, cfg, cacheDir, "FF", false);
+        assertEquals(cacheDir.toFile(), standalonePb.directory());
+        assertNull(standalonePb.environment().get("SteamAppId"));
+        assertEquals(javaExe.toString(), standalonePb.command().get(0));
+    }
+
+    @Test
+    void testLocalFallbackAndPCoreCache(@TempDir Path tempDir) throws Exception{
+        Path dataDir = tempDir.resolve("data");
+        Path launcherDir = tempDir.resolve("bin");
+        Files.createDirectories(dataDir);
+        Files.createDirectories(launcherDir);
+
+        Path launcherSelf = launcherDir.resolve("Mindustry-MultiCore-Launcher.jar");
+        Files.write(launcherSelf, "launcher".getBytes(StandardCharsets.UTF_8));
+        Path gameJar = launcherDir.resolve("Mindustry.jar");
+        Files.write(gameJar, "game".getBytes(StandardCharsets.UTF_8));
+
+        LauncherConfig cfg = new LauncherConfig();
+        cfg.mode = "steam";
+        cfg.githubRepo = "";
+        Path resolved = UpdateManager.resolveOrUpdateJar(cfg, dataDir, dataDir.resolve("launcher.properties"), launcherDir, null);
+        assertEquals(gameJar, resolved);
+
+        cfg.cachedCpuId = PCoreAffinity.currentCpuKey();
+        cfg.cachedPCoreMask = "CACHED1";
+        cfg.preferPCores = true;
+        if(SteamLocator.isWindows()){
+            assertEquals("CACHED1", PCoreAffinity.resolveMask(cfg, dataDir, null));
+        }
+    }
+
+    @Test
+    void testParseJavaMajorVersion(){
+        assertEquals(8, GameProcessLauncher.parseJavaMajorVersion("1.8.0_511"));
+        assertEquals(17, GameProcessLauncher.parseJavaMajorVersion("17.0.21.1"));
+        assertEquals(21, GameProcessLauncher.parseJavaMajorVersion("21.0.2"));
+        assertEquals(25, GameProcessLauncher.parseJavaMajorVersion("openjdk version \"25.0.1\" 2025-10-21 LTS\nOpenJDK Runtime Environment"));
+        assertEquals(0, GameProcessLauncher.parseJavaMajorVersion("invalid"));
+    }
+
+    @Test
+    void testBuildPatchedMindustryJsonPreservesVanillaFieldsAndAddsArgs(@TempDir Path tempDir) throws Exception{
+        String vanilla = "{\n"
+            + "  \"jrePath\": \"jre\",\n"
+            + "  \"classPath\": [\n"
+            + "    \"jre/desktop.jar\"\n"
+            + "  ],\n"
+            + "  \"mainClass\": \"mindustry.desktop.DesktopLauncher\",\n"
+            + "  \"useZgcIfSupportedOs\": false,\n"
+            + "  \"vmArgs\": [\n"
+            + "    \"-XX:+UseCompactObjectHeaders\"\n"
+            + "  ]\n"
+            + "}\n";
+        Path gameJar = tempDir.resolve("Mindustry.jar");
+        Path target = tempDir.resolve("Mindustry.json");
+        Path backup = tempDir.resolve("backup.bak");
+        Path marker = tempDir.resolve("active.marker");
+        Path pending = tempDir.resolve("pending.properties");
+        Path errLog = tempDir.resolve("saves").resolve("hs_err_pid%p.log");
+
+        String patched = SteamHandoffManager.buildPatchedMindustryJson(
+            vanilla, gameJar, target, backup, marker, pending, errLog, "00FF"
+        );
+
+        assertTrue(patched.contains("\"jrePath\": \"jre\""));
+        assertTrue(patched.contains("\"mainClass\": \"mindustry.desktop.DesktopLauncher\""));
+        assertTrue(patched.contains("\"-XX:+UseCompactObjectHeaders\""));
+        assertTrue(patched.contains(gameJar.toAbsolutePath().normalize().toString().replace("\\", "\\\\")));
+        assertFalse(patched.contains("jre/desktop.jar"));
+        assertTrue(patched.contains("-D" + SteamHandoffManager.PROP_RESTORE_TARGET + "="));
+        assertTrue(patched.contains("-D" + SteamHandoffManager.PROP_RESTORE_BACKUP + "="));
+        assertTrue(patched.contains("-D" + SteamHandoffManager.PROP_RESTORE_MARKER + "="));
+        assertTrue(patched.contains("-D" + SteamHandoffManager.PROP_AFFINITY + "=00FF"));
+    }
+
+    @Test
+    void testSteamHandoffPrepareAcknowledgeAndCancelRestore(@TempDir Path tempDir) throws Exception{
+        Path steamDir = tempDir.resolve("SteamMindustry");
+        Path dataDir = tempDir.resolve("LauncherData");
+        Files.createDirectories(steamDir);
+        Path gameJar = tempDir.resolve("Mindustry.jar");
+        Files.write(gameJar, "jar".getBytes(StandardCharsets.UTF_8));
+
+        String vanilla = "{\n  \"jrePath\": \"jre\",\n  \"classPath\": [\"jre/desktop.jar\"],\n  \"mainClass\": \"mindustry.desktop.DesktopLauncher\",\n  \"vmArgs\": []\n}\n";
+        Path mindustryJson = steamDir.resolve("Mindustry.json");
+        Files.write(mindustryJson, vanilla.getBytes(StandardCharsets.UTF_8));
+
+        SteamHandoffManager.HandoffSession session = SteamHandoffManager.prepareHandoff(steamDir, gameJar, dataDir, "FF");
+        assertFalse(session.isAcknowledged());
+        assertTrue(Files.isRegularFile(session.backupFile()));
+        assertTrue(Files.isRegularFile(session.markerFile()));
+        assertTrue(Files.isRegularFile(session.pendingFile()));
+        // Zero extra files created in steamDir besides saves/
+        assertFalse(Files.exists(steamDir.resolve(SteamHandoffManager.BACKUP_FILE_NAME)));
+
+        String patchedOnDisk = new String(Files.readAllBytes(mindustryJson), StandardCharsets.UTF_8);
+        assertTrue(patchedOnDisk.contains(SteamHandoffManager.PROP_RESTORE_TARGET));
+
+        assertTrue(session.restoreVanillaNow());
+        assertTrue(session.isAcknowledged());
+        assertEquals(vanilla, new String(Files.readAllBytes(mindustryJson), StandardCharsets.UTF_8));
+        assertFalse(Files.exists(session.backupFile()));
+        assertFalse(Files.exists(session.pendingFile()));
+    }
+
+    @Test
+    void testSteamHandoffCrashRecoveryOnStartup(@TempDir Path tempDir) throws Exception{
+        Path steamDir = tempDir.resolve("SteamMindustry");
+        Path dataDir = tempDir.resolve("LauncherData");
+        Files.createDirectories(steamDir);
+        Path gameJar = tempDir.resolve("Mindustry.jar");
+        Files.write(gameJar, "jar".getBytes(StandardCharsets.UTF_8));
+
+        String vanilla = "{\n  \"jrePath\": \"jre\",\n  \"classPath\": [\"jre/desktop.jar\"],\n  \"mainClass\": \"mindustry.desktop.DesktopLauncher\",\n  \"vmArgs\": []\n}\n";
+        Path mindustryJson = steamDir.resolve("Mindustry.json");
+        Files.write(mindustryJson, vanilla.getBytes(StandardCharsets.UTF_8));
+
+        SteamHandoffManager.HandoffSession session = SteamHandoffManager.prepareHandoff(steamDir, gameJar, dataDir, "");
+        assertNotEquals(vanilla, new String(Files.readAllBytes(mindustryJson), StandardCharsets.UTF_8));
+
+        // Simulate launcher restart before DesktopLauncher ran
+        assertTrue(SteamHandoffManager.recoverPendingHandoff(dataDir));
+        assertEquals(vanilla, new String(Files.readAllBytes(mindustryJson), StandardCharsets.UTF_8));
+        assertFalse(Files.exists(session.backupFile()));
+        assertFalse(Files.exists(session.pendingFile()));
+        assertFalse(Files.exists(session.markerFile()));
+    }
+
+    @Test
+    void testBuildNoSteamProcessBuilderIsolatedAndSteamSaves(@TempDir Path tempDir){
+        Path steamDir = tempDir.resolve("Steam Mindustry");
+        Path cacheDir = tempDir.resolve("Cache");
+        Path javaExe = Paths.get("C:\\Program Files\\Java\\bin\\java.exe");
+        Path gameJar = cacheDir.resolve("Mindustry.jar");
+
+        LauncherConfig cfg = new LauncherConfig();
+        cfg.mode = "steam";
+        cfg.steamDir = steamDir.toString();
+        cfg.preferPCores = true;
+
+        ProcessBuilder isolatedPb = GameProcessLauncher.buildNoSteamProcessBuilder(
+            javaExe, gameJar, cfg, cacheDir, "FF", true, false
+        );
+        assertEquals(cacheDir.toFile(), isolatedPb.directory());
+        assertNull(isolatedPb.environment().get("SteamAppId"));
+        assertNull(isolatedPb.environment().get("SteamGameId"));
+        assertTrue(isolatedPb.command().contains("-Dmindustry.nosteam=true"));
+        assertTrue(isolatedPb.command().contains("-Dmindustry.data.dir=" + cacheDir.resolve("saves").toAbsolutePath().normalize()));
+
+        ProcessBuilder steamSavesPb = GameProcessLauncher.buildNoSteamProcessBuilder(
+            javaExe, gameJar, cfg, cacheDir, "FF", false, true
+        );
+        assertEquals(steamDir.toFile(), steamSavesPb.directory());
+        assertNull(steamSavesPb.environment().get("SteamAppId"));
+        assertTrue(steamSavesPb.command().contains("-Dmindustry.nosteam=true"));
+        assertTrue(steamSavesPb.command().contains("-Dmindustry.data.dir=" + steamDir.resolve("saves").toAbsolutePath().normalize()));
+    }
+}

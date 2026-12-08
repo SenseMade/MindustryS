@@ -238,7 +238,7 @@ configure(project(":annotations")){
 }
 
 //compile with java 8 compatibility for everything except the annotation project
-configure(subprojects - project(":annotations") - project(":tests")){
+configure(subprojects - project(":annotations") - project(":tests") - project(":launcher")){
     tasks.withType(JavaCompile){
         options.compilerArgs.addAll(['--release', '17'])
     }

@@ -1,0 +1,26 @@
+apply plugin: "java"
+
+tasks.withType(JavaCompile){
+    options.compilerArgs.addAll(['--release', '8'])
+}
+
+dependencies{
+    testImplementation "org.junit.jupiter:junit-jupiter-api:5.7.1"
+    testRuntimeOnly "org.junit.jupiter:junit-jupiter-engine:5.7.1"
+    testRuntimeOnly "org.junit.platform:junit-platform-launcher"
+}
+
+jar{
+    archiveFileName = 'Mindustry-MultiCore-Launcher.jar'
+    manifest{
+        attributes 'Main-Class': 'mindustry.launcher.MultiCoreLauncher'
+    }
+}
+
+test{
+    useJUnitPlatform()
+    testLogging{
+        exceptionFormat = 'full'
+        showStandardStreams = true
+    }
+}

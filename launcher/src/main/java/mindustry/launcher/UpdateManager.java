@@ -1,0 +1,423 @@
+package mindustry.launcher;
+
+import java.io.*;
+import java.net.*;
+import java.nio.charset.*;
+import java.nio.file.*;
+import java.security.*;
+import java.util.*;
+
+/**
+ * Resolves local cached builds or checks GitHub Releases for newer Mindustry Multi-Core JARs
+ * using pure JDK 8 {@link HttpURLConnection} and SHA-256 verification.
+ */
+public final class UpdateManager{
+    private static final String USER_AGENT = "Mindustry-MultiCore-Launcher/1.0";
+    private static final int MAX_REDIRECTS = 5;
+
+    private UpdateManager(){
+    }
+
+    public static final class ReleaseInfo{
+        private final String tagName;
+        private final Map<String, String> assets;
+
+        public ReleaseInfo(String tagName, Map<String, String> assets){
+            this.tagName = tagName;
+            this.assets = assets;
+        }
+
+        public String tagName(){
+            return tagName;
+        }
+
+        public Map<String, String> assets(){
+            return assets;
+        }
+    }
+
+    public interface ProgressListener{
+        void onProgress(String status, long bytesRead, long totalBytes);
+    }
+
+    public static Path resolveOrUpdateJar(
+        LauncherConfig config,
+        Path dataDir,
+        Path configFile,
+        Path launcherDir,
+        ProgressListener listener
+    ) throws IOException{
+        Files.createDirectories(dataDir);
+        Path fallback = findLocalFallbackJar(config, dataDir, launcherDir);
+
+        String repo = config.githubRepo == null ? "" : config.githubRepo.trim();
+        if(repo.isEmpty()){
+            if(fallback != null){
+                notify(listener, "Ready (" + fallback.getFileName() + ")", 1, 1);
+                return fallback;
+            }
+            throw new IOException("No Mindustry JAR found locally. Place Mindustry.jar next to the launcher or configure a GitHub repo.");
+        }
+
+        try{
+            notify(listener, "Checking " + repo + " for updates...", -1, -1);
+            ReleaseInfo release = fetchLatestRelease(repo);
+            String desiredAsset = config.targetAssetName();
+            String assetName = release.assets().containsKey(desiredAsset) ? desiredAsset
+                : (release.assets().containsKey("Mindustry.jar") ? "Mindustry.jar" : null);
+
+            if(assetName == null){
+                if(fallback != null){
+                    notify(listener, "Release missing JAR asset; using local build.", 1, 1);
+                    return fallback;
+                }
+                throw new IOException("Latest release '" + release.tagName() + "' does not contain " + desiredAsset + " or Mindustry.jar.");
+            }
+
+            Path cachedJar = dataDir.resolve(assetName);
+            boolean upToDate = release.tagName() != null
+                && release.tagName().equals(config.installedTag)
+                && Files.isRegularFile(cachedJar);
+
+            if(upToDate){
+                notify(listener, "Up to date (" + release.tagName() + ")", 1, 1);
+                return cachedJar;
+            }
+
+            String downloadUrl = release.assets().get(assetName);
+            Path partFile = dataDir.resolve(assetName + ".part");
+            downloadFile(downloadUrl, partFile, "Downloading " + assetName + " (" + release.tagName() + ")...", listener);
+
+            String checksumUrl = release.assets().get("checksums.sha256");
+            if(checksumUrl != null){
+                notify(listener, "Verifying SHA-256 checksum...", -1, -1);
+                String checksumsText = fetchText(checksumUrl, null);
+                if(!verifySha256(partFile, checksumsText, assetName)){
+                    Files.deleteIfExists(partFile);
+                    throw new IOException("SHA-256 checksum mismatch for " + assetName);
+                }
+            }
+
+            Files.move(partFile, cachedJar, StandardCopyOption.REPLACE_EXISTING);
+            config.installedTag = release.tagName() == null ? "" : release.tagName();
+            if(configFile != null){
+                config.save(configFile);
+            }
+            notify(listener, "Updated to " + config.installedTag, 1, 1);
+            return cachedJar;
+        }catch(IOException e){
+            if(fallback != null){
+                notify(listener, "Offline / update check skipped; using local build.", 1, 1);
+                return fallback;
+            }
+            throw e;
+        }
+    }
+
+    static Path findLocalFallbackJar(LauncherConfig config, Path dataDir, Path launcherDir){
+        if(config.localJarPath != null && !config.localJarPath.trim().isEmpty()){
+            Path custom = Paths.get(config.localJarPath.trim());
+            if(isGameJar(custom)) return custom;
+        }
+        Path cachedTarget = config.cachedGameJar(dataDir);
+        if(isGameJar(cachedTarget)) return cachedTarget;
+
+        Path cachedGeneric = dataDir.resolve("Mindustry.jar");
+        if(isGameJar(cachedGeneric)) return cachedGeneric;
+
+        if(launcherDir != null){
+            Path adjTarget = launcherDir.resolve(config.targetAssetName());
+            if(isGameJar(adjTarget)) return adjTarget;
+
+            Path adjGeneric = launcherDir.resolve("Mindustry.jar");
+            if(isGameJar(adjGeneric)) return adjGeneric;
+        }
+        return null;
+    }
+
+    private static boolean isGameJar(Path path){
+        return path != null
+            && Files.isRegularFile(path)
+            && !"Mindustry-MultiCore-Launcher.jar".equalsIgnoreCase(path.getFileName().toString());
+    }
+
+    private static void notify(ProgressListener listener, String status, long read, long total){
+        if(listener != null){
+            listener.onProgress(status, read, total);
+        }
+    }
+
+    private static ReleaseInfo fetchLatestRelease(String repo) throws IOException{
+        String json = fetchText("https://api.github.com/repos/" + repo + "/releases/latest", "application/vnd.github+json");
+        return parseGithubReleaseJson(json);
+    }
+
+    private static String fetchText(String url, String accept) throws IOException{
+        HttpURLConnection conn = openWithRedirects(url, accept, 5000);
+        try(InputStream in = conn.getInputStream()){
+            return SteamLocator.readAllUtf8(in);
+        }finally{
+            conn.disconnect();
+        }
+    }
+
+    private static void downloadFile(String url, Path dest, String status, ProgressListener listener) throws IOException{
+        HttpURLConnection conn = openWithRedirects(url, null, 180000);
+        long total = conn.getContentLengthLong();
+        byte[] buf = new byte[16384];
+        long readTotal = 0;
+        try(InputStream in = conn.getInputStream(); OutputStream out = Files.newOutputStream(dest)){
+            int n;
+            while((n = in.read(buf)) >= 0){
+                out.write(buf, 0, n);
+                readTotal += n;
+                notify(listener, status, readTotal, total);
+            }
+        }finally{
+            conn.disconnect();
+        }
+    }
+
+    private static HttpURLConnection openWithRedirects(String urlStr, String accept, int readTimeoutMs) throws IOException{
+        String current = urlStr;
+        for(int hop = 0; hop <= MAX_REDIRECTS; hop++){
+            URL url = new URL(current);
+            HttpURLConnection conn = (HttpURLConnection)url.openConnection();
+            conn.setInstanceFollowRedirects(false);
+            conn.setConnectTimeout(3000);
+            conn.setReadTimeout(readTimeoutMs);
+            conn.setRequestProperty("User-Agent", USER_AGENT);
+            if(accept != null){
+                conn.setRequestProperty("Accept", accept);
+            }
+            int code = conn.getResponseCode();
+            if(code == 301 || code == 302 || code == 303 || code == 307 || code == 308){
+                String loc = conn.getHeaderField("Location");
+                conn.disconnect();
+                if(loc == null || loc.trim().isEmpty()){
+                    throw new IOException("Redirect without Location header (HTTP " + code + ")");
+                }
+                current = new URL(url, loc).toString();
+                continue;
+            }
+            if(code < 200 || code >= 300){
+                conn.disconnect();
+                throw new IOException("HTTP " + code + " fetching " + urlStr);
+            }
+            return conn;
+        }
+        throw new IOException("Too many redirects fetching " + urlStr);
+    }
+
+    public static String sha256Hex(Path file) throws IOException{
+        try{
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            byte[] buf = new byte[16384];
+            try(InputStream in = Files.newInputStream(file)){
+                int n;
+                while((n = in.read(buf)) >= 0){
+                    md.update(buf, 0, n);
+                }
+            }
+            byte[] digest = md.digest();
+            StringBuilder sb = new StringBuilder(digest.length * 2);
+            for(byte b : digest){
+                sb.append(Character.forDigit((b >> 4) & 0xF, 16));
+                sb.append(Character.forDigit(b & 0xF, 16));
+            }
+            return sb.toString();
+        }catch(NoSuchAlgorithmException e){
+            throw new IllegalStateException(e);
+        }
+    }
+
+    public static boolean verifySha256(Path file, String checksumsText, String assetName) throws IOException{
+        if(checksumsText == null || assetName == null) return false;
+        String expected = null;
+        for(String line : checksumsText.split("\\r?\\n")){
+            String trimmed = line.trim();
+            if(trimmed.isEmpty()) continue;
+            String[] parts = trimmed.split("\\s+");
+            if(parts.length >= 2){
+                String hash = parts[0].trim();
+                String name = parts[parts.length - 1].trim();
+                if(name.startsWith("*")) name = name.substring(1);
+                int slash = Math.max(name.lastIndexOf('/'), name.lastIndexOf('\\'));
+                if(slash >= 0) name = name.substring(slash + 1);
+                if(assetName.equals(name)){
+                    expected = hash;
+                    break;
+                }
+            }
+        }
+        if(expected == null || expected.length() != 64) return false;
+        return expected.equalsIgnoreCase(sha256Hex(file));
+    }
+
+    public static ReleaseInfo parseGithubReleaseJson(String json){
+        if(json == null || json.trim().isEmpty()){
+            return new ReleaseInfo("", Collections.<String, String>emptyMap());
+        }
+        Object parsed = new JsonScanner(json).parseValue();
+        if(!(parsed instanceof Map<?, ?>)){
+            return new ReleaseInfo("", Collections.<String, String>emptyMap());
+        }
+        Map<?, ?> root = (Map<?, ?>)parsed;
+        Object tagObj = root.get("tag_name");
+        String tag = tagObj instanceof String ? (String)tagObj : "";
+        Map<String, String> assets = new LinkedHashMap<>();
+        Object assetsObj = root.get("assets");
+        if(assetsObj instanceof List<?>){
+            for(Object item : (List<?>)assetsObj){
+                if(item instanceof Map<?, ?>){
+                    Map<?, ?> assetMap = (Map<?, ?>)item;
+                    Object nameObj = assetMap.get("name");
+                    Object urlObj = assetMap.get("browser_download_url");
+                    if(nameObj instanceof String && urlObj instanceof String){
+                        assets.put((String)nameObj, (String)urlObj);
+                    }
+                }
+            }
+        }
+        return new ReleaseInfo(tag, assets);
+    }
+
+    private static final class JsonScanner{
+        private final String src;
+        private int pos;
+
+        JsonScanner(String src){
+            this.src = src;
+        }
+
+        Object parseValue(){
+            skipWs();
+            if(pos >= src.length()) return null;
+            char c = src.charAt(pos);
+            switch(c){
+                case '{': return parseObject();
+                case '[': return parseArray();
+                case '"': return parseString();
+                case 't':
+                case 'f':
+                case 'n': return parseLiteral();
+                default: return parseNumber();
+            }
+        }
+
+        private Map<String, Object> parseObject(){
+            pos++; // '{'
+            Map<String, Object> map = new LinkedHashMap<>();
+            skipWs();
+            if(pos < src.length() && src.charAt(pos) == '}'){
+                pos++;
+                return map;
+            }
+            while(pos < src.length()){
+                skipWs();
+                if(pos >= src.length() || src.charAt(pos) != '"') break;
+                String key = parseString();
+                skipWs();
+                if(pos < src.length() && src.charAt(pos) == ':') pos++;
+                Object val = parseValue();
+                map.put(key, val);
+                skipWs();
+                if(pos < src.length() && src.charAt(pos) == ','){
+                    pos++;
+                }else if(pos < src.length() && src.charAt(pos) == '}'){
+                    pos++;
+                    break;
+                }else{
+                    break;
+                }
+            }
+            return map;
+        }
+
+        private List<Object> parseArray(){
+            pos++; // '['
+            List<Object> list = new ArrayList<>();
+            skipWs();
+            if(pos < src.length() && src.charAt(pos) == ']'){
+                pos++;
+                return list;
+            }
+            while(pos < src.length()){
+                list.add(parseValue());
+                skipWs();
+                if(pos < src.length() && src.charAt(pos) == ','){
+                    pos++;
+                }else if(pos < src.length() && src.charAt(pos) == ']'){
+                    pos++;
+                    break;
+                }else{
+                    break;
+                }
+            }
+            return list;
+        }
+
+        private String parseString(){
+            pos++; // '"'
+            StringBuilder sb = new StringBuilder();
+            while(pos < src.length()){
+                char c = src.charAt(pos++);
+                if(c == '"') return sb.toString();
+                if(c == '\\' && pos < src.length()){
+                    char esc = src.charAt(pos++);
+                    switch(esc){
+                        case '"':
+                        case '\\':
+                        case '/': sb.append(esc); break;
+                        case 'b': sb.append('\b'); break;
+                        case 'f': sb.append('\f'); break;
+                        case 'n': sb.append('\n'); break;
+                        case 'r': sb.append('\r'); break;
+                        case 't': sb.append('\t'); break;
+                        case 'u':
+                            if(pos + 4 <= src.length()){
+                                sb.append((char)Integer.parseInt(src.substring(pos, pos + 4), 16));
+                                pos += 4;
+                            }
+                            break;
+                        default: sb.append(esc); break;
+                    }
+                }else{
+                    sb.append(c);
+                }
+            }
+            return sb.toString();
+        }
+
+        private Object parseLiteral(){
+            if(src.startsWith("true", pos)){ pos += 4; return Boolean.TRUE; }
+            if(src.startsWith("false", pos)){ pos += 5; return Boolean.FALSE; }
+            if(src.startsWith("null", pos)){ pos += 4; return null; }
+            return null;
+        }
+
+        private String parseNumber(){
+            int start = pos;
+            while(pos < src.length()){
+                char c = src.charAt(pos);
+                if((c >= '0' && c <= '9') || c == '-' || c == '+' || c == '.' || c == 'e' || c == 'E'){
+                    pos++;
+                }else{
+                    break;
+                }
+            }
+            return src.substring(start, pos);
+        }
+
+        private void skipWs(){
+            while(pos < src.length()){
+                char c = src.charAt(pos);
+                if(c == ' ' || c == '\t' || c == '\n' || c == '\r'){
+                    pos++;
+                }else{
+                    break;
+                }
+            }
+        }
+    }
+}
