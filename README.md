@@ -76,12 +76,12 @@ Every QoL feature below can be toggled individually under **Settings → Mindust
 
 ## Benchmarks
 
-Headless simulation across 8 worker threads:
+Headless simulation (MindustryS with P-core affinity enabled vs. default vanilla):
 
 | Scenario | Vanilla | MindustryS | Speedup |
 | :--- | :---: | :---: | :---: |
-| **Standard Heavy** (~1,900 buildings, 800 turrets, 1,600 units) | `14.08 ms/tick` | `6.14 ms/tick` | **2.29x faster** |
-| **Mega Late-Game** (~5,500 buildings, 1,600 turrets, 2,400 units) | `15.13 ms/tick` | `7.11 ms/tick` | **2.13x faster** |
+| **Standard Heavy** (~1,900 buildings, 800 turrets, 1,600 units) | `6.08 ms/tick` | `3.08 ms/tick` | **1.97x faster** |
+| **Mega Late-Game** (~5,500 buildings, 1,600 turrets, 2,400 units) | `6.63 ms/tick` | `2.80 ms/tick` | **2.37x faster** |
 
 In heavy-base rendering (~2,600 visible blocks), MindustryS averages **~2.18 ms/frame** with roughly **80% fewer fallback draw calls** on OpenGL 3.3+ GPUs.
 
