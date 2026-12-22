@@ -188,7 +188,7 @@ public class Renderer implements ApplicationListener{
         drawStatus = settings.getBool("blockstatus");
         enableEffects = settings.getBool("effects");
         drawDisplays = !settings.getBool("hidedisplays");
-        ForkQoL.syncFromSettings();
+        ForkQoL.syncFromSettingsThrottled(Time.delta / 60f);
         maxZoomInGame = settings.getFloat("maxzoomingamemultiplier", 1) * maxZoom * ForkQoL.maxZoomMult;
         minZoomInGame = (minZoom / settings.getFloat("minzoomingamemultiplier", 1)) * ForkQoL.minZoomMult;
         drawLight = settings.getBool("drawlight", true);
@@ -290,6 +290,7 @@ public class Renderer implements ApplicationListener{
     @Override
     public void dispose(){
         instanced.dispose();
+        if(overlays != null) overlays.dispose();
         Events.fire(new DisposeEvent());
     }
 
@@ -506,10 +507,6 @@ public class Renderer implements ApplicationListener{
             DebugCollisionRenderer.draw();
         }
 
-        if(!disableUI){
-            overlays.drawStampSpectatedHighlight();
-        }
-
         Draw.reset();
         instanced.endFrame();
         if(MultiCoreConfig.profileRender){
@@ -524,6 +521,12 @@ public class Renderer implements ApplicationListener{
         }else{
             Draw.flush();
             Draw.sort(false);
+        }
+
+        if(!disableUI){
+            Draw.proj(camera);
+            overlays.drawStickerSpectatedHighlight();
+            Draw.flush();
         }
 
         Events.fire(Trigger.postDraw);

@@ -12,6 +12,7 @@ import arc.util.*;
 import arc.util.io.*;
 import mindustry.annotations.Annotations.*;
 import mindustry.content.*;
+import mindustry.core.*;
 import mindustry.entities.*;
 import mindustry.game.EventType.*;
 import mindustry.game.*;
@@ -154,12 +155,24 @@ public class ForceProjector extends Block{
     public void drawPlace(int x, int y, int rotation, boolean valid){
         super.drawPlace(x, y, rotation, valid);
 
+        float wx = x * tilesize + offset, wy = y * tilesize + offset;
+        Color boostColor = ForkQoL.placeItemRanges ? ForkQoL.projectorBoostColor(this) : null;
+        if(boostColor != null){
+            float boostedRadius = radius + phaseRadiusBoost;
+            Draw.color(Pal.gray);
+            Lines.stroke(3f);
+            Lines.poly(wx, wy, sides, boostedRadius, shieldRotation);
+            Draw.color(boostColor);
+            Lines.stroke(1f);
+            Lines.poly(wx, wy, sides, boostedRadius, shieldRotation);
+        }
+
         Draw.color(Pal.gray);
         Lines.stroke(3f);
-        Lines.poly(x * tilesize + offset, y * tilesize + offset, sides, radius, shieldRotation);
+        Lines.poly(wx, wy, sides, radius, shieldRotation);
         Draw.color(player.team().color);
         Lines.stroke(1f);
-        Lines.poly(x * tilesize + offset, y * tilesize + offset, sides, radius, shieldRotation);
+        Lines.poly(wx, wy, sides, radius, shieldRotation);
         Draw.color();
     }
 

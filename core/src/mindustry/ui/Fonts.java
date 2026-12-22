@@ -34,7 +34,7 @@ public class Fonts{
     private static ObjectMap<String, String> stringIcons = new ObjectMap<>();
     private static ObjectMap<String, TextureRegion> largeIcons = new ObjectMap<>();
 
-    public static Font def, outline, icon, iconLarge, tech, logic, monospace;
+    public static Font def, outline, small, smallOutline, icon, iconLarge, tech, logic, monospace;
 
     public static int getUnicode(String content){
         return unicodeIcons.get(content, 0);
@@ -66,6 +66,21 @@ public class Fonts{
         FreeTypeFontParameter param = fontParameter();
 
         Core.assets.load("default", Font.class, new FreeTypeFontLoaderParameter(mainFont, param)).loaded = f -> Fonts.def = f;
+
+        Core.assets.load("small", Font.class, new FreeTypeFontLoaderParameter(mainFont, new FreeTypeFontParameter(){{
+            size = 14;
+            shadowColor = Color.darkGray;
+            shadowOffsetY = 1;
+            hinting = Hinting.autoFull;
+            incremental = true;
+        }})).loaded = f -> Fonts.small = f;
+
+        Core.assets.load("smallOutline", Font.class, new FreeTypeFontLoaderParameter(mainFont, new FreeTypeFontParameter(){{
+            size = 14;
+            borderColor = Color.darkGray;
+            hinting = Hinting.autoFull;
+            incremental = true;
+        }})).loaded = f -> Fonts.smallOutline = f;
 
         Core.assets.load("monospace", Font.class, new FreeTypeFontLoaderParameter("fonts/monospace.woff", new FreeTypeFontParameter(){{
             size = 16;
@@ -115,6 +130,23 @@ public class Fonts{
                 borderColor = Color.darkGray;
                 characters = "\u0000 ";
             }})).loaded = f -> Fonts.outline.data.setOverride(f.data);
+
+            Core.assets.load("font_jp_small", Font.class, new FreeTypeFontLoaderParameter("fonts/font_jp.woff", new FreeTypeFontParameter(){{
+                size = 14;
+                incremental = true;
+                shadowColor = Color.darkGray;
+                shadowOffsetY = 1;
+                hinting = Hinting.autoFull;
+                characters = "\u0000 ";
+            }})).loaded = f -> Fonts.small.data.setOverride(f.data);
+
+            Core.assets.load("font_jp_small_outline", Font.class, new FreeTypeFontLoaderParameter("fonts/font_jp.woff", new FreeTypeFontParameter(){{
+                size = 14;
+                incremental = true;
+                borderColor = Color.darkGray;
+                hinting = Hinting.autoFull;
+                characters = "\u0000 ";
+            }})).loaded = f -> Fonts.smallOutline.data.setOverride(f.data);
         }
     }
 
@@ -135,12 +167,19 @@ public class Fonts{
     }
 
     public static void registerIcon(String name, String regionName, int ch, TextureRegion region){
-        int size = (int)(Fonts.def.getData().lineHeight/Fonts.def.getData().scaleY);
-
         unicodeIcons.put(name, ch);
         stringIcons.put(name, ((char)ch) + "");
         unicodeToName.put(ch, regionName);
 
+        registerIconForFont(Fonts.def, ch, region);
+        registerIconForFont(Fonts.outline, ch, region);
+        registerIconForFont(Fonts.small, ch, region);
+        registerIconForFont(Fonts.smallOutline, ch, region);
+    }
+
+    private static void registerIconForFont(@Nullable Font font, int ch, TextureRegion region){
+        if(font == null) return;
+        int size = (int)(font.getData().lineHeight / font.getData().scaleY);
         Vec2 out = Scaling.fit.apply(region.width, region.height, size, size);
 
         Glyph glyph = new Glyph();
@@ -159,8 +198,7 @@ public class Fonts{
         glyph.kerning = null;
         glyph.fixedWidth = true;
         glyph.page = 0;
-        Fonts.def.getData().setGlyph(ch, glyph);
-        Fonts.outline.getData().setGlyph(ch, glyph);
+        font.getData().setGlyph(ch, glyph);
     }
 
     public static void loadContentIcons(){
@@ -245,7 +283,10 @@ public class Fonts{
 
             @Override
             public Font loadSync(AssetManager manager, String fileName, Fi file, FreeTypeFontLoaderParameter parameter){
-                if(fileName.endsWith("outline")){
+                if(fileName.equals("smallOutline") || fileName.endsWith("small_outline")){
+                    parameter.fontParameters.borderWidth = Math.max(1f, Scl.scl(1f));
+                    parameter.fontParameters.spaceX -= Math.round(parameter.fontParameters.borderWidth);
+                }else if(fileName.endsWith("outline")){
                     parameter.fontParameters.borderWidth = Scl.scl(2f);
                     parameter.fontParameters.spaceX -= parameter.fontParameters.borderWidth;
                 }

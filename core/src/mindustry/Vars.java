@@ -236,6 +236,8 @@ public class Vars implements Loadable{
     public static Fi tmpDirectory;
     /** data subdirectory used for saves */
     public static Fi saveDirectory;
+    /** data subdirectory used for auto-save snapshots */
+    public static Fi snapshotDirectory;
     /** data subdirectory used for mods */
     public static Fi modDirectory;
     /** data subdirectory used for schematics */
@@ -339,6 +341,7 @@ public class Vars implements Loadable{
         customMapDirectory = dataDirectory.child("maps/");
         mapPreviewDirectory = dataDirectory.child("previews/");
         saveDirectory = dataDirectory.child("saves/");
+        snapshotDirectory = dataDirectory.child("snapshots/");
         tmpDirectory = dataDirectory.child("tmp/");
         modDirectory = dataDirectory.child("mods/");
         assetCacheDirectory = dataDirectory.child("assetCache");

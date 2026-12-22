@@ -168,7 +168,8 @@ public class LoadDialog extends BaseDialog{
                 meta.left().top();
                 meta.defaults().padBottom(-2).left().width(280f);
                 meta.row();
-                meta.labelWrap(Core.bundle.format("save.map", color + (slot.getMap() == null ? Core.bundle.get("unknown") : slot.getMap().name())));
+                String mapName = slot.getMap() != null ? slot.getMap().name() : slot.meta.tags.get("mapname", "");
+                meta.labelWrap(Core.bundle.format("save.map", color + (mapName == null || mapName.isEmpty() ? Core.bundle.get("unknown") : mapName)));
                 meta.row();
                 meta.labelWrap(slot.mode().toString() + " /" + color + " " + Core.bundle.format("save.wave", color + slot.getWave()));
                 meta.row();
@@ -227,11 +228,34 @@ public class LoadDialog extends BaseDialog{
                 hide();
                 ui.paused.hide();
                 try{
+                    boolean wasClient = net.client();
+                    boolean wasNet = net.active();
+
+                    if(state.isCampaign() && !wasClient && !state.gameOver && !disableSave && control.saves.getCurrent() != null && control.saves.getCurrent().isSector()){
+                        try{
+                            control.saves.getCurrent().save();
+                        }catch(Throwable t){
+                            Log.err(t);
+                        }
+                    }
+
                     net.reset();
+
+                    if(wasClient){
+                        player.admin = false;
+                        player.name = Core.settings.getString("name");
+                        player.color.set(Core.settings.getInt("color-0"));
+                        if(ui.chatfrag != null) ui.chatfrag.clearMessages();
+                    }
+
                     slot.load();
                     state.rules.editor = false;
                     state.rules.sector = null;
                     state.set(State.playing);
+
+                    if(wasNet){
+                        platform.updateRPC();
+                    }
 
                     var missing = state.data.getMissingAssets();
                     if(missing.size > 0){

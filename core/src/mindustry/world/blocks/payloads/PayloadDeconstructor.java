@@ -7,6 +7,7 @@ import arc.math.*;
 import arc.util.*;
 import arc.util.io.*;
 import mindustry.content.*;
+import mindustry.core.*;
 import mindustry.ctype.*;
 import mindustry.entities.*;
 import mindustry.gen.*;
@@ -50,7 +51,11 @@ public class PayloadDeconstructor extends PayloadBlock{
         super.setBars();
 
         addBar("progress", (PayloadDeconstructorBuild e) -> new Bar(
-            () -> Core.bundle.format("bar.progress", Strings.autoFixed(e.progress * 100f, 0)),
+            () -> {
+                float rate = deconstructSpeed * e.efficiency * e.timeScale() * 60f;
+                float rem = (e.deconstructing != null && rate > 0.001f && e.progress < 1f) ? (((1f - e.progress) * e.deconstructing.buildTime()) / rate) : Float.NaN;
+                return ForkQoL.formatProgressBarText(e.progress, rem);
+            },
             () -> Pal.ammo,
             () -> e.progress
         ));

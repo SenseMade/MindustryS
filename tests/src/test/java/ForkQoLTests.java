@@ -1,5 +1,6 @@
 import arc.*;
 import arc.struct.*;
+import arc.util.*;
 import mindustry.*;
 import mindustry.audio.*;
 import mindustry.content.*;
@@ -9,6 +10,7 @@ import mindustry.graphics.*;
 import mindustry.mod.*;
 import mindustry.type.*;
 import mindustry.ui.*;
+import mindustry.ui.fragments.*;
 import org.junit.jupiter.api.*;
 
 import java.util.concurrent.*;
@@ -126,7 +128,6 @@ public class ForkQoLTests{
         ForkQoL.logicVarFontScale = 1.25f;
         ForkQoL.damagePopup = true;
         ForkQoL.coreItemRates = true;
-        ForkQoL.wavePreview = true;
         ForkQoL.consumeItemBars = true;
         ForkQoL.liquidBarDetails = true;
         ForkQoL.compactPowerDisplay = true;
@@ -135,6 +136,7 @@ public class ForkQoLTests{
         ForkQoL.flashTaskbarOnEnd = true;
         ForkQoL.buildingHealthBarNumbers = true;
         ForkQoL.hideDecorativeBlocks = true;
+        ForkQoL.placeItemRanges = true;
 
         try{
             ForkQoL.resetDefaults();
@@ -154,7 +156,6 @@ public class ForkQoLTests{
             assertFalse(ForkQoL.damagePopup);
             assertEquals(10f, ForkQoL.damagePopupMin, 1e-5f);
             assertFalse(ForkQoL.coreItemRates);
-            assertFalse(ForkQoL.wavePreview);
             assertFalse(ForkQoL.consumeItemBars);
             assertFalse(ForkQoL.liquidBarDetails);
             assertFalse(ForkQoL.compactPowerDisplay);
@@ -164,6 +165,8 @@ public class ForkQoLTests{
             assertFalse(ForkQoL.buildingHealthBarNumbers);
             assertFalse(ForkQoL.unitItemBar);
             assertFalse(ForkQoL.hideDecorativeBlocks);
+            assertFalse(ForkQoL.placeItemRanges);
+            assertFalse(ForkQoL.multiWaveSkip);
             assertFalse(ForkQoL.hasAnyWorldOverlay());
         }finally{
             // Restore default settings keys cleanly so user preferences aren't altered
@@ -178,7 +181,6 @@ public class ForkQoLTests{
             ForkQoL.logicVarFontScale = 1.0f;
             ForkQoL.damagePopup = true;
             ForkQoL.coreItemRates = true;
-            ForkQoL.wavePreview = true;
             ForkQoL.consumeItemBars = true;
             ForkQoL.liquidBarDetails = true;
             ForkQoL.compactPowerDisplay = true;
@@ -188,6 +190,8 @@ public class ForkQoLTests{
             ForkQoL.buildingHealthBarNumbers = true;
             ForkQoL.unitItemBar = true;
             ForkQoL.hideDecorativeBlocks = false;
+            ForkQoL.placeItemRanges = true;
+            ForkQoL.multiWaveSkip = true;
         }
     }
 
@@ -915,17 +919,24 @@ public class ForkQoLTests{
             assertTrue(ForkQoL.canInspectUnit(enemyUnit, Team.sharded));
             assertFalse(ForkQoL.shouldDrawEnemyUnitRange(allyUnit, Team.sharded));
             assertTrue(ForkQoL.shouldDrawEnemyUnitRange(enemyUnit, Team.sharded));
+            assertTrue(ForkQoL.shouldDrawHoveredUnitRange(allyUnit, Team.sharded));
+            assertTrue(ForkQoL.shouldDrawHoveredUnitRange(enemyUnit, Team.sharded));
+            assertFalse(ForkQoL.shouldDrawHoveredUnitRange(null, Team.sharded));
 
             ForkQoL.enemyHoverInfo = false;
             assertTrue(ForkQoL.canInspectUnit(allyUnit, Team.sharded));
             assertFalse(ForkQoL.canInspectUnit(enemyUnit, Team.sharded));
             assertFalse(ForkQoL.shouldDrawEnemyUnitRange(enemyUnit, Team.sharded));
+            assertTrue(ForkQoL.shouldDrawHoveredUnitRange(allyUnit, Team.sharded));
+            assertFalse(ForkQoL.shouldDrawHoveredUnitRange(enemyUnit, Team.sharded));
 
             ForkQoL.enemyHoverInfo = true;
             Vars.state.rules.fog = true;
             Vars.fogControl.resetFog();
             assertFalse(ForkQoL.canInspectUnit(enemyUnit, Team.sharded));
             assertFalse(ForkQoL.shouldDrawEnemyUnitRange(enemyUnit, Team.sharded));
+            assertTrue(ForkQoL.shouldDrawHoveredUnitRange(allyUnit, Team.sharded));
+            assertFalse(ForkQoL.shouldDrawHoveredUnitRange(enemyUnit, Team.sharded));
 
             // 3. Team name color helper (both player & enemy teams when enabled, white when disabled)
             ForkQoL.enemyHoverInfo = true;
@@ -1251,6 +1262,8 @@ public class ForkQoLTests{
             // 4. Lock lifecycle & permanent greyscale/lost on destruction
             fragment.lockTarget(build);
             assertEquals(build, fragment.lockedTarget());
+            assertEquals(9f, mindustry.ui.fragments.PlacementFragment.heldStickerCornerGap(5f, 4f), 1e-5f);
+            assertTrue(mindustry.ui.fragments.PlacementFragment.heldStickerCornerGap(5f, 4f) > 5f);
             assertFalse(fragment.isLockedLost());
 
             Vars.world.tile(4, 4).setAir();
@@ -1268,9 +1281,9 @@ public class ForkQoLTests{
             fragment.clearLock();
             assertNull(fragment.lockedTarget());
             assertFalse(fragment.isLockedLost());
-            assertNull(fragment.stampSpectatedTarget());
+            assertNull(fragment.stickerSpectatedTarget());
 
-            // 5. Stamp spectate / focus highlight tracking
+            // 5. Sticker spectate / focus highlight tracking
             if(Vars.control != null && Vars.control.input != null){
                 var prevCamera = Core.camera;
                 if(Core.camera == null){
@@ -1281,27 +1294,27 @@ public class ForkQoLTests{
                     var b2 = Vars.world.tile(6, 6).build;
                     fragment.lockTarget(b2);
                     fragment.focusLockedTarget();
-                    assertEquals(b2, fragment.stampSpectatedTarget());
+                    assertEquals(b2, fragment.stickerSpectatedTarget());
 
                     // Moving camera away from building clears building highlight
                     Core.camera.position.add(32f, 0f);
-                    assertNull(fragment.stampSpectatedTarget());
+                    assertNull(fragment.stickerSpectatedTarget());
 
                     // Focusing locked unit starts spectating & highlights unit
                     var u2 = UnitTypes.dagger.spawn(Team.sharded, 112f, 112f);
                     mindustry.gen.Groups.updatePooling();
                     fragment.lockTarget(u2);
                     fragment.focusLockedTarget();
-                    assertEquals(u2, fragment.stampSpectatedTarget());
+                    assertEquals(u2, fragment.stickerSpectatedTarget());
                     assertEquals(u2, Vars.control.input.spectating);
 
                     // Clearing spectating clears highlight; clearLock also clears spectating
                     Vars.control.input.spectating = null;
-                    assertNull(fragment.stampSpectatedTarget());
+                    assertNull(fragment.stickerSpectatedTarget());
                     fragment.focusLockedTarget();
-                    assertEquals(u2, fragment.stampSpectatedTarget());
+                    assertEquals(u2, fragment.stickerSpectatedTarget());
                     fragment.clearLock();
-                    assertNull(fragment.stampSpectatedTarget());
+                    assertNull(fragment.stickerSpectatedTarget());
                     assertNull(Vars.control.input.spectating);
                 }finally{
                     Core.camera = prevCamera;
@@ -1522,7 +1535,7 @@ public class ForkQoLTests{
             assertFalse(mindustry.ui.fragments.PlacementFragment.canFocusProcessor(enemyProc, Team.sharded, true));
             Vars.state.rules.fog = false;
 
-            // Jumping to processor keeps stamped target, pans camera, and highlights processor
+            // Jumping to processor keeps stickered target, pans camera, and highlights processor
             if(Vars.control != null && Vars.control.input != null){
                 var unit = UnitTypes.dagger.spawn(Team.sharded, 32f, 32f);
                 mindustry.gen.Groups.updatePooling();
@@ -1532,7 +1545,7 @@ public class ForkQoLTests{
                 assertFalse(mindustry.ui.fragments.PlacementFragment.isTargetHeaderInteractive(fragment, proc));
                 assertTrue(fragment.focusProcessor(proc));
                 assertEquals(unit, fragment.lockedTarget());
-                assertEquals(proc, fragment.stampSpectatedTarget());
+                assertEquals(proc, fragment.stickerSpectatedTarget());
                 assertEquals(proc.x, Core.camera.position.x, 0.01f);
                 assertEquals(proc.y, Core.camera.position.y, 0.01f);
 
@@ -1540,14 +1553,14 @@ public class ForkQoLTests{
                 assertFalse(mindustry.ui.fragments.PlacementFragment.isCameraAwayFrom(proc.x + 6f, proc.y - 4f, 6f, -4f, proc.x, proc.y));
                 assertTrue(mindustry.ui.fragments.PlacementFragment.isCameraAwayFrom(proc.x + 32f, proc.y, 0f, 0f, proc.x, proc.y));
 
-                // Moving camera away clears processor highlight but keeps unit stamped
+                // Moving camera away clears processor highlight but keeps unit stickered
                 Core.camera.position.add(32f, 0f);
-                assertNull(fragment.stampSpectatedTarget());
+                assertNull(fragment.stickerSpectatedTarget());
                 assertEquals(unit, fragment.lockedTarget());
 
-                // Clicking stamp body focuses unit again
+                // Clicking sticker body focuses unit again
                 fragment.focusLockedTarget();
-                assertEquals(unit, fragment.stampSpectatedTarget());
+                assertEquals(unit, fragment.stickerSpectatedTarget());
             }
         }finally{
             fragment.clearLock();
@@ -1658,7 +1671,7 @@ public class ForkQoLTests{
             }catch(java.io.IOException e){
                 throw new RuntimeException(e);
             }
-            assertEquals("Fork QoL", props.getProperty("category.fork_qol.name"));
+            assertEquals("MindustryS", props.getProperty("category.fork_qol.name"));
             assertNotNull(props.getProperty("keybind.lock_info.name"));
             assertNotNull(props.getProperty("keybind.quick_lock_info.name"));
 
@@ -1698,6 +1711,8 @@ public class ForkQoLTests{
             assertTrue(fragment.tryQuickDropInfoHold());
             assertFalse(fragment.isHoldingInfoTarget());
             assertEquals(build, fragment.lockedTarget());
+            assertEquals(9f, mindustry.ui.fragments.PlacementFragment.heldStickerCornerGap(5f, 4f), 1e-5f);
+            assertTrue(mindustry.ui.fragments.PlacementFragment.heldStickerCornerGap(5f, 4f) > 5f);
         }catch(ReflectiveOperationException e){
             throw new RuntimeException(e);
         }finally{
@@ -1706,5 +1721,2946 @@ public class ForkQoLTests{
             Vars.state.rules.editor = prevEditor;
             Vars.state.set(prevState);
         }
+    }
+
+    @Test
+    void testPlacementResourceRanges(){
+        var rings = new arc.struct.Seq<ForkQoL.PlacementRangeRing>();
+
+        ForkQoL.collectExtraPlacementRanges(Blocks.mender, rings);
+        assertEquals(1, rings.size);
+        assertEquals(((mindustry.world.blocks.defense.MendProjector)Blocks.mender).range + 20f, rings.get(0).range, 1e-4f);
+        assertEquals(Items.silicon.color, rings.get(0).color);
+
+        ForkQoL.collectExtraPlacementRanges(Blocks.mendProjector, rings);
+        assertEquals(1, rings.size);
+        assertEquals(((mindustry.world.blocks.defense.MendProjector)Blocks.mendProjector).range + 50f, rings.get(0).range, 1e-4f);
+        assertEquals(Items.phaseFabric.color, rings.get(0).color);
+
+        ForkQoL.collectExtraPlacementRanges(Blocks.overdriveProjector, rings);
+        assertEquals(1, rings.size);
+        assertEquals(((mindustry.world.blocks.defense.OverdriveProjector)Blocks.overdriveProjector).range + 20f, rings.get(0).range, 1e-4f);
+        assertEquals(Items.phaseFabric.color, rings.get(0).color);
+
+        ForkQoL.collectExtraPlacementRanges(Blocks.overdriveDome, rings);
+        assertEquals(0, rings.size);
+
+        ForkQoL.collectExtraPlacementRanges(Blocks.forceProjector, rings);
+        assertEquals(1, rings.size);
+        assertEquals(((mindustry.world.blocks.defense.ForceProjector)Blocks.forceProjector).radius + 80f, rings.get(0).range, 1e-4f);
+        assertEquals(Items.phaseFabric.color, rings.get(0).color);
+
+        ForkQoL.collectExtraPlacementRanges(Blocks.duo, rings);
+        assertEquals(1, rings.size);
+        assertEquals(((mindustry.world.blocks.defense.turrets.Turret)Blocks.duo).range + 16f, rings.get(0).range, 1e-4f);
+        assertEquals(Items.graphite.color, rings.get(0).color);
+
+        ForkQoL.collectExtraPlacementRanges(Blocks.breach, rings);
+        float breachBase = ((mindustry.world.blocks.defense.turrets.Turret)Blocks.breach).range;
+        assertEquals(2, rings.size);
+        assertEquals(breachBase + 40f, rings.get(0).range, 1e-4f);
+        assertEquals(Items.tungsten.color, rings.get(0).color);
+        assertEquals(breachBase + 56f, rings.get(1).range, 1e-4f);
+        assertEquals(Items.carbide.color, rings.get(1).color);
+
+        ForkQoL.collectExtraPlacementRanges(Blocks.sublimate, rings);
+        assertEquals(1, rings.size);
+        assertEquals(((mindustry.world.blocks.defense.turrets.Turret)Blocks.sublimate).range + 70f, rings.get(0).range, 1e-4f);
+        assertEquals(Liquids.cyanogen.color, rings.get(0).color);
+
+        ForkQoL.collectExtraPlacementRanges(Blocks.titan, rings);
+        float titanBase = ((mindustry.world.blocks.defense.turrets.Turret)Blocks.titan).range;
+        assertEquals(2, rings.size);
+        assertEquals(titanBase + 8f, rings.get(0).range, 1e-4f);
+        assertEquals(Items.oxide.color, rings.get(0).color);
+        assertEquals(titanBase + 80f, rings.get(1).range, 1e-4f);
+        assertEquals(Items.carbide.color, rings.get(1).color);
+
+        ForkQoL.collectExtraPlacementRanges(Blocks.disperse, rings);
+        float disperseBase = ((mindustry.world.blocks.defense.turrets.Turret)Blocks.disperse).range;
+        assertEquals(2, rings.size);
+        assertEquals(disperseBase - 120f, rings.get(0).range, 1e-4f);
+        assertTrue(rings.get(0).range > 0f);
+        assertEquals(Items.thorium.color, rings.get(0).color);
+        assertEquals(disperseBase + 24f, rings.get(1).range, 1e-4f);
+        assertEquals(Items.surgeAlloy.color, rings.get(1).color);
+    }
+
+    @Test
+    public void testCompactWaveHudAndMultiWaveSkip(){
+        assertEquals("0:00", ForkQoL.formatCompactWaveTimer(0f));
+        assertEquals("0:00", ForkQoL.formatCompactWaveTimer(-120f));
+        assertEquals("0:10", ForkQoL.formatCompactWaveTimer(600f));
+        assertEquals("1:05", ForkQoL.formatCompactWaveTimer(3900f));
+
+        assertTrue(ForkQoL.canSkipWave(true, true, true, 12, true, 3, 10, true));
+        assertFalse(ForkQoL.canSkipWave(true, true, true, 12, false, 3, 10, false));
+        assertFalse(ForkQoL.canSkipWave(true, true, true, 0, true, 3, 10, false));
+        assertTrue(ForkQoL.canSkipWave(true, true, true, 0, false, 3, 10, false));
+        assertFalse(ForkQoL.canSkipWave(true, true, true, 0, false, 11, 10, true));
+        assertFalse(ForkQoL.canSkipWave(true, true, true, 5, true, 10, 10, true));
+        assertTrue(ForkQoL.canSkipWave(true, true, true, 5, true, 9, 10, true));
+        assertFalse(ForkQoL.canSkipWave(false, true, true, 0, false, 1, 0, true));
+        assertFalse(ForkQoL.canSkipWave(true, false, true, 0, false, 1, 0, true));
+        assertFalse(ForkQoL.canSkipWave(true, true, false, 0, false, 1, 0, true));
+
+        Seq<mindustry.game.SpawnGroup> spawns = new Seq<>();
+        mindustry.game.SpawnGroup groundGroup = new mindustry.game.SpawnGroup(UnitTypes.dagger);
+        groundGroup.begin = 0;
+        groundGroup.end = 10;
+        groundGroup.unitAmount = 2;
+        spawns.add(groundGroup);
+
+        mindustry.game.SpawnGroup bossGroup = new mindustry.game.SpawnGroup(UnitTypes.horizon);
+        bossGroup.begin = 0;
+        bossGroup.end = 10;
+        bossGroup.unitAmount = 1;
+        bossGroup.effect = StatusEffects.boss;
+        spawns.add(bossGroup);
+
+        mindustry.game.SpawnGroup pinnedGroup = new mindustry.game.SpawnGroup(UnitTypes.nova);
+        pinnedGroup.begin = 0;
+        pinnedGroup.end = 10;
+        pinnedGroup.unitAmount = 2;
+        pinnedGroup.spawn = 123;
+        spawns.add(pinnedGroup);
+
+        ForkQoL.WaveSummary sum = ForkQoL.summarizeWave(spawns, 0, 3, 2, 1.5f);
+        assertTrue(sum.hasBoss);
+        // dagger: round(2*1.5)*3 = 9; horizon boss: (int)(1*1.5)*2 = 2; nova pinned: round(2*1.5)*1 = 3 -> total 14
+        assertEquals(14, sum.totalUnits);
+
+        mindustry.ui.Bar bar = new mindustry.ui.Bar(() -> "10/10", () -> arc.graphics.Color.white, () -> 1f).fontScale(0.68f);
+        assertNotNull(bar);
+        assertEquals(14f / 19f, mindustry.ui.Bar.computePatchScale(14f, 19f), 1e-5f);
+        assertEquals(1f, mindustry.ui.Bar.computePatchScale(20f, 19f), 1e-5f);
+        assertEquals(1f, mindustry.ui.Bar.computePatchScale(14f, 0f), 1e-5f);
+
+        var bundleFile = Core.files.internal("bundles/bundle.properties");
+        assertTrue(bundleFile.exists());
+        java.util.Properties props = new java.util.Properties();
+        try(var reader = bundleFile.reader(4096, "UTF-8")){
+            props.load(reader);
+        }catch(java.io.IOException e){
+            throw new RuntimeException(e);
+        }
+        assertNotNull(props.getProperty("setting.qol.multiwaveskip.name"));
+        assertNotNull(props.getProperty("setting.qol.multiwaveskip.description"));
+    }
+
+    @Test
+    public void testLocalPlayerHoverInfoTarget(){
+        mindustry.gen.Player prevPlayer = Vars.player;
+        Team prevTeam = prevPlayer != null ? prevPlayer.team() : Team.sharded;
+        mindustry.gen.Unit prevUnit = prevPlayer != null && !prevPlayer.dead() ? prevPlayer.unit() : null;
+        int prevUnitCap = Vars.state.rules.unitCap;
+        mindustry.ui.fragments.PlacementFragment fragment = new mindustry.ui.fragments.PlacementFragment();
+        try{
+            Vars.world.resize(16, 16);
+            Vars.state.rules.unitCap = Math.max(Vars.state.rules.unitCap, 10);
+            if(Vars.player == null){
+                Vars.player = mindustry.gen.Player.create();
+            }
+            Vars.player.team(Team.sharded);
+            mindustry.gen.Unit localUnit = UnitTypes.alpha.spawn(Team.sharded, 64f, 64f);
+            Vars.player.unit(localUnit);
+            mindustry.gen.Groups.updatePooling();
+            Vars.state.teams.updateTeamStats();
+
+            assertTrue(localUnit.isLocal());
+            assertTrue(localUnit.displayable());
+            assertSame(localUnit, fragment.hoveredWorldTarget(64f, 64f));
+        }finally{
+            if(prevPlayer != null){
+                if(prevUnit != null){
+                    prevPlayer.unit(prevUnit);
+                }else{
+                    prevPlayer.clearUnit();
+                }
+                prevPlayer.team(prevTeam);
+            }
+            Vars.player = prevPlayer;
+            Vars.state.rules.unitCap = prevUnitCap;
+            mindustry.gen.Groups.clear();
+            Vars.state.teams.updateTeamStats();
+        }
+    }
+
+    @Test
+    public void testUnitInfoStatusDisplayHelpers(){
+        assertEquals("Inf", mindustry.ui.ConsumeBars.formatUnitStatusDuration(StatusEffects.boss, 1f));
+        assertEquals("0:10", mindustry.ui.ConsumeBars.formatUnitStatusDuration(StatusEffects.overclock, 600f));
+        assertEquals("Inf", mindustry.ui.ConsumeBars.formatUnitStatusDuration(StatusEffects.overclock, 400000f));
+        assertEquals("", mindustry.ui.ConsumeBars.formatUnitStatusDuration(StatusEffects.overclock, 0f));
+
+        Seq<mindustry.type.StatusEffect> out = new Seq<>();
+        try{
+            Vars.world.resize(16, 16);
+            mindustry.gen.Unit unit = UnitTypes.alpha.spawn(Team.sharded, 64f, 64f);
+            mindustry.gen.Groups.updatePooling();
+
+            mindustry.ui.ConsumeBars.collectVisibleUnitStatuses(unit, out);
+            assertTrue(out.isEmpty());
+
+            unit.apply(StatusEffects.overclock, 600f);
+            unit.apply(StatusEffects.boss, 1f);
+            unit.apply(StatusEffects.none, 600f);
+            unit.update();
+
+            mindustry.ui.ConsumeBars.collectVisibleUnitStatuses(unit, out);
+            assertTrue(out.contains(StatusEffects.overclock));
+            assertTrue(out.contains(StatusEffects.boss));
+            assertFalse(out.contains(StatusEffects.none));
+        }finally{
+            mindustry.gen.Groups.clear();
+        }
+    }
+
+    @Test
+    public void testWaveBoardSummaryAndFormatting(){
+        assertEquals("0", ForkQoL.formatCompactHp(0f));
+        assertEquals("850", ForkQoL.formatCompactHp(850f));
+        assertEquals("4.2k", ForkQoL.formatCompactHp(4200f));
+        assertEquals("1.2m", ForkQoL.formatCompactHp(1_200_000f));
+
+        assertEquals("[scarlet]HP[] [white]4.2k[]\n[lightgray]+14.8k[]", ForkQoL.formatWaveHpSummary(4200f, 14800f));
+        assertEquals("[scarlet]HP[] [white]4.2k[]", ForkQoL.formatWaveHpSummary(4200f, 0f));
+        assertEquals("[scarlet]HP[] [white]0[]\n[lightgray]+14.8k[]", ForkQoL.formatWaveHpSummary(0f, 14800f));
+        assertEquals("", ForkQoL.formatWaveHpSummary(0f, 0f));
+
+        assertEquals("[white]3[][lightgray]+8[]", ForkQoL.formatWaveUnitCounts(3, 8));
+        assertEquals("[white]1[]", ForkQoL.formatWaveUnitCounts(1, 0));
+        assertEquals("[white]0[][lightgray]+4[]", ForkQoL.formatWaveUnitCounts(0, 4));
+        assertEquals("[white]999[][lightgray]+999[]", ForkQoL.formatWaveUnitCounts(999, 999));
+        assertEquals("[white]0[][lightgray]+999[]", ForkQoL.formatWaveUnitCounts(0, 999));
+
+        assertTrue(ForkQoL.isWaveInfoIgnoredUnit(UnitTypes.alpha));
+        assertTrue(ForkQoL.isWaveInfoIgnoredUnit(UnitTypes.beta));
+        assertTrue(ForkQoL.isWaveInfoIgnoredUnit(UnitTypes.gamma));
+        assertTrue(ForkQoL.isWaveInfoIgnoredUnit(UnitTypes.evoke));
+        assertTrue(ForkQoL.isWaveInfoIgnoredUnit(UnitTypes.incite));
+        assertTrue(ForkQoL.isWaveInfoIgnoredUnit(UnitTypes.emanate));
+        assertFalse(ForkQoL.isWaveInfoIgnoredUnit(UnitTypes.dagger));
+        assertFalse(ForkQoL.isWaveInfoIgnoredUnit(UnitTypes.flare));
+        assertFalse(ForkQoL.isWaveInfoIgnoredUnit(UnitTypes.stell));
+        assertEquals("", ForkQoL.formatWaveUnitCounts(0, 0));
+
+        Seq<mindustry.game.SpawnGroup> spawns = new Seq<>();
+        mindustry.game.SpawnGroup daggers = new mindustry.game.SpawnGroup(UnitTypes.dagger);
+        daggers.begin = 0;
+        daggers.end = 10;
+        daggers.unitAmount = 4;
+        spawns.add(daggers);
+
+        mindustry.game.SpawnGroup bossHorizons = new mindustry.game.SpawnGroup(UnitTypes.horizon);
+        bossHorizons.begin = 0;
+        bossHorizons.end = 10;
+        bossHorizons.unitAmount = 1;
+        bossHorizons.effect = StatusEffects.boss;
+        spawns.add(bossHorizons);
+
+        mindustry.game.SpawnGroup ignoredGamma = new mindustry.game.SpawnGroup(UnitTypes.gamma);
+        ignoredGamma.begin = 0;
+        ignoredGamma.end = 10;
+        ignoredGamma.unitAmount = 3;
+        spawns.add(ignoredGamma);
+
+        mindustry.game.SpawnGroup ignoredEmanate = new mindustry.game.SpawnGroup(UnitTypes.emanate);
+        ignoredEmanate.begin = 0;
+        ignoredEmanate.end = 10;
+        ignoredEmanate.unitAmount = 2;
+        spawns.add(ignoredEmanate);
+
+        ForkQoL.WaveSummary next = ForkQoL.summarizeWave(spawns, 0, 2, 1, 1f);
+        assertTrue(next.hasBoss);
+        assertEquals(UnitTypes.horizon, next.groups.get(0).type);
+
+        try{
+            Vars.world.resize(16, 16);
+            mindustry.gen.Unit d1 = UnitTypes.dagger.spawn(Team.crux, 40f, 40f);
+            d1.health = 100f;
+            d1.shield = 50f;
+            mindustry.gen.Unit d2 = UnitTypes.dagger.spawn(Team.crux, 48f, 48f);
+            d2.health = 80f;
+            mindustry.gen.Unit m1 = UnitTypes.mace.spawn(Team.crux, 56f, 56f);
+            m1.health = 500f;
+            mindustry.gen.Unit a1 = UnitTypes.alpha.spawn(Team.crux, 60f, 60f);
+            a1.health = 150f;
+            mindustry.gen.Unit e1 = UnitTypes.evoke.spawn(Team.crux, 64f, 64f);
+            e1.health = 450f;
+            mindustry.gen.Groups.updatePooling();
+
+            Seq<mindustry.gen.Unit> active = new Seq<>();
+            active.add(d1, d2, m1);
+            active.add(a1, e1);
+
+            ForkQoL.WaveBoardSummary board = ForkQoL.buildWaveBoard(active, next);
+            assertTrue(board.hasBoss);
+            assertEquals(730f, board.activeHp, 1e-3f);
+            assertEquals(next.totalHp + next.totalShield, board.nextHp, 1e-3f);
+            assertEquals(3, board.entries.size);
+            // Boss horizon comes first
+            assertEquals(UnitTypes.horizon, board.entries.get(0).type);
+            assertEquals(0, board.entries.get(0).activeCount);
+            assertEquals(1, board.entries.get(0).nextCount);
+
+            // Dagger merges active=2 and next=8
+            var daggerEntry = board.entries.find(e -> e.type == UnitTypes.dagger);
+            assertNotNull(daggerEntry);
+            assertEquals(2, daggerEntry.activeCount);
+            assertEquals(8, daggerEntry.nextCount);
+            assertEquals(230f, daggerEntry.activeHp, 1e-3f);
+
+            // Active-only (final wave: null next)
+            ForkQoL.WaveBoardSummary finalBoard = ForkQoL.buildWaveBoard(active, null);
+            assertFalse(finalBoard.hasBoss);
+            assertEquals(0f, finalBoard.nextHp, 1e-3f);
+            assertEquals(2, finalBoard.entries.size);
+
+            // Between waves (0 active)
+            ForkQoL.WaveBoardSummary betweenBoard = ForkQoL.buildWaveBoard(null, next);
+            assertTrue(betweenBoard.hasBoss);
+            assertEquals(0f, betweenBoard.activeHp, 1e-3f);
+            assertEquals(2, betweenBoard.entries.size);
+
+            // Unit tier inference (Serpulo + Erekir)
+            assertEquals(1, ForkQoL.unitTier(UnitTypes.dagger));
+            assertEquals(2, ForkQoL.unitTier(UnitTypes.mace));
+            assertEquals(3, ForkQoL.unitTier(UnitTypes.fortress));
+            assertEquals(3, ForkQoL.unitTier(UnitTypes.quasar));
+            assertEquals(4, ForkQoL.unitTier(UnitTypes.scepter));
+            assertEquals(5, ForkQoL.unitTier(UnitTypes.reign));
+            assertEquals(1, ForkQoL.unitTier(UnitTypes.flare));
+            assertEquals(2, ForkQoL.unitTier(UnitTypes.horizon));
+            assertEquals(3, ForkQoL.unitTier(UnitTypes.zenith));
+            assertEquals(3, ForkQoL.unitTier(UnitTypes.mega));
+            assertEquals(5, ForkQoL.unitTier(UnitTypes.eclipse));
+            assertEquals(1, ForkQoL.unitTier(UnitTypes.risso));
+            assertEquals(5, ForkQoL.unitTier(UnitTypes.omura));
+            assertEquals(1, ForkQoL.unitTier(UnitTypes.stell));
+            assertEquals(2, ForkQoL.unitTier(UnitTypes.locus));
+            assertEquals(3, ForkQoL.unitTier(UnitTypes.precept));
+            assertEquals(4, ForkQoL.unitTier(UnitTypes.vanquish));
+            assertEquals(5, ForkQoL.unitTier(UnitTypes.conquer));
+            assertEquals(1, ForkQoL.unitTier(UnitTypes.elude));
+            assertEquals(2, ForkQoL.unitTier(UnitTypes.avert));
+            assertEquals(3, ForkQoL.unitTier(UnitTypes.obviate));
+            assertEquals(4, ForkQoL.unitTier(UnitTypes.quell));
+            assertEquals(5, ForkQoL.unitTier(UnitTypes.disrupt));
+
+            // Global maxTier=5: strict Col1=T5, Col2=T4; Air->Naval->Ground packed upward; all T1-T3 merged into lowTiers
+            ForkQoL.WaveBoardSummary domainBoard = new ForkQoL.WaveBoardSummary();
+            for(UnitType t : new UnitType[]{
+                UnitTypes.flare, UnitTypes.eclipse, UnitTypes.zenith, UnitTypes.mega,
+                UnitTypes.risso,
+                UnitTypes.dagger, UnitTypes.reign, UnitTypes.scepter, UnitTypes.vela, UnitTypes.fortress
+            }){
+                var e = new ForkQoL.WaveUnitEntry(t);
+                e.nextCount = 2;
+                e.nextHp = t.health * 2f;
+                domainBoard.entries.add(e);
+            }
+            ForkQoL.WaveDomainRows grouped = ForkQoL.groupWaveBoardByDomain(domainBoard);
+            assertEquals(5, grouped.maxTier);
+            // Naval has only T1 (no T5/T4), so topRows has Air + Ground (packed upward)
+            assertEquals(2, grouped.topRows.size);
+            assertEquals("Air", grouped.topRows.get(0).name);
+            assertNotNull(grouped.topRows.get(0).col1);
+            assertEquals(5, grouped.topRows.get(0).col1.tier);
+            assertNull(grouped.topRows.get(0).col2); // strict T4 column stays empty
+
+            assertEquals("Ground", grouped.topRows.get(1).name);
+            assertNotNull(grouped.topRows.get(1).col1);
+            assertEquals(5, grouped.topRows.get(1).col1.tier);
+            assertNotNull(grouped.topRows.get(1).col2);
+            assertEquals(4, grouped.topRows.get(1).col2.tier);
+            assertEquals(2, grouped.topRows.get(1).col2.units.size); // scepter + vela merged
+            assertEquals(4, grouped.topRows.get(1).col2.nextCount);
+
+            assertFalse(grouped.lowTiers.isEmpty());
+            assertEquals(1, grouped.lowTiers.minTier);
+            assertEquals(3, grouped.lowTiers.maxTier);
+            assertEquals("T1-3", grouped.lowTiers.tierRangeLabel());
+            assertEquals(6, grouped.lowTiers.units.size);
+            assertEquals(12, grouped.lowTiers.nextCount);
+
+            // Skipped tier case: T5 + T3 + T1 -> Col2 is null, T3 & T1 both in lowTiers ("T1-3")
+            ForkQoL.WaveBoardSummary skippedBoard = new ForkQoL.WaveBoardSummary();
+            for(UnitType t : new UnitType[]{UnitTypes.eclipse, UnitTypes.fortress, UnitTypes.dagger}){
+                var e = new ForkQoL.WaveUnitEntry(t);
+                e.nextCount = 1;
+                skippedBoard.entries.add(e);
+            }
+            ForkQoL.WaveDomainRows skippedGrouped = ForkQoL.groupWaveBoardByDomain(skippedBoard);
+            assertEquals(1, skippedGrouped.topRows.size);
+            assertNull(skippedGrouped.topRows.get(0).col2);
+            assertEquals("T1-3", skippedGrouped.lowTiers.tierRangeLabel());
+
+            // Single low tier case: T4 + T2 -> "T2"
+            ForkQoL.WaveBoardSummary singleLowBoard = new ForkQoL.WaveBoardSummary();
+            for(UnitType t : new UnitType[]{UnitTypes.scepter, UnitTypes.mace}){
+                var e = new ForkQoL.WaveUnitEntry(t);
+                e.nextCount = 2;
+                singleLowBoard.entries.add(e);
+            }
+            ForkQoL.WaveDomainRows singleLowGrouped = ForkQoL.groupWaveBoardByDomain(singleLowBoard);
+            assertEquals("T2", singleLowGrouped.lowTiers.tierRangeLabel());
+            assertEquals("[accent]T2[] [white]0[][lightgray]+2[]", ForkQoL.formatLowTierRow(singleLowGrouped.lowTiers));
+        }finally{
+            mindustry.gen.Groups.clear();
+        }
+    }
+
+    @Test
+    void testCampaignAndMultiplayerCustomSaveAndLoad(){
+        Sector sector = SectorPresets.groundZero.sector;
+        Saves.SaveSlot prevSectorSave = sector.save;
+        mindustry.net.Net prevNet = Vars.net;
+        mindustry.core.NetClient prevNetClient = Vars.netClient;
+        Saves saves = new Saves();
+        Saves.SaveSlot custom = null;
+        Saves.SaveSlot mpSlot = null;
+        Saves.SaveSlot mpNullSlot = null;
+        try{
+            Vars.net = new mindustry.net.Net(new mindustry.net.Net.NetProvider(){
+                @Override public void connectClient(String ip, int port, Runnable success){}
+                @Override public void sendClient(Object object, boolean reliable){}
+                @Override public void disconnectClient(){}
+                @Override public void discoverServers(arc.func.Cons<mindustry.net.Host> callback, Runnable done){}
+                @Override public void pingHost(String address, int port, arc.func.Cons<mindustry.net.Host> valid, arc.func.Cons<Exception> failed){}
+                @Override public void hostServer(int port){}
+                @Override public Iterable<? extends mindustry.net.NetConnection> getConnections(){ return arc.struct.Seq.with(); }
+                @Override public void closeServer(){}
+            });
+            Vars.netClient = new mindustry.core.NetClient();
+            Vars.net.reset();
+            Vars.logic.reset();
+
+            var tiles = Vars.world.resize(16, 16);
+            Vars.world.beginMapLoad();
+            tiles.fill();
+            for(int x = 0; x < 16; x++){
+                for(int y = 0; y < 16; y++){
+                    tiles.getn(x, y).setFloor(Blocks.stone.asFloor());
+                }
+            }
+            Vars.world.endMapLoad();
+            Vars.world.tile(8, 8).setBlock(Blocks.coreShard, Team.sharded);
+
+            Vars.state.rules.sector = sector;
+            Vars.state.rules.planet = Planets.serpulo;
+            Vars.state.rules.winWave = 15;
+            Vars.state.rules.waves = true;
+            Vars.state.map = new mindustry.maps.Map(StringMap.of("name", "Ground Zero"));
+            Vars.state.set(GameState.State.playing);
+
+            // 1. Sector save sets active campaign save and stays hidden from custom save list
+            saves.saveSector(sector);
+            assertNotNull(sector.save);
+            assertSame(sector.save, saves.getCurrent());
+            assertTrue(sector.save.isSector());
+            assertTrue(sector.save.isHidden());
+
+            // 2. Custom save from campaign strips sector metadata and preserves live campaign state
+            custom = saves.addSave("Campaign Test");
+            custom.saveCustom();
+            assertFalse(custom.isSector());
+            assertFalse(custom.isHidden());
+            assertNull(custom.meta.rules.sector);
+            assertEquals("", custom.meta.tags.get("sectorPreset"));
+            assertEquals("Ground Zero", custom.meta.tags.get("mapname"));
+            assertSame(sector, Vars.state.rules.sector);
+            assertSame(sector.save, saves.getCurrent());
+
+            // 3. Custom save while connected as MP client keeps current == prevCurrent and strips sector
+            Vars.net.setClientConnected();
+            mpSlot = saves.addSave("MP Test");
+            assertFalse(mpSlot.isSector());
+            assertNull(mpSlot.meta.rules.sector);
+            assertSame(sector.save, saves.getCurrent());
+
+            saves.resetSave();
+            mpNullSlot = saves.addSave("MP Null Test");
+            assertFalse(mpNullSlot.isSector());
+            assertNull(saves.getCurrent());
+
+            Vars.netClient.beginConnecting();
+            Vars.netClient.disconnectNoReset();
+            assertFalse(Vars.netClient.isConnecting());
+            Vars.net.reset();
+            assertFalse(Vars.net.active());
+
+            // 4. Loading the custom save from campaign turns it into a standalone custom game
+            custom.load();
+            assertFalse(Vars.state.isCampaign());
+            assertNull(Vars.state.rules.sector);
+            assertEquals(Planets.serpulo, Vars.state.rules.planet);
+            assertEquals(15, Vars.state.rules.winWave);
+            assertEquals("Ground Zero", Vars.state.map.name());
+        }finally{
+            if(custom != null) custom.delete();
+            if(mpSlot != null) mpSlot.delete();
+            if(mpNullSlot != null) mpNullSlot.delete();
+            if(sector.save != null && sector.save != prevSectorSave){
+                sector.save.delete();
+            }
+            sector.save = prevSectorSave;
+            Vars.net.reset();
+            Vars.net = prevNet;
+            Vars.netClient = prevNetClient;
+            Vars.logic.reset();
+        }
+    }
+
+    @Test
+    void testLeftSidebarSettingAndVanillaFallback(){
+        boolean prevLeftSidebar = ForkQoL.leftSidebar;
+        boolean prevMobile = Vars.mobile;
+        try{
+            Vars.mobile = false;
+            Core.settings.remove("qol.leftsidebar");
+            ForkQoL.syncFromSettings();
+            assertTrue(ForkQoL.leftSidebar);
+            assertTrue(ForkQoL.isLeftSidebarActive());
+
+            Core.settings.put("qol.leftsidebar", false);
+            ForkQoL.syncFromSettings();
+            assertFalse(ForkQoL.leftSidebar);
+            assertFalse(ForkQoL.isLeftSidebarActive());
+
+            Core.settings.put("qol.leftsidebar", true);
+            ForkQoL.syncFromSettings();
+            assertTrue(ForkQoL.isLeftSidebarActive());
+
+            // Disabled on mobile
+            Vars.mobile = true;
+            assertFalse(ForkQoL.isLeftSidebarActive());
+            Vars.mobile = false;
+
+            // Reset to Vanilla Defaults turns it off
+            ForkQoL.resetDefaults();
+            assertFalse(ForkQoL.leftSidebar);
+            assertFalse(Core.settings.getBool("qol.leftsidebar", true));
+        }finally{
+            Vars.mobile = prevMobile;
+            ForkQoL.leftSidebar = prevLeftSidebar;
+            Core.settings.put("qol.leftsidebar", prevLeftSidebar);
+        }
+    }
+
+    @Test
+    void testSidebarAlertsClusteringAndPersistence(){
+        SidebarAlerts alerts = new SidebarAlerts();
+
+        // 1. Nearby block destruction clusters into one entry and keeps highest-value block icon/title
+        alerts.recordBlockDestroyed(Blocks.conveyor, 100f, 100f);
+        assertEquals(0L, alerts.entries.first().flashMillis);
+        alerts.recordBlockDestroyed(Blocks.thoriumReactor, 120f, 110f);
+        assertEquals(1, alerts.activeCount());
+        SidebarAlerts.AlertEntry destroyed = alerts.entries.first();
+        assertEquals(SidebarAlerts.AlertKind.blocksDestroyed, destroyed.kind);
+        assertEquals(2, destroyed.count);
+        assertTrue(destroyed.flashMillis > 0L);
+        assertEquals(Blocks.thoriumReactor.localizedName, destroyed.title);
+        assertEquals("2 destroyed", destroyed.detail);
+
+        // Distant block destruction creates a separate cluster appended at the end (newer under older)
+        alerts.recordBlockDestroyed(Blocks.copperWall, 600f, 600f);
+        assertEquals(2, alerts.activeCount());
+        assertEquals(Blocks.thoriumReactor.localizedName, alerts.entries.get(0).title);
+        assertEquals(Blocks.copperWall.localizedName, alerts.entries.get(1).title);
+
+        // Updating the older cluster updates in-place (preserves original chat position & extends collapsed lifetime)
+        alerts.recordBlockDestroyed(Blocks.conveyor, 105f, 105f);
+        assertEquals(2, alerts.activeCount());
+        assertEquals(Blocks.thoriumReactor.localizedName, alerts.entries.get(0).title);
+        assertEquals(3, alerts.entries.get(0).count);
+        assertTrue(alerts.entries.get(0).collapsedRemainingSec >= SidebarAlerts.EVENT_COLLAPSED_OVERWRITE_LIFETIME_SEC);
+        assertEquals(Blocks.copperWall.localizedName, alerts.entries.get(1).title);
+
+        // 2. Reactor explosion records critical alert and clusters nearby
+        alerts.recordReactorExplosion(Blocks.thoriumReactor, 300f, 300f, true);
+        alerts.recordReactorExplosion(Blocks.impactReactor, 320f, 310f, true);
+        assertEquals(3, alerts.activeCount());
+        SidebarAlerts.AlertEntry reactor = alerts.entries.peek();
+        assertEquals(SidebarAlerts.AlertKind.reactorExplosion, reactor.kind);
+        assertEquals("Reactor \u00D72", reactor.title);
+        assertEquals("Exploded", reactor.detail);
+        assertTrue(alerts.hasCritical());
+
+        // 3. High-value block filter
+        assertFalse(SidebarAlerts.isHighValueBlock(Blocks.conveyor));
+        assertFalse(SidebarAlerts.isHighValueBlock(Blocks.copperWall));
+        assertTrue(SidebarAlerts.isHighValueBlock(Blocks.thoriumReactor));
+        assertTrue(SidebarAlerts.isHighValueBlock(Blocks.coreShard));
+        assertTrue(SidebarAlerts.isHighValueBlock(Blocks.spectre));
+
+        // 4. Core item empty tracking with seenCoreItems & dismiss hysteresis (coreItemFull removed)
+        mindustry.world.modules.ItemModule coreItems = new mindustry.world.modules.ItemModule();
+        coreItems.set(Items.copper, 4000);
+        coreItems.set(Items.lead, 500);
+        alerts.updateCoreItemsState(coreItems, 80f, 80f);
+        // Full copper does NOT trigger an alert; silicon was never seen so should NOT trigger empty alert
+        assertEquals(3, alerts.activeCount());
+        assertFalse(alerts.entries.contains(e -> e.kind == SidebarAlerts.AlertKind.coreItemEmpty));
+
+        // Lead drops to 0 -> triggers coreItemEmpty (no flash on initial appearance)
+        coreItems.set(Items.lead, 0);
+        alerts.updateCoreItemsState(coreItems, 80f, 80f);
+        SidebarAlerts.AlertEntry emptyEntry = alerts.entries.find(e -> e.kind == SidebarAlerts.AlertKind.coreItemEmpty);
+        assertNotNull(emptyEntry);
+        assertEquals("Empty", emptyEntry.title);
+        assertTrue(emptyEntry.items.contains(Items.lead));
+        assertEquals(0L, emptyEntry.flashMillis);
+
+        // Repeating same empty set does NOT flash
+        alerts.updateCoreItemsState(coreItems, 80f, 80f);
+        assertEquals(0L, emptyEntry.flashMillis);
+
+        // Copper also drops to 0 -> flashes because a new empty item appeared
+        coreItems.set(Items.copper, 0);
+        alerts.updateCoreItemsState(coreItems, 80f, 80f);
+        assertTrue(emptyEntry.flashMillis > 0L);
+
+        // Dismiss empty alert; same empty signature stays dismissed until it changes
+        int emptyId = alerts.entries.find(e -> e.kind == SidebarAlerts.AlertKind.coreItemEmpty).id;
+        alerts.dismiss(emptyId);
+        assertFalse(alerts.entries.contains(e -> e.kind == SidebarAlerts.AlertKind.coreItemEmpty));
+        alerts.updateCoreItemsState(coreItems, 80f, 80f);
+        assertFalse(alerts.entries.contains(e -> e.kind == SidebarAlerts.AlertKind.coreItemEmpty));
+
+        // Lead recovers -> empty cleared
+        coreItems.set(Items.lead, 100);
+        coreItems.set(Items.copper, 2000);
+        alerts.updateCoreItemsState(coreItems, 80f, 80f);
+        assertFalse(alerts.entries.contains(e -> e.kind == SidebarAlerts.AlertKind.coreItemEmpty));
+
+        // Clear all dismissible alerts
+        alerts.clearDismissible();
+        assertEquals(0, alerts.activeCount());
+    }
+
+    @Test
+    void testSidebarAlertsPowerFilteringClusteringAndSorting(){
+        SidebarAlerts alerts = new SidebarAlerts();
+        Seq<SidebarAlerts.PowerNetworkSample> samples = new Seq<>();
+
+        // 1. Tiny network (< 5% of 10000/s main network) is ignored; distant qualifying networks stay separate and sort large-to-small
+        samples.add(new SidebarAlerts.PowerNetworkSample(200f, 50f, 0f, true, false, 500f, 500f, null));
+        samples.add(new SidebarAlerts.PowerNetworkSample(1200f, 1200f, 0f, true, false, 1000f, 1000f, null));
+        samples.add(new SidebarAlerts.PowerNetworkSample(3000f, 400f, 45f, false, false, 100f, 100f, null));
+        alerts.updatePowerClusters(samples, 10000f);
+
+        assertEquals(2, alerts.activeCount());
+        assertEquals("Deficit", alerts.entries.get(0).title);
+        assertEquals("Down 45s \u00B7 -400/s", alerts.entries.get(0).detail);
+        assertEquals(100f, alerts.entries.get(0).worldX, 0.01f);
+        assertEquals(0L, alerts.entries.get(0).flashMillis);
+        assertEquals("Blackout", alerts.entries.get(1).title);
+        assertEquals("-1.2k/s", alerts.entries.get(1).detail);
+        assertEquals(1000f, alerts.entries.get(1).worldX, 0.01f);
+
+        // Routine countdown tick (45s -> 44s, same severity & count) does NOT flash
+        samples.set(2, new SidebarAlerts.PowerNetworkSample(3000f, 400f, 44f, false, false, 100f, 100f, null));
+        alerts.updatePowerClusters(samples, 10000f);
+        assertEquals(0L, alerts.entries.get(0).flashMillis);
+
+        // Escalation (Deficit -> Blackout) DOES flash
+        samples.set(2, new SidebarAlerts.PowerNetworkSample(3000f, 400f, 0f, true, false, 100f, 100f, null));
+        alerts.updatePowerClusters(samples, 10000f);
+        assertTrue(alerts.entries.get(0).flashMillis > 0L);
+
+        // Reset to non-blackout Deficit for clustering test below
+        samples.set(2, new SidebarAlerts.PowerNetworkSample(3000f, 400f, 45f, false, false, 100f, 100f, null));
+        alerts.updatePowerClusters(samples, 10000f);
+
+        // 2. Nearby failing network within 30 tiles (240px) combines with (100, 100), upgrades severity, and stays sorted first
+        samples.add(new SidebarAlerts.PowerNetworkSample(600f, 600f, 20f, false, false, 140f, 140f, null));
+        alerts.updatePowerClusters(samples, 10000f);
+
+        assertEquals(2, alerts.activeCount());
+        SidebarAlerts.AlertEntry first = alerts.entries.get(0);
+        assertEquals("Deficit \u00D72", first.title);
+        assertEquals(SidebarAlerts.Severity.warning, first.severity);
+        assertEquals("Down 20s \u00B7 -1k/s", first.detail);
+        assertEquals(2, first.count);
+
+        // Power alerts always use Icon.power (never block sprites), while sprite-backed block/core alerts use sprites when found
+        arc.graphics.g2d.TextureRegion foundTex = new arc.graphics.g2d.TextureRegion(){
+            @Override
+            public boolean found(){
+                return true;
+            }
+        };
+        first.icon = foundTex;
+        assertFalse(LeftSidebarFragment.usesSpriteAlertIcon(first));
+        SidebarAlerts.AlertEntry blockEntry = new SidebarAlerts.AlertEntry(99, SidebarAlerts.AlertKind.blocksDestroyed, SidebarAlerts.Severity.warning, false);
+        blockEntry.icon = foundTex;
+        assertTrue(LeftSidebarFragment.usesSpriteAlertIcon(blockEntry));
+        SidebarAlerts.AlertEntry coreEmptyEntry = new SidebarAlerts.AlertEntry(100, SidebarAlerts.AlertKind.coreItemEmpty, SidebarAlerts.Severity.warning, true);
+        coreEmptyEntry.icon = foundTex;
+        assertTrue(LeftSidebarFragment.usesSpriteAlertIcon(coreEmptyEntry));
+
+        // 3. Clearing candidates clears all power alerts
+        samples.clear();
+        alerts.updatePowerClusters(samples, 10000f);
+        assertEquals(0, alerts.activeCount());
+    }
+
+    @Test
+    void testSidebarAlertsBatteryDrainPredictionSpikeAndRecovery(){
+        SidebarAlerts.PowerGraphTracker tracker = new SidebarAlerts.PowerGraphTracker();
+        float cap = 100000f;
+        float stored = 90000f;
+
+        // Seed initial state
+        assertNull(tracker.updateAndEvaluate(0.5f, stored, cap, 1000f, 2000f, 1f, 60, 0f, 0f, null));
+
+        // 1. Drain at -1000/s while ~85s remain (> 60s threshold) -> should NOT alert yet
+        for(int i = 0; i < 4; i++){
+            stored -= 500f;
+            assertNull(tracker.updateAndEvaluate(0.5f, stored, cap, 1000f, 2000f, 1f, 60, 0f, 0f, null));
+        }
+
+        // 2. Drain down to 55000 stored (~55s remaining <= 60s) -> triggers alert with "Down in ..."
+        for(int i = 0; i < 66; i++){
+            stored -= 500f;
+            tracker.updateAndEvaluate(0.5f, stored, cap, 1000f, 2000f, 1f, 60, 0f, 0f, null);
+        }
+        SidebarAlerts.PowerNetworkSample alerting = tracker.updateAndEvaluate(0.5f, stored, cap, 1000f, 2000f, 1f, 60, 0f, 0f, null);
+        assertNotNull(alerting);
+        assertFalse(alerting.blackout);
+        assertTrue(alerting.downSec <= 60f);
+
+        // 3. Brief 1.0s "+1500/s saving spike" -> must NOT clear the alert (window + 3s recovery hold)
+        for(int i = 0; i < 2; i++){
+            stored += 750f;
+            SidebarAlerts.PowerNetworkSample duringSpike = tracker.updateAndEvaluate(0.5f, stored, cap, 3500f, 2000f, 1f, 60, 0f, 0f, null);
+            assertNotNull(duringSpike);
+        }
+
+        // Resume draining -> recovery timer resets, still alerting
+        stored -= 500f;
+        assertNotNull(tracker.updateAndEvaluate(0.5f, stored, cap, 1000f, 2000f, 1f, 60, 0f, 0f, null));
+
+        // 4. Genuine recovery (+500/s net charging for >= 3.0s) -> clears alert after 3s hold
+        SidebarAlerts.PowerNetworkSample finalSample = null;
+        for(int i = 0; i < 12; i++){
+            stored += 250f;
+            finalSample = tracker.updateAndEvaluate(0.5f, stored, cap, 2500f, 2000f, 1f, 60, 0f, 0f, null);
+        }
+        assertNull(finalSample);
+
+        // 5. Breaking a battery (capacity & stored drop together) must NOT trigger a false drain alert
+        SidebarAlerts.PowerGraphTracker topoTracker = new SidebarAlerts.PowerGraphTracker();
+        assertNull(topoTracker.updateAndEvaluate(0.5f, 50000f, 50000f, 1000f, 1000f, 1f, 60, 0f, 0f, null));
+        assertNull(topoTracker.updateAndEvaluate(0.5f, 4000f, 4000f, 1000f, 1000f, 1f, 60, 0f, 0f, null));
+        assertNull(topoTracker.updateAndEvaluate(0.5f, 4000f, 4000f, 1000f, 1000f, 1f, 60, 0f, 0f, null));
+    }
+
+    @Test
+    void testLeftSidebarServerOverlayCaptureDedupAndExpiry(){
+        assertTrue(LeftSidebarFragment.shouldCaptureServerOverlay(Align.topLeft, 0));
+        assertTrue(LeftSidebarFragment.shouldCaptureServerOverlay(Align.left, 8));
+        assertTrue(LeftSidebarFragment.shouldCaptureServerOverlay(Align.bottomLeft, 120));
+        assertFalse(LeftSidebarFragment.shouldCaptureServerOverlay(Align.topRight, 0));
+        assertFalse(LeftSidebarFragment.shouldCaptureServerOverlay(Align.center, 0));
+        assertFalse(LeftSidebarFragment.shouldCaptureServerOverlay(Align.top, 0));
+        assertFalse(LeftSidebarFragment.shouldCaptureServerOverlay(Align.topLeft, 400));
+
+        LeftSidebarFragment sidebar = new LeftSidebarFragment();
+        sidebar.putServerOverlay("Lower box", null, 2f, Align.topLeft, 200, 8, 0, 0);
+        sidebar.putServerOverlay("Upper box", null, 2f, Align.topLeft, 120, 8, 0, 0);
+        assertEquals(2, sidebar.getServerOverlays().size);
+        assertEquals("Upper box", sidebar.getServerOverlays().get(0).text);
+        assertEquals("Lower box", sidebar.getServerOverlays().get(1).text);
+
+        // Unnamed popup refresh updates text in-place and resets duration without duplicating
+        sidebar.putServerOverlay("Upper box v2", null, 5f, Align.topLeft, 120, 8, 0, 0);
+        assertEquals(2, sidebar.getServerOverlays().size);
+        assertEquals("Upper box v2", sidebar.getServerOverlays().get(0).text);
+        assertEquals(5f, sidebar.getServerOverlays().get(0).remainingSec, 1e-4f);
+
+        // ID'd popup + infinite duration + explicit removal
+        sidebar.putServerOverlay("Pinned HUD", "hud1", Float.MAX_VALUE, Align.topLeft, 80, 4, 0, 0);
+        assertEquals(3, sidebar.getServerOverlays().size);
+        assertEquals("Pinned HUD", sidebar.getServerOverlays().get(0).text);
+
+        sidebar.tickServerOverlays(2.5f);
+        assertEquals(2, sidebar.getServerOverlays().size); // "Lower box" (2s) expired
+
+        sidebar.tickServerOverlays(3.0f);
+        assertEquals(1, sidebar.getServerOverlays().size); // "Upper box v2" expired; infinite "hud1" remains
+        assertEquals("hud1", sidebar.getServerOverlays().get(0).id);
+
+        sidebar.removeServerOverlay("hud1");
+        assertEquals(0, sidebar.getServerOverlays().size);
+    }
+
+    @Test
+    void testSidebarAlertsServerOverlayBlockedClusteringAndDismiss(){
+        SidebarAlerts alerts = new SidebarAlerts();
+
+        alerts.recordServerOverlayBlocked("id:hud", "[accent]Server Stats[]\nWave 5");
+        assertEquals(1, alerts.activeCount());
+        SidebarAlerts.AlertEntry entry = alerts.entries.get(0);
+        assertEquals(SidebarAlerts.AlertKind.serverOverlayBlocked, entry.kind);
+        assertEquals(SidebarAlerts.Severity.info, entry.severity);
+        assertFalse(entry.persistentState);
+        assertEquals("Overlay Blocked", entry.title);
+        assertEquals("Server Stats Wave 5", entry.detail);
+
+        // Repeated refresh of the same key does not increment count or duplicate
+        int verBefore = alerts.version();
+        alerts.recordServerOverlayBlocked("id:hud", "[accent]Server Stats[]\nWave 5");
+        assertEquals(1, alerts.activeCount());
+        assertEquals(verBefore, alerts.version());
+
+        // Second distinct overlay key increments count
+        alerts.recordServerOverlayBlocked("hudText", "Welcome to Community Server");
+        assertEquals(1, alerts.activeCount());
+        assertEquals("Overlay Blocked \u00D72", alerts.entries.get(0).title);
+        assertEquals(2, alerts.entries.get(0).count);
+
+        // Dismiss suppresses already-blocked keys
+        alerts.dismiss(alerts.entries.get(0).id);
+        assertEquals(0, alerts.activeCount());
+        alerts.recordServerOverlayBlocked("id:hud", "Server Stats");
+        alerts.recordServerOverlayBlocked("hudText", "Welcome");
+        assertEquals(0, alerts.activeCount());
+
+        // A brand-new key still triggers an alert; empty preview omits redundant detail
+        alerts.recordServerOverlayBlocked("pos:10:0:0:0:0", "");
+        assertEquals(1, alerts.activeCount());
+        assertEquals("Overlay Blocked", alerts.entries.get(0).title);
+        assertEquals("", alerts.entries.get(0).detail);
+
+        alerts.clearBlockedOverlayAlert();
+        assertEquals(0, alerts.activeCount());
+
+        assertEquals("0s ago", SidebarAlerts.formatAgo(0L));
+        assertEquals("45s ago", SidebarAlerts.formatAgo(45_500L));
+        assertEquals("2m ago", SidebarAlerts.formatAgo(135_000L));
+        assertEquals("3h ago", SidebarAlerts.formatAgo(3L * 3600_000L + 500_000L));
+    }
+
+    @Test
+    void testLeftSidebarMergedChronologicalFeedAndExpiry(){
+        LeftSidebarFragment sidebar = new LeftSidebarFragment();
+
+        // Add 8 chats (> vanilla 5 limit) and interleave an alert chronologically
+        sidebar.addCollapsedChat("Chat 1", 1000L);
+        sidebar.addCollapsedChat("Chat 2", 2000L);
+        sidebar.alerts.recordBlockDestroyed(Blocks.thoriumReactor, 100f, 100f);
+        sidebar.alerts.entries.get(0).triggeredMillis = 2500L;
+        for(int i = 3; i <= 8; i++){
+            sidebar.addCollapsedChat("Chat " + i, i * 1000L);
+        }
+
+        assertEquals(8, sidebar.getCollapsedChats().size);
+        Seq<Object> merged = sidebar.buildMergedFeedChronological();
+        assertEquals(9, merged.size);
+        assertEquals("Chat 1", ((LeftSidebarFragment.CollapsedChatEntry)merged.get(0)).message);
+        assertEquals("Chat 2", ((LeftSidebarFragment.CollapsedChatEntry)merged.get(1)).message);
+        assertTrue(merged.get(2) instanceof SidebarAlerts.AlertEntry);
+        assertEquals("Chat 3", ((LeftSidebarFragment.CollapsedChatEntry)merged.get(3)).message);
+        assertEquals("Chat 8", ((LeftSidebarFragment.CollapsedChatEntry)merged.get(8)).message);
+
+        // Age Chat 1 & Chat 2 past lifetime while keeping Chat 3..8 alive
+        for(int i = 2; i < sidebar.getCollapsedChats().size; i++){
+            sidebar.getCollapsedChats().get(i).remainingSec += 4f;
+        }
+        sidebar.tickCollapsedChats(LeftSidebarFragment.CollapsedChatEntry.LIFETIME_SEC + 0.5f);
+        assertEquals(6, sidebar.getCollapsedChats().size);
+
+        // Now Alert moves to the top (index 0) because older chats above it dissipated
+        Seq<Object> afterExpiry = sidebar.buildMergedFeedChronological();
+        assertEquals(7, afterExpiry.size);
+        assertTrue(afterExpiry.get(0) instanceof SidebarAlerts.AlertEntry);
+        assertEquals("Chat 3", ((LeftSidebarFragment.CollapsedChatEntry)afterExpiry.get(1)).message);
+        assertEquals("Chat 8", ((LeftSidebarFragment.CollapsedChatEntry)afterExpiry.get(6)).message);
+
+        // One-time event alerts fade off the collapsed HUD after 10s while remaining in Alerts tab
+        sidebar.alerts.tickCollapsedEventAlerts(SidebarAlerts.EVENT_COLLAPSED_LIFETIME_SEC + 0.5f);
+        assertEquals(1, sidebar.alerts.activeCount());
+        assertFalse(sidebar.alerts.hasVisibleCollapsed());
+        assertEquals(6, sidebar.buildMergedFeedChronological().size); // only Chat 3..8 remain on collapsed HUD
+
+        // Persistent alerts (e.g. coreItemEmpty) stay visible on the collapsed HUD even after 30s
+        mindustry.world.modules.ItemModule emptyTest = new mindustry.world.modules.ItemModule();
+        emptyTest.set(Items.copper, 10);
+        sidebar.alerts.updateCoreItemsState(emptyTest, 0f, 0f);
+        emptyTest.set(Items.copper, 0);
+        sidebar.alerts.updateCoreItemsState(emptyTest, 0f, 0f);
+        sidebar.alerts.tickCollapsedEventAlerts(30f);
+        assertTrue(sidebar.alerts.hasVisibleCollapsed());
+        assertEquals(7, sidebar.buildMergedFeedChronological().size);
+
+        // Re-triggering the faded one-time cluster brings it back onto the collapsed HUD for 10s
+        sidebar.alerts.recordBlockDestroyed(Blocks.thoriumReactor, 102f, 102f);
+        assertEquals(8, sidebar.buildMergedFeedChronological().size);
+
+        // History retention pruning: old one-time alerts are pruned past retentionMinutes, persistent stays, Forever keeps all
+        long now = Time.millis() + 10L * 60_000L;
+        sidebar.alerts.pruneExpiredHistory(now, ForkQoL.ALERT_HISTORY_FOREVER);
+        assertEquals(2, sidebar.alerts.activeCount());
+        sidebar.alerts.pruneExpiredHistory(now, 5);
+        assertEquals(1, sidebar.alerts.activeCount());
+        assertEquals(SidebarAlerts.AlertKind.coreItemEmpty, sidebar.alerts.entries.get(0).kind);
+    }
+
+    @Test
+    void testSnapshotExponentialRetention(){
+        long base = 180_000L; // 3 minutes
+        Seq<SnapshotManager.SnapshotEntry> list = new Seq<>();
+        for(int i = 0; i < 12; i++){
+            long ts = 1_000_000L + i * base;
+            list.add(new SnapshotManager.SnapshotEntry(
+                "s" + i,
+                "custom-test",
+                Vars.tmpDirectory.child("s" + i + ".msav"),
+                Vars.tmpDirectory.child("s" + i + ".png"),
+                ts,
+                (i + 1L) * base,
+                i + 1,
+                false,
+                false,
+                "TestMap",
+                i == 2 // pin s2
+            ));
+        }
+
+        // 11 unpinned, maxUnpinned = 8 -> 3 victims chosen from older tail, never s2 (pinned) and never newest 5 unpinned (s7..s11)
+        Seq<SnapshotManager.SnapshotEntry> victims = SnapshotManager.selectPruneVictims(list, 8, base);
+        assertEquals(3, victims.size);
+        for(SnapshotManager.SnapshotEntry v : victims){
+            assertFalse(v.pinned, "Pinned snapshot must never be pruned");
+            assertTrue(v.wave <= 7, "Newest 5 unpinned snapshots (W8..W12) must be protected, got W" + v.wave);
+        }
+
+        // maxUnpinned = 5 protects exactly newest 5 unpinned, pruning all older unpinned
+        Seq<SnapshotManager.SnapshotEntry> victims5 = SnapshotManager.selectPruneVictims(list, 5, base);
+        assertEquals(6, victims5.size);
+        for(SnapshotManager.SnapshotEntry v : victims5){
+            assertFalse(v.pinned);
+            assertTrue(v.wave <= 7);
+        }
+
+        // Duplicate playtimes in tail should prune first
+        Seq<SnapshotManager.SnapshotEntry> dupes = new Seq<>();
+        for(int i = 0; i < 7; i++){
+            long pt = (i == 1 || i == 2) ? 300_000L : i * base;
+            dupes.add(new SnapshotManager.SnapshotEntry(
+                "d" + i, "custom-test",
+                Vars.tmpDirectory.child("d" + i + ".msav"),
+                Vars.tmpDirectory.child("d" + i + ".png"),
+                1_000_000L + i * 1000L, pt, i + 1, false, false, "TestMap", false
+            ));
+        }
+        Seq<SnapshotManager.SnapshotEntry> dupeVictims = SnapshotManager.selectPruneVictims(dupes, 6, base);
+        assertEquals(1, dupeVictims.size);
+        assertEquals("d1", dupeVictims.get(0).id);
+    }
+
+    @Test
+    void testSnapshotDeferredLinearTruncation() throws Exception{
+        arc.files.Fi prevSnapDir = Vars.snapshotDirectory;
+        boolean prevAuto = ForkQoL.autoSnapshots;
+        int prevMax = ForkQoL.snapshotMaxCount;
+        try{
+            Vars.snapshotDirectory = Vars.tmpDirectory.child("snap-test-trunc-" + Time.millis());
+            Vars.snapshotDirectory.mkdirs();
+            ForkQoL.autoSnapshots = true;
+            ForkQoL.snapshotMaxCount = 15;
+
+            Vars.world.loadMap(Vars.maps.defaultMaps().first());
+            Vars.state.rules.sector = null;
+            Vars.state.rules.waves = true;
+            Vars.state.set(mindustry.core.GameState.State.playing);
+            if(Vars.control != null && Vars.control.saves != null){
+                Vars.control.saves.resetSave();
+            }
+
+            SnapshotManager mgr = new SnapshotManager();
+            try{
+                Events.fire(new mindustry.game.EventType.WorldLoadEvent());
+
+                Vars.state.wave = 1;
+                assertTrue(mgr.takeSnapshot(true));
+                Thread.sleep(5);
+                Vars.state.wave = 2;
+                assertTrue(mgr.takeSnapshot(true));
+                Thread.sleep(5);
+                Vars.state.wave = 3;
+                assertTrue(mgr.takeSnapshot(true));
+                Thread.sleep(5);
+                Vars.state.wave = 4;
+                assertTrue(mgr.takeSnapshot(true));
+                mgr.awaitPendingWrites();
+
+                assertEquals(4, mgr.getEntries().size);
+                SnapshotManager.SnapshotEntry w2 = mgr.getEntries().get(1);
+                SnapshotManager.SnapshotEntry w3 = mgr.getEntries().get(2);
+                SnapshotManager.SnapshotEntry w4 = mgr.getEntries().get(3);
+                mgr.togglePin(w3); // Pin W3 so it survives truncation
+
+                // Rewind to W2: W4 is marked pending-replace, W3 is pinned (not marked), nothing deleted yet
+                // LIVE insertion index should be 2 (right after W2, before W3)
+                assertEquals(4, mgr.getCurrentInsertionIndex());
+                mgr.rewind(w2);
+                assertEquals(4, mgr.getEntries().size);
+                assertEquals(2, mgr.getCurrentInsertionIndex());
+                assertSame(w2, mgr.getCurrentAnchorEntry());
+                assertFalse(mgr.isPendingReplace(w2));
+                assertFalse(mgr.isPendingReplace(w3));
+                assertTrue(mgr.isPendingReplace(w4));
+
+                // Deleting W2 keeps LIVE positioned between W1 and W3 (index 1)
+                mgr.deleteSnapshot(w2);
+                assertEquals(3, mgr.getEntries().size);
+                assertEquals(1, mgr.getCurrentInsertionIndex());
+
+                // Taking first new snapshot on rewound timeline truncates W4 while keeping W1, W3(pinned), and new W2b,
+                // and returns LIVE insertion index to the end (entries.size)
+                assertTrue(mgr.takeSnapshot(true));
+                mgr.awaitPendingWrites();
+                assertEquals(3, mgr.getEntries().size);
+                assertFalse(mgr.getEntries().contains(w4, true));
+                assertTrue(mgr.getEntries().contains(w3, true));
+                assertFalse(mgr.isPendingReplace(mgr.getEntries().peek()));
+                assertEquals(mgr.getEntries().size, mgr.getCurrentInsertionIndex());
+                assertNull(mgr.getCurrentAnchorEntry());
+                for(arc.files.Fi child : Vars.snapshotDirectory.child(mgr.getActiveGroup()).list()){
+                    assertFalse(child.name().endsWith(".tmp"), "No temp files should remain: " + child.name());
+                }
+            }finally{
+                mgr.dispose();
+            }
+        }finally{
+            if(Vars.snapshotDirectory != null && Vars.snapshotDirectory.exists()){
+                Vars.snapshotDirectory.deleteDirectory();
+            }
+            Vars.snapshotDirectory = prevSnapDir;
+            ForkQoL.autoSnapshots = prevAuto;
+            ForkQoL.snapshotMaxCount = prevMax;
+            Vars.logic.reset();
+            Vars.state.set(mindustry.core.GameState.State.menu);
+        }
+    }
+
+    @Test
+    void testSnapshotGroupKeysAndSandboxCleanup() throws Exception{
+        arc.files.Fi prevSnapDir = Vars.snapshotDirectory;
+        boolean prevAuto = ForkQoL.autoSnapshots;
+        try{
+            Vars.snapshotDirectory = Vars.tmpDirectory.child("snap-test-grp-" + Time.millis());
+            Vars.snapshotDirectory.mkdirs();
+            ForkQoL.autoSnapshots = true;
+
+            Vars.world.loadMap(Vars.maps.defaultMaps().first());
+            if(Vars.control != null && Vars.control.saves != null){
+                Vars.control.saves.resetSave();
+            }
+            Vars.state.rules.sector = null;
+            Vars.state.rules.infiniteResources = true; // sandbox mode
+            Vars.state.set(mindustry.core.GameState.State.playing);
+
+            // Persist a custom-* directory to ensure sandbox cleanup doesn't touch it
+            arc.files.Fi customKeep = Vars.snapshotDirectory.child("custom-KeepMe");
+            customKeep.mkdirs();
+            customKeep.child("dummy.txt").writeString("keep");
+
+            SnapshotManager mgr = new SnapshotManager();
+            try{
+                // Entering sandbox via StateChangeEvent (even with attackMode + infiniteResources) binds immediately
+                Vars.state.rules.attackMode = true;
+                Vars.state.set(mindustry.core.GameState.State.menu);
+                Vars.state.set(mindustry.core.GameState.State.playing);
+                String sandboxGroup = mgr.getActiveGroup();
+                assertNotNull(sandboxGroup);
+                assertTrue(sandboxGroup.startsWith("sandbox-"));
+                assertEquals(0, mgr.getEntries().size);
+
+                assertTrue(mgr.takeSnapshot(true));
+                mgr.awaitPendingWrites();
+                assertEquals(1, mgr.getEntries().size);
+                assertTrue(Vars.snapshotDirectory.child(sandboxGroup).exists());
+
+                // Exit to menu cleans up unpinned sandbox snapshots while preserving custom-*
+                Vars.state.set(mindustry.core.GameState.State.menu);
+                mgr.awaitPendingWrites();
+                assertFalse(Vars.snapshotDirectory.child(sandboxGroup).exists());
+                assertTrue(customKeep.exists());
+
+                // Entering a second sandbox session starts clean and taking a snapshot does NOT resurrect old snapshots;
+                // pinning a snapshot in sandbox preserves ONLY that pinned snapshot across exit
+                Vars.state.set(mindustry.core.GameState.State.playing);
+                String sandboxGroup2 = mgr.getActiveGroup();
+                assertNotNull(sandboxGroup2);
+                assertEquals(sandboxGroup, sandboxGroup2);
+                assertEquals(0, mgr.getEntries().size);
+
+                assertTrue(mgr.takeSnapshot(true)); // s1 (will be pinned)
+                Thread.sleep(5);
+                assertTrue(mgr.takeSnapshot(true)); // s2 (unpinned)
+                mgr.awaitPendingWrites();
+                assertEquals(2, mgr.getEntries().size);
+                SnapshotManager.SnapshotEntry pinnedSnap = mgr.getEntries().get(0);
+                SnapshotManager.SnapshotEntry unpinnedSnap = mgr.getEntries().get(1);
+                mgr.togglePin(pinnedSnap);
+                mgr.awaitPendingWrites();
+
+                Vars.state.set(mindustry.core.GameState.State.menu);
+                mgr.awaitPendingWrites();
+                assertTrue(pinnedSnap.file.exists(), "Pinned sandbox snapshot must survive exit cleanup");
+                assertFalse(unpinnedSnap.file.exists(), "Unpinned sandbox snapshot must be cleared on exit");
+
+                // Re-entering sandbox restores only the pinned snapshot
+                Vars.state.set(mindustry.core.GameState.State.playing);
+                assertEquals(1, mgr.getEntries().size);
+                assertTrue(mgr.getEntries().get(0).pinned);
+            }finally{
+                mgr.dispose();
+            }
+
+            // Verify group key resolution for custom non-sandbox
+            Vars.state.rules.attackMode = false;
+            Vars.state.rules.infiniteResources = false;
+            Vars.state.set(mindustry.core.GameState.State.playing);
+            assertTrue(SnapshotManager.resolveGroupKey().startsWith("custom-"));
+        }finally{
+            if(Vars.snapshotDirectory != null && Vars.snapshotDirectory.exists()){
+                Vars.snapshotDirectory.deleteDirectory();
+            }
+            Vars.snapshotDirectory = prevSnapDir;
+            ForkQoL.autoSnapshots = prevAuto;
+            Vars.logic.reset();
+            Vars.state.set(mindustry.core.GameState.State.menu);
+        }
+    }
+
+    @Test
+    void testCopyWithStrippedSector() throws Exception{
+        arc.files.Fi src = Vars.tmpDirectory.child("strip-src-" + Time.millis() + ".msav");
+        arc.files.Fi dst = Vars.tmpDirectory.child("strip-dst-" + Time.millis() + ".msav");
+        try{
+            Vars.world.loadMap(Vars.maps.defaultMaps().first());
+            Vars.state.rules.sector = mindustry.content.Planets.serpulo.sectors.first();
+            Vars.state.set(mindustry.core.GameState.State.playing);
+
+            mindustry.io.SaveOptions opts = new mindustry.io.SaveOptions();
+            opts.skipCampaignFlush = true;
+            mindustry.io.SaveIO.save(src, opts);
+            mindustry.io.SaveMeta srcMeta = mindustry.io.SaveIO.getMeta(src);
+            assertNotNull(srcMeta.rules.sector);
+
+            mindustry.io.SaveIO.copyWithStrippedSector(src, dst);
+            assertTrue(mindustry.io.SaveIO.isSaveValid(dst));
+            mindustry.io.SaveMeta dstMeta = mindustry.io.SaveIO.getMeta(dst);
+            assertNull(dstMeta.rules.sector);
+            assertEquals("", dstMeta.tags.get("sectorPreset", ""));
+        }finally{
+            if(src.exists()) src.delete();
+            if(dst.exists()) dst.delete();
+            Vars.state.rules.sector = null;
+            Vars.logic.reset();
+            Vars.state.set(mindustry.core.GameState.State.menu);
+        }
+    }
+
+    @Test
+    void testSnapshotSettingsAndForcedPauseHelper(){
+        boolean prevAuto = ForkQoL.autoSnapshots;
+        int prevInt = ForkQoL.snapshotIntervalMin;
+        int prevMax = ForkQoL.snapshotMaxCount;
+        int prevRet = ForkQoL.snapshotRetentionDays;
+        boolean prevForced = ForkQoL.gameOverForcedPause;
+        boolean prevAfter = Vars.state.afterGameOver;
+        boolean prevWon = Vars.state.won;
+        var prevSector = Vars.state.rules.sector;
+        try{
+            Core.settings.put("qol.autosnapshots", true);
+            Core.settings.put("qol.snapshotintervalmin", 7);
+            Core.settings.put("qol.snapshotmaxcount", 22);
+            Core.settings.put("qol.snapshotretentiondays", 10);
+            Core.settings.put("qol.gameoverforcedpause", true);
+            ForkQoL.syncFromSettings();
+            assertTrue(ForkQoL.autoSnapshots);
+            assertEquals(7, ForkQoL.snapshotIntervalMin);
+            assertEquals(22, ForkQoL.snapshotMaxCount);
+            assertEquals(10, ForkQoL.snapshotRetentionDays);
+            assertTrue(ForkQoL.gameOverForcedPause);
+
+            Vars.state.rules.sector = null;
+            Vars.state.afterGameOver = true;
+            Vars.state.won = false;
+            assertTrue(ForkQoL.isForcedPauseGameOver());
+
+            Vars.state.won = true;
+            assertFalse(ForkQoL.isForcedPauseGameOver());
+
+            ForkQoL.resetDefaults();
+            assertFalse(ForkQoL.autoSnapshots);
+            assertFalse(ForkQoL.gameOverForcedPause);
+            assertEquals(3, ForkQoL.snapshotIntervalMin);
+            assertEquals(15, ForkQoL.snapshotMaxCount);
+            assertEquals(14, ForkQoL.snapshotRetentionDays);
+        }finally{
+            Vars.state.afterGameOver = prevAfter;
+            Vars.state.won = prevWon;
+            Vars.state.rules.sector = prevSector;
+            Core.settings.put("qol.autosnapshots", prevAuto);
+            Core.settings.put("qol.snapshotintervalmin", prevInt);
+            Core.settings.put("qol.snapshotmaxcount", prevMax);
+            Core.settings.put("qol.snapshotretentiondays", prevRet);
+            Core.settings.put("qol.gameoverforcedpause", prevForced);
+            ForkQoL.syncFromSettings();
+        }
+    }
+
+    @Test
+    void testSnapshotAgeCleanupSkipsPinned(){
+        arc.files.Fi root = Vars.tmpDirectory.child("snap-age-test-" + Time.millis());
+        try{
+            long now = 2_000_000_000_000L;
+            long oldTs = now - 10L * 86_400_000L;
+            long freshTs = now - 2L * 86_400_000L;
+
+            arc.files.Fi g1 = root.child("sector-serpulo-15");
+            g1.mkdirs();
+            arc.files.Fi oldUnpinned = g1.child(oldTs + "_1.msav");
+            arc.files.Fi oldUnpinnedPng = g1.child(oldTs + "_1.png");
+            arc.files.Fi oldPinned = g1.child(oldTs + "_2.pin.msav");
+            arc.files.Fi oldPinnedPng = g1.child(oldTs + "_2.png");
+            arc.files.Fi freshUnpinned = g1.child(freshTs + "_3.msav");
+            arc.files.Fi freshUnpinnedPng = g1.child(freshTs + "_3.png");
+            oldUnpinned.writeString("a");
+            oldUnpinnedPng.writeString("a");
+            oldPinned.writeString("b");
+            oldPinnedPng.writeString("b");
+            freshUnpinned.writeString("c");
+            freshUnpinnedPng.writeString("c");
+
+            arc.files.Fi gEmptyAfter = root.child("custom-OnlyOld");
+            gEmptyAfter.mkdirs();
+            gEmptyAfter.child(oldTs + "_9.msav").writeString("d");
+            gEmptyAfter.child(oldTs + "_9.png").writeString("d");
+
+            // Never mode deletes nothing
+            assertEquals(0, SnapshotManager.pruneExpiredOnDisk(root, now, ForkQoL.SNAPSHOT_RETENTION_NEVER));
+            assertTrue(oldUnpinned.exists());
+
+            // 5-day retention deletes expired unpinned + their PNGs + empty group dir, keeps fresh & pinned
+            int deleted = SnapshotManager.pruneExpiredOnDisk(root, now, 5);
+            assertEquals(2, deleted);
+            assertFalse(oldUnpinned.exists());
+            assertFalse(oldUnpinnedPng.exists());
+            assertTrue(oldPinned.exists());
+            assertTrue(oldPinnedPng.exists());
+            assertTrue(freshUnpinned.exists());
+            assertTrue(freshUnpinnedPng.exists());
+            assertFalse(gEmptyAfter.exists());
+        }finally{
+            if(root.exists()) root.deleteDirectory();
+        }
+    }
+
+    @Test
+    void testObjectiveTimerOwnRowFormatting(){
+        assertEquals("[accent]Enemies approaching in\n[lightgray]2:31[]",
+            HudFragment.ensureTimerOnOwnRow("[accent]Enemies approaching in [lightgray]2:31[]"));
+        assertEquals("[accent]Enemies approaching in\n[lightgray]2:31[]",
+            HudFragment.ensureTimerOnOwnRow("[accent]Enemies approaching in\n[lightgray]2:31[]"));
+        assertEquals("Wave starts in\n45",
+            HudFragment.ensureTimerOnOwnRow("Wave starts in 45"));
+    }
+
+    @Test
+    void testSubmittedChatEmptyDetection(){
+        assertTrue(LeftSidebarFragment.isSubmittedChatEmpty("", ""));
+        assertTrue(LeftSidebarFragment.isSubmittedChatEmpty("   ", ""));
+        assertTrue(LeftSidebarFragment.isSubmittedChatEmpty("/t ", "/t "));
+        assertTrue(LeftSidebarFragment.isSubmittedChatEmpty("/t", "/t "));
+        assertFalse(LeftSidebarFragment.isSubmittedChatEmpty("hello", ""));
+        assertFalse(LeftSidebarFragment.isSubmittedChatEmpty("/t hello", "/t "));
+    }
+
+    @Test
+    void testPlaytimeAndSnapshotTimersFreezeWhilePaused() throws Exception{
+        arc.files.Fi prevSnapDir = Vars.snapshotDirectory;
+        boolean prevAuto = ForkQoL.autoSnapshots;
+        int prevInt = ForkQoL.snapshotIntervalMin;
+        try{
+            Vars.snapshotDirectory = Vars.tmpDirectory.child("snap-pause-test-" + Time.millis());
+            Vars.snapshotDirectory.mkdirs();
+            ForkQoL.autoSnapshots = true;
+            ForkQoL.snapshotIntervalMin = 3;
+
+            // 1. Saves.update() freezes totalPlaytime while paused and doesn't jump on resume
+            Saves saves = new Saves();
+            Saves.SaveSlot dummySlot = saves.new SaveSlot(Vars.tmpDirectory.child("dummy-slot-" + Time.millis() + ".msav"));
+            saves.setCurrent(dummySlot);
+            saves.setTotalPlaytime(10_000L);
+
+            Vars.world.loadMap(Vars.maps.defaultMaps().first());
+            Vars.state.set(mindustry.core.GameState.State.playing);
+            saves.update();
+            Thread.sleep(30);
+            Vars.state.set(mindustry.core.GameState.State.paused);
+            saves.update();
+            long ptAtPause = saves.getTotalPlaytime();
+            Thread.sleep(60);
+            saves.update();
+            assertEquals(ptAtPause, saves.getTotalPlaytime(), "Playtime must not advance while paused");
+            Vars.state.set(mindustry.core.GameState.State.playing);
+            saves.update();
+            assertEquals(ptAtPause, saves.getTotalPlaytime(), "Resuming from pause must not jump by paused wall-clock duration");
+
+            // 2. SnapshotManager.update() freezes countdown & playtime while paused
+            SnapshotManager mgr = new SnapshotManager();
+            try{
+                Vars.state.set(mindustry.core.GameState.State.playing);
+                Time.delta = 60f; // 1 second
+                mgr.update();
+                float beforePauseRem = mgr.secondsUntilNextAuto();
+                long beforePausePt = mgr.getCurrentPlaytimeMs();
+
+                Vars.state.set(mindustry.core.GameState.State.paused);
+                for(int i = 0; i < 5; i++) mgr.update();
+                assertEquals(beforePauseRem, mgr.secondsUntilNextAuto(), 0.001f);
+                assertEquals(beforePausePt, mgr.getCurrentPlaytimeMs());
+            }finally{
+                mgr.dispose();
+            }
+
+            // 3. Playtime delta formatting handles both past and future entries
+            assertEquals("45s ago", SnapshotManager.formatPlaytimeDelta(100_000L, 55_000L));
+            assertEquals("+45s", SnapshotManager.formatPlaytimeDelta(55_000L, 100_000L));
+            assertEquals("+2m", SnapshotManager.formatPlaytimeDelta(10_000L, 130_000L));
+        }finally{
+            Time.delta = 1f;
+            if(Vars.snapshotDirectory != null && Vars.snapshotDirectory.exists()){
+                Vars.snapshotDirectory.deleteDirectory();
+            }
+            Vars.snapshotDirectory = prevSnapDir;
+            ForkQoL.autoSnapshots = prevAuto;
+            ForkQoL.snapshotIntervalMin = prevInt;
+            Vars.logic.reset();
+            Vars.state.set(mindustry.core.GameState.State.menu);
+        }
+    }
+
+    @Test
+    void testCampaignRewindRestoresWave() throws Exception{
+        arc.files.Fi prevSnapDir = Vars.snapshotDirectory;
+        boolean prevAuto = ForkQoL.autoSnapshots;
+        Sector sector = mindustry.content.Planets.serpulo.sectors.first();
+        int prevInfoWave = sector.info.wave;
+        boolean prevInfoWaves = sector.info.waves;
+        boolean prevInfoCore = sector.info.hasCore;
+        boolean prevInfoCaptured = sector.info.wasCaptured;
+        Saves.SaveSlot prevSectorSave = sector.save;
+        try{
+            Vars.snapshotDirectory = Vars.tmpDirectory.child("snap-camp-wave-" + Time.millis());
+            Vars.snapshotDirectory.mkdirs();
+            ForkQoL.autoSnapshots = true;
+
+            Vars.world.loadMap(Vars.maps.defaultMaps().first());
+            Vars.state.rules.sector = sector;
+            Vars.state.rules.waves = true;
+            Vars.state.wave = 3;
+            Vars.state.set(mindustry.core.GameState.State.playing);
+
+            SnapshotManager mgr = new SnapshotManager();
+            try{
+                Events.fire(new mindustry.game.EventType.WorldLoadEvent());
+                assertTrue(mgr.takeSnapshot(true));
+                mgr.awaitPendingWrites();
+                assertEquals(1, mgr.getEntries().size);
+                SnapshotManager.SnapshotEntry w3Snap = mgr.getEntries().get(0);
+                assertEquals(3, w3Snap.wave);
+
+                // Advance wave & sector.info to wave 8
+                Vars.state.wave = 8;
+                sector.info.prepare(sector);
+                assertEquals(8, sector.info.wave);
+
+            // Rewind back to Wave 3 snapshot: SaveLoadEvent must NOT overwrite state.wave back to 8
+                mgr.rewind(w3Snap);
+                assertEquals(3, Vars.state.wave, "Campaign rewind must restore wave to 3");
+                assertEquals(3, sector.info.wave, "Campaign sector.info.wave must sync to rewound wave 3");
+            }finally{
+                mgr.dispose();
+            }
+        }finally{
+            sector.info.wave = prevInfoWave;
+            sector.info.waves = prevInfoWaves;
+            sector.info.hasCore = prevInfoCore;
+            sector.info.wasCaptured = prevInfoCaptured;
+            sector.save = prevSectorSave;
+            if(Vars.snapshotDirectory != null && Vars.snapshotDirectory.exists()){
+                Vars.snapshotDirectory.deleteDirectory();
+            }
+            Vars.snapshotDirectory = prevSnapDir;
+            ForkQoL.autoSnapshots = prevAuto;
+            Vars.state.rules.sector = null;
+            Vars.logic.reset();
+            Vars.state.set(mindustry.core.GameState.State.menu);
+        }
+    }
+
+    @Test
+    void testProgressBarFormattingAndDrawableMinSizes(){
+        assertEquals("42%  13s", ForkQoL.formatProgressBarText(0.42f, 12.2f));
+        assertEquals("65%  3.4s", ForkQoL.formatProgressBarText(0.65f, 3.44f));
+        assertEquals("50%", ForkQoL.formatProgressBarText(0.5f, Float.NaN));
+        assertEquals("100%", ForkQoL.formatProgressBarText(1f, 0f));
+
+        var chevron0 = mindustry.ui.dialogs.SnapshotsDialog.createChevronDrawable(() -> 0);
+        var chevron1 = mindustry.ui.dialogs.SnapshotsDialog.createChevronDrawable(() -> 1);
+        var chevron2 = mindustry.ui.dialogs.SnapshotsDialog.createChevronDrawable(() -> 2);
+        assertTrue(chevron0.getMinWidth() > 0f && chevron0.getMinHeight() > 0f);
+        assertTrue(chevron1.getMinWidth() > 0f && chevron1.getMinHeight() > 0f);
+        assertTrue(chevron2.getMinWidth() > 0f && chevron2.getMinHeight() > 0f);
+
+        assertTrue(Core.files.internal("sprites/icon-select-add.png").exists());
+        assertTrue(Core.files.internal("sprites/icon-save-rewind.png").exists());
+
+        var stickersIcon = mindustry.ui.dialogs.SnapshotsDialog.getStickersIcon();
+        var rewindIcon = mindustry.ui.dialogs.SnapshotsDialog.getRewindIcon();
+        assertNotNull(stickersIcon);
+        assertNotNull(rewindIcon);
+        assertTrue(stickersIcon.getMinWidth() > 0f && stickersIcon.getMinHeight() > 0f);
+        assertTrue(rewindIcon.getMinWidth() > 0f && rewindIcon.getMinHeight() > 0f);
+        assertTrue(mindustry.ui.dialogs.SnapshotsDialog.customGlyphSize() > 0f);
+    }
+
+    @Test
+    void testAudioBalancerCascadePersistenceAndUnwrap(){
+        String prevJson = mindustry.audio.AudioBalancer.saveToString();
+        int prevSfx = Core.settings.getInt("sfxvol", 100);
+        boolean prevBalanced = ForkQoL.balancedAudio;
+        try{
+            mindustry.audio.AudioBalancer.resetAll();
+            Core.settings.put("sfxvol", 80);
+            ForkQoL.balancedAudio = true;
+
+            var cat = mindustry.audio.AudioBalancer.AudioCategory.weapons;
+            String clipKey = "shootTestClip";
+            String entityKey = "block:test-turret";
+            String partKey = "part:block:test-turret:shoot";
+
+            // Set cascade: Master 80% x Category 70% x Clip 80% x Entity 50% x Part 150%
+            mindustry.audio.AudioBalancer.setNode(cat.key, 70, false, false);
+            mindustry.audio.AudioBalancer.setNode("clip:" + clipKey, 80, false, false);
+            mindustry.audio.AudioBalancer.setNode(entityKey, 50, false, false);
+            mindustry.audio.AudioBalancer.setNode(partKey, 150, false, false);
+
+            var info = mindustry.audio.AudioBalancer.computeEffective(cat, clipKey, entityKey, partKey, partKey);
+            assertEquals(150, info.ownPct);
+            assertFalse(info.ownMuted);
+            assertNull(info.higherMutedBy);
+            assertEquals(34, info.effectivePct); // 0.8 * 0.7 * 0.8 * 0.5 * 1.5 = 0.336 -> 34%
+            assertEquals(0.336f, info.effectiveGain, 0.001f);
+            assertEquals(0.42f, info.runtimeGain, 0.001f); // 0.7 * 0.8 * 0.5 * 1.5 = 0.42
+            // Preview matches in-game effective volume (including balancedAudio center trim for non-UI SFX)
+            assertEquals(0.336f * mindustry.audio.SoundControl.BALANCED_CENTER_TRIM,
+                mindustry.audio.AudioBalancer.computePreviewVolume(cat, info.effectiveGain), 0.001f);
+            assertEquals(0.336f,
+                mindustry.audio.AudioBalancer.computePreviewVolume(mindustry.audio.AudioBalancer.AudioCategory.ui, info.effectiveGain), 0.001f);
+            ForkQoL.balancedAudio = false;
+            assertEquals(0.336f,
+                mindustry.audio.AudioBalancer.computePreviewVolume(cat, info.effectiveGain), 0.001f);
+            assertEquals(0f, mindustry.audio.AudioBalancer.computePreviewVolume(cat, 0f), 0.0001f);
+            ForkQoL.balancedAudio = true;
+            assertTrue(info.higherSummary.contains("Master SFX 80%"));
+            assertTrue(info.higherSummary.contains("Weapons & Beams 70%"));
+            assertTrue(info.higherSummary.contains("shootTestClip 80%"));
+            assertTrue(info.higherSummary.contains("test-turret 50%"));
+
+            // Mute higher layer -> higherMutedBy names highest muted layer
+            mindustry.audio.AudioBalancer.setNode(cat.key, 70, true, false);
+            var mutedInfo = mindustry.audio.AudioBalancer.computeEffective(cat, clipKey, entityKey, partKey, partKey);
+            assertEquals(cat.displayName, mutedInfo.higherMutedBy);
+            assertEquals(0f, mutedInfo.runtimeGain, 0.0001f);
+            assertEquals(0, mutedInfo.effectivePct);
+
+            // Persistence round-trip
+            String json = mindustry.audio.AudioBalancer.saveToString();
+            mindustry.audio.AudioBalancer.resetAll();
+            assertEquals(0, mindustry.audio.AudioBalancer.modifiedCount());
+            mindustry.audio.AudioBalancer.loadFromString(json);
+            assertEquals(4, mindustry.audio.AudioBalancer.modifiedCount());
+            assertTrue(mindustry.audio.AudioBalancer.getNode(cat.key).muted);
+            assertEquals(150, mindustry.audio.AudioBalancer.getNode(partKey).volumePct);
+
+            // Classify clip heuristics
+            assertEquals(mindustry.audio.AudioBalancer.AudioCategory.weapons, mindustry.audio.AudioBalancer.classifyClip("sounds/shoot/shootLancer.ogg"));
+            assertEquals(mindustry.audio.AudioBalancer.AudioCategory.explosions, mindustry.audio.AudioBalancer.classifyClip("sounds/explosions/explosionReactor.ogg"));
+            assertEquals(mindustry.audio.AudioBalancer.AudioCategory.ambient, mindustry.audio.AudioBalancer.classifyClip("sounds/loops/loopConveyor.ogg"));
+            assertEquals(mindustry.audio.AudioBalancer.AudioCategory.units, mindustry.audio.AudioBalancer.classifyClip("sounds/movement/mechStep.ogg"));
+            assertEquals(mindustry.audio.AudioBalancer.AudioCategory.ui, mindustry.audio.AudioBalancer.classifyClip("sounds/ui/uiButton.ogg"));
+            assertEquals(mindustry.audio.AudioBalancer.AudioCategory.blocks, mindustry.audio.AudioBalancer.classifyClip("sounds/block/blockPlace1.ogg"));
+
+            // Unwrap null/none safety
+            assertSame(mindustry.gen.Sounds.none, mindustry.audio.AudioBalancer.unwrap(mindustry.gen.Sounds.none));
+        }finally{
+            ForkQoL.balancedAudio = prevBalanced;
+            Core.settings.put("sfxvol", prevSfx);
+            mindustry.audio.AudioBalancer.loadFromString(prevJson);
+        }
+    }
+
+    @Test
+    void testMinimapQualityDefaultsAndReset(){
+        int prevQuality = ForkQoL.minimapQuality;
+        int prevSetting = Core.settings.getInt("qol.minimapquality", ForkQoL.MINIMAP_DETAILED_SPRITES);
+        try{
+            assertEquals(ForkQoL.MINIMAP_DETAILED_SPRITES, ForkQoL.MINIMAP_DETAILED_SPRITES);
+            ForkQoL.minimapQuality = ForkQoL.MINIMAP_DETAILED_SPRITES;
+            ForkQoL.resetDefaults();
+            assertEquals(ForkQoL.MINIMAP_VANILLA, ForkQoL.minimapQuality);
+            assertEquals(ForkQoL.MINIMAP_VANILLA, Core.settings.getInt("qol.minimapquality", -1));
+        }finally{
+            ForkQoL.minimapQuality = prevQuality;
+            Core.settings.put("qol.minimapquality", prevSetting);
+        }
+    }
+
+    @Test
+    void testMinimapSpriteRendererOutlinesSeamsAndCap(){
+        int w = 16, h = 16;
+        mindustry.world.Tiles tiles = new mindustry.world.Tiles(w, h);
+        for(int y = 0; y < h; y++){
+            for(int x = 0; x < w; x++){
+                mindustry.world.Tile t = new mindustry.world.Tile(x, y, Blocks.stone, Blocks.air, Blocks.air);
+                tiles.set(x, y, t);
+            }
+        }
+
+        // Two touching 1x1 copper walls on Team.sharded at (4,4) and (5,4)
+        tiles.getn(4, 4).setBlock(Blocks.copperWall, Team.sharded);
+        tiles.getn(5, 4).setBlock(Blocks.copperWall, Team.sharded);
+
+        // Large 2x2 copper wall on Team.sharded at (10,10)..(11,11)
+        mindustry.world.Tile bigCenter = tiles.getn(10, 10);
+        bigCenter.setBlock(Blocks.copperWallLarge, Team.sharded);
+        for(int dy = 0; dy < 2; dy++){
+            for(int dx = 0; dx < 2; dx++){
+                mindustry.world.Tile other = tiles.getn(10 + dx, 10 + dy);
+                if(other != bigCenter){
+                    other.setBlock(Blocks.copperWallLarge, Team.sharded);
+                    other.build = bigCenter.build;
+                }
+            }
+        }
+
+        int teamRgba = Team.sharded.color.rgba8888();
+        arc.graphics.Pixmap pix = new arc.graphics.Pixmap(w * 4, h * 4);
+        try{
+            // Render in Block Colors (4px) mode
+            for(int y = 0; y < h; y++){
+                for(int x = 0; x < w; x++){
+                    MinimapSpriteRenderer.renderTile4x(pix, tiles, tiles.getn(x, y), ForkQoL.MINIMAP_BLOCK_COLORS, false);
+                }
+            }
+
+            int py4 = (h - 1 - 4) * 4;
+            // Outer West edge of (4,4) has team outline
+            assertEquals(teamRgba, pix.get(4 * 4 + 0, py4 + 1));
+            // Outer East edge of (5,4) has team outline
+            assertEquals(teamRgba, pix.get(5 * 4 + 3, py4 + 1));
+            // Shared touching edge between (4,4) and (5,4) is merged (NOT team outline)
+            assertNotEquals(teamRgba, pix.get(4 * 4 + 3, py4 + 1));
+            assertNotEquals(teamRgba, pix.get(5 * 4 + 0, py4 + 1));
+            // Mode 1 interior seam between DIFFERENT same-team buildings: sx==3 of (4,4) is darker than interior sx==2
+            int interiorCol = pix.get(4 * 4 + 2, py4 + 1);
+            int seamCol = pix.get(4 * 4 + 3, py4 + 1);
+            assertNotEquals(interiorCol, seamCol);
+
+            // Inside the SAME 2x2 multiblock, shared edge between (10,10) and (11,10) has NO seam and NO team outline
+            int py10 = (h - 1 - 10) * 4;
+            assertEquals(pix.get(10 * 4 + 2, py10 + 1), pix.get(10 * 4 + 3, py10 + 1));
+            assertNotEquals(teamRgba, pix.get(10 * 4 + 3, py10 + 1));
+        }finally{
+            pix.dispose();
+        }
+
+        // MapIO.generatePreview(Tiles) produces 4px/tile preview
+        arc.graphics.Pixmap preview = mindustry.io.MapIO.generatePreview(tiles);
+        try{
+            assertEquals(w * 4, preview.width);
+            assertEquals(h * 4, preview.height);
+        }finally{
+            preview.dispose();
+        }
+
+        // capPixmap downscales >1024px preserving aspect ratio, leaves <=1024px untouched
+        arc.graphics.Pixmap big = new arc.graphics.Pixmap(2048, 1024);
+        arc.graphics.Pixmap capped = MinimapSpriteRenderer.capPixmap(big, MinimapSpriteRenderer.THUMBNAIL_MAX_DIM);
+        try{
+            assertEquals(1024, capped.width);
+            assertEquals(512, capped.height);
+        }finally{
+            capped.dispose();
+        }
+
+        arc.graphics.Pixmap small = new arc.graphics.Pixmap(256, 128);
+        arc.graphics.Pixmap same = MinimapSpriteRenderer.capPixmap(small, MinimapSpriteRenderer.THUMBNAIL_MAX_DIM);
+        try{
+            assertSame(small, same);
+        }finally{
+            same.dispose();
+        }
+    }
+
+    @Test
+    void testMultiplayerGuestGameOverSuppressionAndAlert(){
+        boolean prev = ForkQoL.gameOverForcedPause;
+        try{
+            ForkQoL.gameOverForcedPause = true;
+            // Guest: suppress on both loss and win (unless editor)
+            assertTrue(ForkQoL.shouldSuppressGameOverDialog(true, false, false));
+            assertTrue(ForkQoL.shouldSuppressGameOverDialog(true, true, false));
+            assertFalse(ForkQoL.shouldSuppressGameOverDialog(true, false, true));
+            // Host / SP: suppress on loss, show on win
+            assertTrue(ForkQoL.shouldSuppressGameOverDialog(false, false, false));
+            assertFalse(ForkQoL.shouldSuppressGameOverDialog(false, true, false));
+            assertFalse(ForkQoL.shouldSuppressGameOverDialog(false, false, true));
+
+            // Disabled: never suppress
+            ForkQoL.gameOverForcedPause = false;
+            assertFalse(ForkQoL.shouldSuppressGameOverDialog(true, false, false));
+            assertFalse(ForkQoL.shouldSuppressGameOverDialog(true, true, false));
+            assertFalse(ForkQoL.shouldSuppressGameOverDialog(false, false, false));
+
+            // SidebarAlerts guest / PvP / victory variants
+            SidebarAlerts alerts = new SidebarAlerts();
+            alerts.recordGameOver(null, true, false, null);
+            assertEquals(1, alerts.entries.size);
+            assertEquals("Game Over", alerts.entries.first().title);
+            assertEquals("Waiting for host \u00B7 Esc", alerts.entries.first().detail);
+            assertEquals(SidebarAlerts.Severity.critical, alerts.entries.first().severity);
+
+            alerts.recordGameOver(null, true, true, "[#ff0000]Crux[]");
+            assertEquals(1, alerts.entries.size);
+            assertEquals("Crux Won", alerts.entries.first().title);
+            assertEquals("Waiting for host \u00B7 Esc", alerts.entries.first().detail);
+            assertEquals(SidebarAlerts.Severity.info, alerts.entries.first().severity);
+
+            alerts.recordGameOver(null, false, true, null);
+            assertEquals("Victory", alerts.entries.first().title);
+            assertEquals("Paused \u00B7 Rewind / Esc", alerts.entries.first().detail);
+        }finally{
+            ForkQoL.gameOverForcedPause = prev;
+        }
+    }
+
+    @Test
+    void testPerformanceFragmentWaitValue(){
+        float wait = PerformanceFragment.waitValueMs();
+        assertTrue(Float.isFinite(wait));
+        assertTrue(wait >= 0f);
+    }
+
+    @Test
+    void testHudMetricsBufferedWidth(){
+        float[] state = {-1f, 0f};
+        // Initial snaps immediately to desired (max(minWidth, target + pad))
+        float w = HudFragment.stepBufferedWidth(0f, 100f, 10f, 92f, 2.5f, 0.016f, state);
+        assertEquals(110f, w, 0.01f);
+
+        // Expands immediately when text grows
+        w = HudFragment.stepBufferedWidth(w, 130f, 10f, 92f, 2.5f, 0.016f, state);
+        assertEquals(140f, w, 0.01f);
+
+        // Does NOT shrink immediately when text narrows (first call arms pending timer at 0)
+        w = HudFragment.stepBufferedWidth(w, 95f, 10f, 92f, 2.5f, 1.0f, state);
+        assertEquals(140f, w, 0.01f);
+        w = HudFragment.stepBufferedWidth(w, 95f, 10f, 92f, 2.5f, 1.5f, state);
+        assertEquals(140f, w, 0.01f);
+
+        // Shrinks once hold duration (2.5s elapsed after arming) is reached
+        w = HudFragment.stepBufferedWidth(w, 95f, 10f, 92f, 2.5f, 1.1f, state);
+        assertEquals(105f, w, 0.01f);
+
+        // Small jitter within pad does not trigger shrink timer
+        w = HudFragment.stepBufferedWidth(w, 90f, 10f, 92f, 2.5f, 3.0f, state);
+        assertEquals(105f, w, 0.01f);
+    }
+
+    @Test
+    void testSidebarSchematicTagsPersistenceAndRailFormatting(){
+        Seq<String> prev = ForkQoL.getSidebarSchematicTags();
+        try{
+            ForkQoL.saveSidebarSchematicTags(new Seq<>());
+            assertEquals(0, ForkQoL.getSidebarSchematicTags().size);
+
+            assertTrue(ForkQoL.toggleSidebarSchematicTag("Power"));
+            assertTrue(ForkQoL.toggleSidebarSchematicTag("Defense"));
+            assertTrue(ForkQoL.toggleSidebarSchematicTag("Units"));
+            assertTrue(ForkQoL.isSidebarSchematicTag("Power"));
+            assertEquals(3, ForkQoL.getSidebarSchematicTags().size);
+
+            // Reorder
+            assertTrue(ForkQoL.moveSidebarSchematicTag("Units", -1));
+            assertEquals("Units", ForkQoL.getSidebarSchematicTags().get(1));
+            assertFalse(ForkQoL.moveSidebarSchematicTag("Power", -1));
+
+            // Rename
+            ForkQoL.renameSidebarSchematicTag("Units", "Factory");
+            assertFalse(ForkQoL.isSidebarSchematicTag("Units"));
+            assertTrue(ForkQoL.isSidebarSchematicTag("Factory"));
+
+            // Remove
+            ForkQoL.removeSidebarSchematicTag("Defense");
+            assertFalse(ForkQoL.isSidebarSchematicTag("Defense"));
+            assertEquals(2, ForkQoL.getSidebarSchematicTags().size);
+
+            // Deduplication on save
+            ForkQoL.saveSidebarSchematicTags(Seq.with("Power", "Power", "Factory"));
+            assertEquals(2, ForkQoL.getSidebarSchematicTags().size);
+
+            // Rail label formatting across languages & icon glyphs
+            assertEquals("\uE800", ForkQoL.formatRailTagText("\uE800Power", 26f, s -> s.length() * 10f));
+            assertEquals("Po", ForkQoL.formatRailTagText("[accent]Power[]", 26f, s -> s.length() * 10f));
+            // Wide CJK glyphs: 2 chars exceed 26px (2 * 18 = 36 > 26) -> cleanly falls back to 1 char
+            assertEquals("\u7535", ForkQoL.formatRailTagText("\u7535\u529B", 26f, s -> s.length() * 18f));
+            assertEquals("?", ForkQoL.formatRailTagText("   ", 26f, s -> 0f));
+        }finally{
+            ForkQoL.saveSidebarSchematicTags(prev);
+        }
+    }
+
+    @Test
+    void testPlayerPingWatcherEntryAndLocation(){
+        assertEquals("Watcher", LeftSidebarFragment.TabId.alerts.title);
+        assertEquals("Stickers", LeftSidebarFragment.TabId.stickers.title);
+        assertEquals("Rewind", LeftSidebarFragment.TabId.snapshots.title);
+
+        SidebarAlerts alerts = new SidebarAlerts();
+        alerts.recordPlayerPing("Alice", 160f, 240f, "Defend here!", arc.graphics.Color.cyan);
+        assertEquals(1, alerts.entries.size);
+        SidebarAlerts.AlertEntry e1 = alerts.entries.first();
+        assertEquals(SidebarAlerts.AlertKind.playerPing, e1.kind);
+        assertEquals(SidebarAlerts.Severity.info, e1.severity);
+        assertTrue(e1.hasLocation);
+        assertEquals(160f, e1.worldX, 0.01f);
+        assertEquals(240f, e1.worldY, 0.01f);
+        assertEquals("Alice[]", e1.title);
+        assertEquals("Defend here!", e1.detail);
+        assertNotNull(e1.iconTint);
+        assertEquals(arc.graphics.Color.cyan, e1.iconTint);
+        assertEquals(0L, e1.flashMillis);
+        assertSame(LeftSidebarFragment.PING_DIAMOND_ICON, LeftSidebarFragment.resolveAlertFallbackIcon(e1));
+        assertEquals(42f, LeftSidebarFragment.JUMP_BOTTOM_MIN_SIZE, 0.01f);
+
+        // Same player pinging a different location & text replaces their previous ping (1 per player, matching vanilla) and triggers flash
+        alerts.recordPlayerPing("Alice", 400f, 480f, "Attack north!", arc.graphics.Color.cyan);
+        assertEquals(1, alerts.entries.size);
+        assertEquals(400f, alerts.entries.first().worldX, 0.01f);
+        assertEquals(480f, alerts.entries.first().worldY, 0.01f);
+        assertEquals("Attack north!", alerts.entries.first().detail);
+        assertTrue(alerts.entries.first().flashMillis > 0L);
+        assertTrue(alerts.entries.first().flashProgress(alerts.entries.first().flashMillis + 100L) > 0f);
+        assertEquals(-1f, alerts.entries.first().flashProgress(alerts.entries.first().flashMillis + 1000L), 0.001f);
+
+        // Different player with no text -> shows tile coordinates
+        alerts.recordPlayerPing("Bob", 80f, 120f, null);
+        assertEquals(2, alerts.entries.size);
+        assertEquals("(10, 15)", alerts.entries.get(1).detail);
+
+        // Collapsed watcher cards: clickable only when entry has a world location
+        assertEquals(arc.scene.event.Touchable.enabled, LeftSidebarFragment.collapsedAlertTouchable(true));
+        assertEquals(arc.scene.event.Touchable.disabled, LeftSidebarFragment.collapsedAlertTouchable(false));
+    }
+
+    @Test
+    void testMinimapUnitRenderingAndToggle(){
+        boolean prevShow = ForkQoL.minimapShowUnits;
+        boolean prevFog = Vars.state.rules.fog;
+        try{
+            ForkQoL.setMinimapShowUnits(true);
+            assertTrue(ForkQoL.minimapShowUnits);
+            ForkQoL.setMinimapShowUnits(false);
+            assertFalse(ForkQoL.minimapShowUnits);
+            ForkQoL.syncFromSettings();
+            assertFalse(ForkQoL.minimapShowUnits);
+            ForkQoL.resetDefaults();
+            assertTrue(ForkQoL.minimapShowUnits);
+
+            // Outline offset: 2f (1px at 4px/tile) when zoomed in, >= 1.15 * scaleFactor when zoomed out
+            assertEquals(2f, MinimapRenderer.computeUnitOutlineOffset(0.5f), 0.001f);
+            assertEquals(2f, MinimapRenderer.computeUnitOutlineOffset(1.0f), 0.001f);
+            assertEquals(4.6f, MinimapRenderer.computeUnitOutlineOffset(4.0f), 0.001f);
+
+            // Region resolver prefers fullIcon when found and falls back otherwise
+            arc.graphics.g2d.TextureRegion fallback = new arc.graphics.g2d.TextureRegion();
+            assertSame(fallback, MinimapRenderer.resolveMinimapUnitRegion(null, fallback));
+            arc.graphics.g2d.TextureRegion foundFull = new arc.graphics.g2d.TextureRegion(){
+                @Override
+                public boolean found(){
+                    return true;
+                }
+            };
+            arc.graphics.g2d.TextureRegion missingFull = new arc.graphics.g2d.TextureRegion(){
+                @Override
+                public boolean found(){
+                    return false;
+                }
+            };
+            mindustry.type.UnitType testUnitType = UnitTypes.eclipse;
+            arc.graphics.g2d.TextureRegion prevFull = testUnitType.fullIcon;
+            try{
+                testUnitType.fullIcon = foundFull;
+                assertSame(foundFull, MinimapRenderer.resolveMinimapUnitRegion(testUnitType, fallback));
+                testUnitType.fullIcon = missingFull;
+                assertSame(fallback, MinimapRenderer.resolveMinimapUnitRegion(testUnitType, fallback));
+            }finally{
+                testUnitType.fullIcon = prevFull;
+            }
+
+            // Draw order: ground < flying, non-boss < boss, smaller < larger
+            mindustry.gen.Unit dagger = UnitTypes.dagger.create(Team.crux);
+            mindustry.gen.Unit reign = UnitTypes.reign.create(Team.crux);
+            mindustry.gen.Unit flare = UnitTypes.flare.create(Team.sharded);
+            mindustry.gen.Unit eclipse = UnitTypes.eclipse.create(Team.sharded);
+
+            assertTrue(MinimapSpriteRenderer.UNIT_DRAW_ORDER.compare(dagger, reign) < 0);
+            assertTrue(MinimapSpriteRenderer.UNIT_DRAW_ORDER.compare(dagger, flare) < 0);
+            assertTrue(MinimapSpriteRenderer.UNIT_DRAW_ORDER.compare(reign, flare) < 0);
+            assertTrue(MinimapSpriteRenderer.UNIT_DRAW_ORDER.compare(flare, eclipse) < 0);
+
+            eclipse.apply(StatusEffects.boss, 60f);
+            mindustry.gen.Unit bigFlare = UnitTypes.flare.create(Team.sharded);
+            assertTrue(MinimapSpriteRenderer.UNIT_DRAW_ORDER.compare(bigFlare, eclipse) < 0);
+
+            // CPU thumbnail unit rendering on 16x16 world (64x64 pixmap)
+            Vars.state.rules.fog = false;
+            arc.graphics.Pixmap out = new arc.graphics.Pixmap(64, 64);
+            try{
+                dagger.set(8f * Vars.tilesize, 8f * Vars.tilesize);
+                MinimapSpriteRenderer.renderUnits4x(out, 16, 16, Seq.with(dagger), Team.sharded);
+                int cx = (int)((dagger.x / Vars.tilesize + 0.5f) * MinimapSpriteRenderer.PX_PER_TILE);
+                int cy = (int)((16f - (dagger.y / Vars.tilesize + 0.5f)) * MinimapSpriteRenderer.PX_PER_TILE);
+                int cruxRgba = Team.crux.color.rgba8888() | 0xff;
+                boolean foundCruxOutline = false;
+                for(int dy = -6; dy <= 6; dy++){
+                    for(int dx = -6; dx <= 6; dx++){
+                        if(out.get(cx + dx, cy + dy) == cruxRgba){
+                            foundCruxOutline = true;
+                            break;
+                        }
+                    }
+                    if(foundCruxOutline) break;
+                }
+                assertTrue(foundCruxOutline);
+
+                // Flying Sharded unit at the same position draws on top of ground Crux unit
+                flare.set(8f * Vars.tilesize, 8f * Vars.tilesize);
+                MinimapSpriteRenderer.renderUnits4x(out, 16, 16, Seq.with(flare, dagger), Team.sharded);
+                int shardedRgba = Team.sharded.color.rgba8888() | 0xff;
+                boolean foundShardedOutline = false;
+                for(int dy = -6; dy <= 6; dy++){
+                    for(int dx = -6; dx <= 6; dx++){
+                        if(out.get(cx + dx, cy + dy) == shardedRgba){
+                            foundShardedOutline = true;
+                            break;
+                        }
+                    }
+                    if(foundShardedOutline) break;
+                }
+                assertTrue(foundShardedOutline);
+            }finally{
+                out.dispose();
+            }
+
+            // Fog skipping: hidden enemy unit produces no pixels
+            Vars.state.rules.fog = true;
+            arc.graphics.Pixmap fogOut = new arc.graphics.Pixmap(64, 64);
+            try{
+                dagger.set(8f * Vars.tilesize, 8f * Vars.tilesize);
+                MinimapSpriteRenderer.renderUnits4x(fogOut, 16, 16, Seq.with(dagger), Team.sharded);
+                int nonEmpty = 0;
+                for(int y = 0; y < 64; y++){
+                    for(int x = 0; x < 64; x++){
+                        if((fogOut.get(x, y) & 0xff) != 0) nonEmpty++;
+                    }
+                }
+                // Only skip if headless fog reports unit in fog
+                if(dagger.inFogTo(Team.sharded)){
+                    assertEquals(0, nonEmpty);
+                }
+            }finally{
+                fogOut.dispose();
+            }
+        }finally{
+            ForkQoL.setMinimapShowUnits(prevShow);
+            Vars.state.rules.fog = prevFog;
+        }
+    }
+
+    @Test
+    void testMinimapBlockStampTeamRecoloringAll256Teams(){
+        arc.graphics.Pixmap sprite = new arc.graphics.Pixmap(8, 8);
+        arc.graphics.Pixmap teamMask = new arc.graphics.Pixmap(8, 8);
+        try{
+            int steel = 0x555a66ff;
+            int bakedYellow = 0xffd37fff;
+            for(int y = 0; y < 8; y++){
+                for(int x = 0; x < 8; x++){
+                    if(x < 4){
+                        sprite.set(x, y, steel);
+                        teamMask.set(x, y, 0);
+                    }else{
+                        sprite.set(x, y, bakedYellow);
+                        int shade = y < 2 ? 0xffffffff : (y < 4 ? 0xdcc6c6ff : 0x9d7f7fff);
+                        teamMask.set(x, y, shade);
+                    }
+                }
+            }
+
+            MinimapSpriteRenderer.BlockStamp stamp = MinimapSpriteRenderer.bakeBlockStamp(
+                new arc.graphics.g2d.PixmapRegion(sprite),
+                new arc.graphics.g2d.PixmapRegion(teamMask),
+                4
+            );
+            assertNotNull(stamp.teamW0);
+
+            // Verify all 256 teams (palette teams, non-palette base teams, and custom high-ID teams)
+            for(Team team : Team.all){
+                assertEquals(steel, MinimapSpriteRenderer.sampleStamp(stamp, 0, 0, false, 0, team));
+                assertEquals(team.palettei[0], MinimapSpriteRenderer.sampleStamp(stamp, 2, 0, false, 0, team));
+                assertEquals(team.palettei[1], MinimapSpriteRenderer.sampleStamp(stamp, 2, 1, false, 0, team));
+                assertEquals(team.palettei[2], MinimapSpriteRenderer.sampleStamp(stamp, 2, 2, false, 0, team));
+            }
+        }finally{
+            sprite.dispose();
+            teamMask.dispose();
+        }
+    }
+
+    @Test
+    void testMinimapOutlinePassCountAndThrottledSettingsSync(){
+        assertEquals(4, MinimapRenderer.unitOutlinePassCount());
+
+        boolean prevShow = ForkQoL.minimapShowUnits;
+        try{
+            Core.settings.put("qol.minimapshowunits", true);
+            ForkQoL.syncFromSettings();
+            assertTrue(ForkQoL.minimapShowUnits);
+
+            // Change backing setting directly; throttled sync < 0.25s must skip reading settings
+            Core.settings.put("qol.minimapshowunits", false);
+            ForkQoL.syncFromSettingsThrottled(0.10f);
+            assertTrue(ForkQoL.minimapShowUnits);
+
+            // Once elapsed >= 0.25s, throttled sync reads the new value
+            ForkQoL.syncFromSettingsThrottled(0.20f);
+            assertFalse(ForkQoL.minimapShowUnits);
+        }finally{
+            ForkQoL.setMinimapShowUnits(prevShow);
+        }
+    }
+
+    @Test
+    void testAudioBalancerCachedGainConsistency(){
+        String prev = mindustry.audio.AudioBalancer.saveToString();
+        try{
+            mindustry.audio.AudioBalancer.install();
+            mindustry.audio.AudioBalancer.updateFrameTime();
+            mindustry.audio.AudioBalancer.resetAll();
+
+            // Pick a real block with an ambient sound (e.g. coalCentrifuge / smelter)
+            mindustry.audio.AudioBalancer.EntityEntry ambBlockEntry = mindustry.audio.AudioBalancer.blocks.find(e ->
+                e.parts.contains(p -> p.isAmbient));
+            if(ambBlockEntry != null){
+                mindustry.audio.AudioBalancer.PartEntry ambPart = ambBlockEntry.parts.find(p -> p.isAmbient);
+                mindustry.world.Block blk = Vars.content.block(ambBlockEntry.name);
+                assertNotNull(blk);
+                assertEquals(1f, mindustry.audio.AudioBalancer.getAmbientGain(blk), 0.001f);
+
+                mindustry.audio.AudioBalancer.setNode(ambPart.partKey, 40, false, false);
+                assertEquals(0.4f, mindustry.audio.AudioBalancer.getAmbientGain(blk), 0.001f);
+
+                mindustry.audio.AudioBalancer.setNode(ambPart.category.key, 50, false, false);
+                assertEquals(0.2f, mindustry.audio.AudioBalancer.getAmbientGain(blk), 0.001f);
+
+                mindustry.audio.AudioBalancer.resetEntity(ambBlockEntry);
+                assertEquals(0.5f, mindustry.audio.AudioBalancer.getAmbientGain(blk), 0.001f);
+
+                mindustry.audio.AudioBalancer.resetAll();
+                assertEquals(1f, mindustry.audio.AudioBalancer.getAmbientGain(blk), 0.001f);
+            }
+
+            // Verify raw sound clip cached gain updates via setNode / loadFromString / resetNode
+            if(!mindustry.audio.AudioBalancer.clips.isEmpty()){
+                mindustry.audio.AudioBalancer.SoundClipEntry clip = mindustry.audio.AudioBalancer.clips.first();
+                mindustry.audio.AudioBalancer.setNode(clip.nodeKey(), 25, false, false);
+                assertEquals(0.25f, mindustry.audio.AudioBalancer.getRawSoundGain(clip.rawSound), 0.001f);
+
+                String saved = mindustry.audio.AudioBalancer.saveToString();
+                mindustry.audio.AudioBalancer.resetNode(clip.nodeKey());
+                assertEquals(1f, mindustry.audio.AudioBalancer.getRawSoundGain(clip.rawSound), 0.001f);
+
+                mindustry.audio.AudioBalancer.loadFromString(saved);
+                assertEquals(0.25f, mindustry.audio.AudioBalancer.getRawSoundGain(clip.rawSound), 0.001f);
+            }
+        }finally{
+            mindustry.audio.AudioBalancer.loadFromString(prev);
+        }
+    }
+
+    @Test
+    void testShowHiddenContentDatabaseAndSandboxPlacement(){
+        boolean prevShow = ForkQoL.showHiddenContent;
+        boolean prevInfinite = Vars.state.rules.infiniteResources;
+        boolean prevEditor = Vars.state.rules.editor;
+        GameState.State prevState = Vars.state.getState();
+
+        try{
+            // 1. Persistence via ForkQoL
+            ForkQoL.setShowHiddenContent(true);
+            assertTrue(ForkQoL.showHiddenContent);
+            ForkQoL.showHiddenContent = false;
+            ForkQoL.syncFromSettings();
+            assertTrue(ForkQoL.showHiddenContent);
+
+            ForkQoL.setShowHiddenContent(false);
+            assertFalse(ForkQoL.showHiddenContent);
+            assertFalse(Core.settings.getBool("qol.showhiddencontent", true));
+
+            // 2. Database filtering and Environment tag grouping
+            assertFalse(mindustry.ui.dialogs.DatabaseDialog.shouldIncludeInDatabase(Items.fissileMatter, Planets.sun, "", false));
+            assertFalse(mindustry.ui.dialogs.DatabaseDialog.shouldIncludeInDatabase(Liquids.gallium, Planets.sun, "", false));
+            assertFalse(mindustry.ui.dialogs.DatabaseDialog.shouldIncludeInDatabase(UnitTypes.latum, Planets.sun, "", false));
+            assertFalse(mindustry.ui.dialogs.DatabaseDialog.shouldIncludeInDatabase(Blocks.slagCentrifuge, Planets.sun, "", false));
+            assertFalse(mindustry.ui.dialogs.DatabaseDialog.shouldIncludeInDatabase(Blocks.shieldProjector, Planets.sun, "", false));
+            assertFalse(mindustry.ui.dialogs.DatabaseDialog.shouldIncludeInDatabase(Blocks.worldProcessor, Planets.sun, "", false));
+            assertFalse(mindustry.ui.dialogs.DatabaseDialog.shouldIncludeInDatabase(Blocks.stone, Planets.sun, "", false));
+            assertFalse(mindustry.ui.dialogs.DatabaseDialog.shouldIncludeInDatabase(Blocks.oreCopper, Planets.sun, "", false));
+            assertFalse(mindustry.ui.dialogs.DatabaseDialog.shouldIncludeInDatabase(Blocks.boulder, Planets.sun, "", false));
+
+            assertTrue(mindustry.ui.dialogs.DatabaseDialog.shouldIncludeInDatabase(Items.fissileMatter, Planets.sun, "", true));
+            assertTrue(mindustry.ui.dialogs.DatabaseDialog.shouldIncludeInDatabase(Liquids.gallium, Planets.sun, "", true));
+            assertTrue(mindustry.ui.dialogs.DatabaseDialog.shouldIncludeInDatabase(UnitTypes.latum, Planets.sun, "", true));
+            assertTrue(mindustry.ui.dialogs.DatabaseDialog.shouldIncludeInDatabase(Blocks.slagCentrifuge, Planets.sun, "", true));
+            assertTrue(mindustry.ui.dialogs.DatabaseDialog.shouldIncludeInDatabase(Blocks.shieldProjector, Planets.sun, "", true));
+            assertTrue(mindustry.ui.dialogs.DatabaseDialog.shouldIncludeInDatabase(Blocks.worldProcessor, Planets.sun, "", true));
+            assertTrue(mindustry.ui.dialogs.DatabaseDialog.shouldIncludeInDatabase(Blocks.stone, Planets.sun, "", true));
+            assertTrue(mindustry.ui.dialogs.DatabaseDialog.shouldIncludeInDatabase(Blocks.oreCopper, Planets.sun, "", true));
+            assertTrue(mindustry.ui.dialogs.DatabaseDialog.shouldIncludeInDatabase(Blocks.boulder, Planets.sun, "", true));
+
+            assertEquals("environment", mindustry.ui.dialogs.DatabaseDialog.resolveDatabaseTag(Blocks.stone));
+            assertEquals("environment", mindustry.ui.dialogs.DatabaseDialog.resolveDatabaseTag(Blocks.oreCopper));
+            assertEquals("environment", mindustry.ui.dialogs.DatabaseDialog.resolveDatabaseTag(Blocks.boulder));
+            assertEquals("crafting", mindustry.ui.dialogs.DatabaseDialog.resolveDatabaseTag(Blocks.slagCentrifuge));
+            assertEquals("effect", mindustry.ui.dialogs.DatabaseDialog.resolveDatabaseTag(Blocks.shieldProjector));
+            assertEquals("logic", mindustry.ui.dialogs.DatabaseDialog.resolveDatabaseTag(Blocks.worldProcessor));
+
+            // Planets and ConstructBlocks remain excluded even with showHidden=true
+            assertFalse(mindustry.ui.dialogs.DatabaseDialog.shouldIncludeInDatabase(Planets.serpulo, Planets.sun, "", true));
+            assertFalse(mindustry.ui.dialogs.DatabaseDialog.shouldIncludeInDatabase(mindustry.world.blocks.ConstructBlock.get(1), Planets.sun, "", true));
+
+            // 3. Sandbox/Editor hidden buildable block visibility
+            Vars.state.set(GameState.State.playing);
+            Vars.state.rules.infiniteResources = true;
+            Vars.state.rules.editor = false;
+
+            ForkQoL.setShowHiddenContent(false);
+            assertFalse(ForkQoL.allowHiddenSandboxBlocks());
+            assertFalse(ForkQoL.isHiddenSandboxBlock(Blocks.slagCentrifuge));
+            assertFalse(Blocks.slagCentrifuge.isVisible());
+
+            ForkQoL.setShowHiddenContent(true);
+            assertTrue(ForkQoL.allowHiddenSandboxBlocks());
+            assertTrue(ForkQoL.isHiddenSandboxBlock(Blocks.slagCentrifuge));
+            assertTrue(ForkQoL.isHiddenSandboxBlock(Blocks.shieldProjector));
+            assertTrue(ForkQoL.isHiddenSandboxBlock(Blocks.worldProcessor));
+            assertTrue(Blocks.slagCentrifuge.isVisible());
+            assertTrue(Blocks.slagCentrifuge.isPlaceable());
+            assertTrue(Blocks.shieldProjector.isVisible());
+            assertTrue(Blocks.shieldProjector.isPlaceable());
+            assertTrue(Blocks.worldProcessor.isVisible());
+            assertTrue(Blocks.worldProcessor.isPlaceable());
+
+            // Environment blocks are routed to the dedicated Environment tab (not Distribution)
+            assertTrue(ForkQoL.isEnvironmentBlock(Blocks.stone));
+            assertTrue(ForkQoL.isEnvironmentBlock(Blocks.oreCopper));
+            assertTrue(ForkQoL.isEnvironmentBlock(Blocks.boulder));
+            assertTrue(ForkQoL.isEnvironmentBlock(Blocks.removeWall));
+            assertTrue(ForkQoL.isEnvironmentBlock(Blocks.removeOre));
+            assertTrue(ForkQoL.isEnvironmentBlock(Blocks.cliff));
+            assertFalse(ForkQoL.isEnvironmentBlock(Blocks.conveyor));
+            assertFalse(ForkQoL.isEnvironmentBlock(Blocks.slagCentrifuge));
+            assertFalse(ForkQoL.isEnvironmentBlock(Blocks.worldProcessor));
+
+            assertTrue(ForkQoL.isHiddenSandboxBlock(Blocks.stone));
+            assertTrue(ForkQoL.isHiddenSandboxBlock(Blocks.oreCopper));
+            assertTrue(ForkQoL.isHiddenSandboxBlock(Blocks.boulder));
+            assertTrue(ForkQoL.isHiddenSandboxBlock(Blocks.removeWall));
+            assertTrue(ForkQoL.isHiddenSandboxBlock(Blocks.removeOre));
+            assertTrue(Blocks.stone.isVisible());
+            assertTrue(Blocks.stone.isPlaceable());
+            assertTrue(Blocks.removeWall.isVisible());
+            assertTrue(Blocks.removeOre.isVisible());
+
+            // Non-placeable internal environment blocks are never injected by showHiddenContent
+            assertFalse(ForkQoL.isHiddenSandboxBlock(Blocks.air));
+            assertFalse(ForkQoL.isHiddenSandboxBlock(Blocks.spawn));
+            assertFalse(ForkQoL.isHiddenSandboxBlock(Blocks.cliff));
+
+            // Non-sandbox, non-editor game keeps hidden blocks blocked
+            Vars.state.rules.infiniteResources = false;
+            Vars.state.rules.editor = false;
+            assertFalse(ForkQoL.allowHiddenSandboxBlocks());
+            assertFalse(ForkQoL.isHiddenSandboxBlock(Blocks.slagCentrifuge));
+            assertFalse(Blocks.slagCentrifuge.isVisible());
+        }finally{
+            ForkQoL.setShowHiddenContent(prevShow);
+            Vars.state.rules.infiniteResources = prevInfinite;
+            Vars.state.rules.editor = prevEditor;
+            Vars.state.set(prevState);
+        }
+    }
+
+    @Test
+    void testEnvironmentBuildTabAndRevealNoConflict(){
+        boolean prevShow = ForkQoL.showHiddenContent;
+        boolean prevInfinite = Vars.state.rules.infiniteResources;
+        boolean prevEditor = Vars.state.rules.editor;
+        GameState.State prevState = Vars.state.getState();
+        Seq<mindustry.world.Block> prevRevealed = Vars.state.rules.revealedBlocks.toSeq();
+
+        try{
+            PlacementFragment frag = new PlacementFragment();
+            Vars.state.set(GameState.State.playing);
+            Vars.state.rules.revealedBlocks.clear();
+
+            // 1. Sandbox with showHiddenContent ON: environment blocks in Environment tab, sorted, NOT in Distribution
+            Vars.state.rules.infiniteResources = true;
+            Vars.state.rules.editor = false;
+            ForkQoL.setShowHiddenContent(true);
+
+            Seq<mindustry.world.Block> envBlocks = frag.getEnvironmentBlocks();
+            assertTrue(envBlocks.contains(Blocks.removeWall));
+            assertTrue(envBlocks.contains(Blocks.removeOre));
+            assertTrue(envBlocks.contains(Blocks.oreCopper));
+            assertTrue(envBlocks.contains(Blocks.stone));
+            assertTrue(envBlocks.contains(Blocks.boulder));
+            assertFalse(envBlocks.contains(Blocks.air));
+            assertFalse(envBlocks.contains(Blocks.spawn));
+            assertFalse(envBlocks.contains(Blocks.cliff));
+
+            // Verify deterministic order: remove tools < ores < floors < walls < props
+            int idxRemove = envBlocks.indexOf(Blocks.removeWall);
+            int idxOre = envBlocks.indexOf(Blocks.oreCopper);
+            int idxFloor = envBlocks.indexOf(Blocks.stone);
+            int idxProp = envBlocks.indexOf(Blocks.boulder);
+            assertTrue(idxRemove < idxOre);
+            assertTrue(idxOre < idxFloor);
+            assertTrue(idxFloor < idxProp);
+
+            Seq<mindustry.world.Block> distBlocks = frag.getUnlockedByCategory(Category.distribution);
+            assertFalse(distBlocks.contains(Blocks.stone));
+            assertFalse(distBlocks.contains(Blocks.oreCopper));
+            assertFalse(distBlocks.contains(Blocks.removeWall));
+            assertFalse(distBlocks.contains(Blocks.boulder));
+
+            // 2. Overlap check: map reveals oreCopper & cliff while showHiddenContent is ON in Sandbox
+            Vars.state.rules.revealedBlocks.add(Blocks.oreCopper);
+            Vars.state.rules.revealedBlocks.add(Blocks.cliff);
+            Seq<mindustry.world.Block> overlapEnv = frag.getEnvironmentBlocks();
+            assertEquals(1, overlapEnv.count(b -> b == Blocks.oreCopper));
+            assertTrue(overlapEnv.contains(Blocks.cliff));
+            assertFalse(frag.getUnlockedByCategory(Category.distribution).contains(Blocks.oreCopper));
+            assertFalse(frag.getUnlockedByCategory(Category.distribution).contains(Blocks.cliff));
+
+            // 3. Toggling showHiddenContent OFF keeps map-revealed blocks in Environment tab
+            ForkQoL.setShowHiddenContent(false);
+            Seq<mindustry.world.Block> revealedOnly = frag.getEnvironmentBlocks();
+            assertTrue(revealedOnly.contains(Blocks.oreCopper));
+            assertTrue(revealedOnly.contains(Blocks.cliff));
+            assertFalse(revealedOnly.contains(Blocks.stone));
+            assertFalse(frag.getUnlockedByCategory(Category.distribution).contains(Blocks.oreCopper));
+
+            // 4. Non-sandbox with showHiddenContent ON + map reveal: ONLY map-revealed block appears
+            Vars.state.rules.infiniteResources = false;
+            Vars.state.rules.editor = false;
+            Vars.state.rules.revealedBlocks.clear();
+            Vars.state.rules.revealedBlocks.add(Blocks.oreCopper);
+            ForkQoL.setShowHiddenContent(true);
+            Seq<mindustry.world.Block> survivalEnv = frag.getEnvironmentBlocks();
+            assertEquals(1, survivalEnv.size);
+            assertEquals(Blocks.oreCopper, survivalEnv.first());
+            assertFalse(frag.getUnlockedByCategory(Category.distribution).contains(Blocks.oreCopper));
+        }finally{
+            Vars.state.rules.revealedBlocks.clear();
+            Vars.state.rules.revealedBlocks.addAll(prevRevealed);
+            ForkQoL.setShowHiddenContent(prevShow);
+            Vars.state.rules.infiniteResources = prevInfinite;
+            Vars.state.rules.editor = prevEditor;
+            Vars.state.set(prevState);
+        }
+    }
+
+    @Test
+    void testWatcherPingIconExpiryDedupAndSchematicScroll(){
+        // 1. PING_DIAMOND_ICON has non-zero min dimensions so Scaling.fit renders it
+        assertTrue(LeftSidebarFragment.PING_DIAMOND_ICON.getMinWidth() > 0f);
+        assertTrue(LeftSidebarFragment.PING_DIAMOND_ICON.getMinHeight() > 0f);
+
+        // 2. Stale ping auto-expires at 60s regardless of alertHistoryMin
+        SidebarAlerts alerts = new SidebarAlerts();
+        long baseMs = 1_000_000L;
+        alerts.recordPlayerPing("Alice", 100f, 100f, "Look here");
+        alerts.entries.get(0).triggeredMillis = baseMs;
+        alerts.entries.get(0).updatedMillis = baseMs;
+        alerts.recordBlockDestroyed(Blocks.duo, 200f, 200f);
+        alerts.entries.get(1).triggeredMillis = baseMs;
+        alerts.entries.get(1).updatedMillis = baseMs;
+
+        alerts.pruneStalePings(baseMs + SidebarAlerts.PING_EXPIRE_MS - 1L);
+        assertEquals(2, alerts.activeCount());
+
+        alerts.pruneStalePings(baseMs + SidebarAlerts.PING_EXPIRE_MS);
+        assertEquals(1, alerts.activeCount());
+        assertEquals(SidebarAlerts.AlertKind.blocksDestroyed, alerts.entries.get(0).kind);
+
+        // 3. Effect dedup emergency badge is persistent, updates pressure, and auto-clears
+        alerts.updateEffectDedupState(true, 112);
+        SidebarAlerts.AlertEntry dedup = alerts.entries.find(e -> e.kind == SidebarAlerts.AlertKind.effectDedupEmergency);
+        assertNotNull(dedup);
+        assertTrue(dedup.persistentState);
+        assertEquals(SidebarAlerts.Severity.warning, dedup.severity);
+        assertEquals("Effect Dedup", dedup.title);
+        assertEquals("Emergency \u00B7 112%", dedup.detail);
+        assertEquals(mindustry.gen.Icon.warning, LeftSidebarFragment.resolveAlertFallbackIcon(dedup));
+
+        alerts.updateEffectDedupState(true, 128);
+        assertEquals("Emergency \u00B7 128%", dedup.detail);
+
+        alerts.updateEffectDedupState(false, 40);
+        assertNull(alerts.entries.find(e -> e.kind == SidebarAlerts.AlertKind.effectDedupEmergency));
+
+        // 4. Per-tag schematic scroll positions are stored independently
+        LeftSidebarFragment sidebar = new LeftSidebarFragment();
+        assertEquals(0f, sidebar.getSavedSchematicTagScroll("Unseen"), 0.001f);
+        sidebar.setSavedSchematicTagScroll("Power", 240f);
+        sidebar.setSavedSchematicTagScroll("Defense", 95f);
+        assertEquals(240f, sidebar.getSavedSchematicTagScroll("Power"), 0.001f);
+        assertEquals(95f, sidebar.getSavedSchematicTagScroll("Defense"), 0.001f);
+        assertEquals(0f, sidebar.getSavedSchematicTagScroll("Other"), 0.001f);
+    }
+
+    @Test
+    void testCoreItemsShowZeroAndSidebarToolKeybinds(){
+        boolean prevShowZero = ForkQoL.coreItemShowZero;
+        try{
+            // 1. ForkQoL.coreItemShowZero persistence
+            ForkQoL.coreItemShowZero = false;
+            Core.settings.put("qol.coreitemshowzero", true);
+            ForkQoL.syncFromSettings();
+            assertTrue(ForkQoL.coreItemShowZero);
+
+            // 2. CoreItemsDisplay.shouldShowItem planet & zero-count rules
+            ObjectSet<mindustry.type.Item> hidden = new ObjectSet<>();
+            hidden.add(Items.surgeAlloy);
+
+            // Serpulo: unlocked Serpulo items show at 0; Erekir-only, hidden, locked, or hiddenBuildItems excluded
+            assertTrue(CoreItemsDisplay.shouldShowItem(Items.copper, true, Planets.serpulo, hidden, true, 0, false));
+            assertTrue(CoreItemsDisplay.shouldShowItem(Items.titanium, true, Planets.serpulo, hidden, true, 0, false));
+            assertFalse(CoreItemsDisplay.shouldShowItem(Items.beryllium, true, Planets.serpulo, hidden, true, 0, false));
+            assertFalse(CoreItemsDisplay.shouldShowItem(Items.tungsten, true, Planets.serpulo, hidden, true, 0, false));
+            assertFalse(CoreItemsDisplay.shouldShowItem(Items.fissileMatter, true, Planets.serpulo, hidden, true, 0, false));
+            assertFalse(CoreItemsDisplay.shouldShowItem(Items.titanium, true, Planets.serpulo, hidden, false, 0, false));
+            assertFalse(CoreItemsDisplay.shouldShowItem(Items.surgeAlloy, true, Planets.serpulo, hidden, true, 0, false));
+
+            // Erekir: unlocked Erekir items show at 0; Serpulo-only excluded
+            assertTrue(CoreItemsDisplay.shouldShowItem(Items.beryllium, true, Planets.erekir, hidden, true, 0, false));
+            assertFalse(CoreItemsDisplay.shouldShowItem(Items.copper, true, Planets.erekir, hidden, true, 0, false));
+
+            // Both planets active (Planets.sun): both Serpulo and Erekir unlocked items show at 0
+            assertTrue(CoreItemsDisplay.shouldShowItem(Items.copper, true, Planets.sun, hidden, true, 0, false));
+            assertTrue(CoreItemsDisplay.shouldShowItem(Items.beryllium, true, Planets.sun, hidden, true, 0, false));
+            assertFalse(CoreItemsDisplay.shouldShowItem(Items.fissileMatter, true, Planets.sun, hidden, true, 0, false));
+
+            // Setting OFF: only stocked or previously used items appear
+            assertFalse(CoreItemsDisplay.shouldShowItem(Items.copper, false, Planets.serpulo, null, true, 0, false));
+            assertTrue(CoreItemsDisplay.shouldShowItem(Items.copper, false, Planets.serpulo, null, true, 5, false));
+            assertTrue(CoreItemsDisplay.shouldShowItem(Items.copper, false, Planets.serpulo, null, true, 0, true));
+
+            // 3. Sidebar tool keybinds under fork_qol defaulted to num1..num9, num0
+            assertEquals(10, LeftSidebarFragment.SIDEBAR_TOOL_BINDS.length);
+            arc.input.KeyCode[] expected = {
+                arc.input.KeyCode.num1, arc.input.KeyCode.num2, arc.input.KeyCode.num3,
+                arc.input.KeyCode.num4, arc.input.KeyCode.num5, arc.input.KeyCode.num6,
+                arc.input.KeyCode.num7, arc.input.KeyCode.num8, arc.input.KeyCode.num9,
+                arc.input.KeyCode.num0
+            };
+            assertEquals("fork_qol", mindustry.input.Binding.lockInfo.category);
+            for(int i = 0; i < 10; i++){
+                assertEquals(expected[i], LeftSidebarFragment.SIDEBAR_TOOL_BINDS[i].defaultValue);
+            }
+        }finally{
+            ForkQoL.coreItemShowZero = prevShowZero;
+            Core.settings.put("qol.coreitemshowzero", prevShowZero);
+        }
+    }
+
+    @Test
+    void testChatTranslatorParsingScriptSkipGlossaryAndApiHelpers(){
+        boolean prevAuto = ForkQoL.chatAutoTranslate;
+        String prevTarget = ForkQoL.chatTranslateTarget;
+        String prevEmail = ForkQoL.chatTranslateEmail;
+        boolean prevGlossary = ForkQoL.chatTranslateGlossary;
+        Seq<String> prevSkip = ForkQoL.getChatTranslateSkipLangs();
+        try{
+            ChatTranslator.resetProtectionStateForTests();
+            ChatTranslator.clearOwnMessages();
+            ChatTranslator.GameGlossary.clear();
+
+            // 1. Incoming message parsing & formatting stripping
+            ChatTranslator.ParsedMessage p1 = ChatTranslator.parseIncomingMessage("[coral][[PlayerOne][coral]]:[white] \uE800hello world");
+            assertTrue(p1.isPlayerMessage);
+            assertEquals("PlayerOne", p1.sender);
+            assertEquals("hello world", p1.body);
+
+            ChatTranslator.ParsedMessage p2 = ChatTranslator.parseIncomingMessage("<Alice>: necesito crio");
+            assertTrue(p2.isPlayerMessage);
+            assertEquals("Alice", p2.sender);
+            assertEquals("necesito crio", p2.body);
+
+            ChatTranslator.ParsedMessage sys = ChatTranslator.parseIncomingMessage("[accent]Server restarting in 5 minutes.");
+            assertFalse(sys.isPlayerMessage);
+            assertEquals("Server restarting in 5 minutes.", sys.body);
+
+            // Own message tracking
+            ChatTranslator.recordOwnSentMessage("my own test message");
+            ChatTranslator.ParsedMessage own = ChatTranslator.parseIncomingMessage("[coral][[SomeoneElse][coral]]:[white] my own test message");
+            assertTrue(ChatTranslator.isOwnMessage(own));
+
+            // 2. Unicode script detection
+            assertEquals("zh-CN", ChatTranslator.detectScriptLanguage("需要更多的钍反应堆"));
+            assertEquals("ja", ChatTranslator.detectScriptLanguage("こんにちは世界"));
+            assertEquals("ko", ChatTranslator.detectScriptLanguage("안녕하세요"));
+            assertEquals("ru", ChatTranslator.detectScriptLanguage("нужен криофлюид"));
+            assertEquals("ar", ChatTranslator.detectScriptLanguage("مرحبا بالعالم"));
+            assertEquals("th", ChatTranslator.detectScriptLanguage("สวัสดีครับ"));
+            assertEquals("el", ChatTranslator.detectScriptLanguage("γεια σου"));
+            assertEquals("hi", ChatTranslator.detectScriptLanguage("नमस्ते दुनिया"));
+            assertNull(ChatTranslator.detectScriptLanguage("need more cryofluid"));
+
+            // 3. Auto-translate filtering & multilingual skip languages
+            ForkQoL.chatAutoTranslate = false;
+            assertFalse(ChatTranslator.shouldAutoTranslate("[Alice]: 需要冷冻液", "en"));
+
+            ForkQoL.chatAutoTranslate = true;
+            ForkQoL.saveChatTranslateSkipLangs(Seq.with("en", "zh-CN"));
+            assertFalse(ChatTranslator.shouldAutoTranslate("[accent]Server broadcast", "en"));
+            assertFalse(ChatTranslator.shouldAutoTranslate("[Alice]: /help", "en"));
+            assertFalse(ChatTranslator.shouldAutoTranslate("[Alice]: gg", "en"));
+            assertFalse(ChatTranslator.shouldAutoTranslate("[Alice]: 12345", "en"));
+            assertFalse(ChatTranslator.shouldAutoTranslate("[Alice]: need more cryo", "en"));
+            assertFalse(ChatTranslator.shouldAutoTranslate("[Alice]: 需要冷冻液", "en"));
+            assertTrue(ChatTranslator.shouldAutoTranslate("[Alice]: нужен криофлюид", "en"));
+
+            // 4. Built-in Game Term Glossary (bundle.properties + bundle_zh_CN.properties + bundle_ru.properties)
+            ForkQoL.chatTranslateGlossary = true;
+            ChatTranslator.GlossaryMaskResult zhMask = ChatTranslator.GameGlossary.applyMask("需要更多的钍反应堆和冷冻液", "zh-CN", "en");
+            assertEquals(2, zhMask.replacements.size);
+            assertFalse(zhMask.fullyCovered);
+            String zhRestored = ChatTranslator.GameGlossary.restoreTerms(zhMask.maskedText, zhMask.replacements, true);
+            assertNotNull(zhRestored);
+            assertTrue(zhRestored.contains("[#e8d19c]Thorium Reactor[white]"));
+            assertTrue(zhRestored.contains("[#e8d19c]Cryofluid[white]"));
+
+            // In-place formatted translation keeps colored sender prefix + plain white text + source language tag
+            ChatTranslator.TranslationRecord inlineRec = new ChatTranslator.TranslationRecord("hi", "hi", false, false, false, "RU");
+            assertEquals("[coral][[Berik][coral]]:[white] [white]hi[] [lightgray][RU][]",
+                ChatTranslator.formatInlineTranslatedMessage("[coral][[Berik][coral]]:[white] ку", inlineRec));
+            assertEquals("[white]hi[] [lightgray][RU][]",
+                ChatTranslator.formatInlineTranslatedMessage("ку", inlineRec));
+
+            // Pure glossary offline shortcut (0 API quota)
+            ChatTranslator.GlossaryMaskResult offlineMask = ChatTranslator.GameGlossary.applyMask("相织布", "zh-CN", "en");
+            assertTrue(offlineMask.fullyCovered);
+            assertEquals("Phase Fabric", ChatTranslator.GameGlossary.restoreTerms(offlineMask.maskedText, offlineMask.replacements, false));
+
+            // Russian bundle loads cleanly
+            ObjectMap<String, String> ruMap = ChatTranslator.GameGlossary.loadKeyToTerm("ru");
+            assertFalse(ruMap.isEmpty());
+            assertNotNull(ruMap.get("block.thorium-reactor.name"));
+
+            // Homograph skip-list protection
+            ChatTranslator.GlossaryMaskResult waveMask = ChatTranslator.GameGlossary.applyMask("next wave coming", "en", "zh-CN");
+            assertEquals(0, waveMask.replacements.size);
+            ChatTranslator.GlossaryMaskResult reactorMask = ChatTranslator.GameGlossary.applyMask("build a Thorium Reactor now", "en", "zh-CN");
+            assertEquals(1, reactorMask.replacements.size);
+            assertEquals("钍反应堆", reactorMask.replacements.get(0));
+
+            // 5. Outgoing /tr command parser & aliases
+            ChatTranslator.OutgoingTranslateCommand trZh = ChatTranslator.parseOutgoingTranslateCommand("/tr zh need cryo", "");
+            assertNotNull(trZh);
+            assertTrue(trZh.valid);
+            assertEquals("", trZh.chatPrefix);
+            assertEquals("zh-CN", trZh.targetLang);
+            assertEquals("need cryo", trZh.body);
+
+            ChatTranslator.OutgoingTranslateCommand trTeam = ChatTranslator.parseOutgoingTranslateCommand("/t /tr jp help core", "/t ");
+            assertNotNull(trTeam);
+            assertTrue(trTeam.valid);
+            assertEquals("/t ", trTeam.chatPrefix);
+            assertEquals("ja", trTeam.targetLang);
+            assertEquals("help core", trTeam.body);
+
+            ChatTranslator.OutgoingTranslateCommand trBadLang = ChatTranslator.parseOutgoingTranslateCommand("/tr zzz hello", "");
+            assertNotNull(trBadLang);
+            assertFalse(trBadLang.valid);
+
+            ChatTranslator.OutgoingTranslateCommand trMissing = ChatTranslator.parseOutgoingTranslateCommand("/tr", "");
+            assertNotNull(trMissing);
+            assertFalse(trMissing.valid);
+
+            assertNull(ChatTranslator.parseOutgoingTranslateCommand("/help", ""));
+
+            // 6. HTML entity decoding, 500-byte UTF-8 truncation, & MyMemory limit warning detection
+            assertEquals("it's \"a & b\" <c> 'd'", ChatTranslator.decodeHtmlEntities("it&#39;s &quot;a &amp; b&quot; &lt;c&gt; &#x27;d&#x27;"));
+            assertEquals("hello", ChatTranslator.truncateUtf8Bytes("hello", 500));
+            String longCjk = "需要".repeat(200); // 400 chars = 1200 UTF-8 bytes
+            String cutCjk = ChatTranslator.truncateUtf8Bytes(longCjk, ChatTranslator.MAX_QUERY_BYTES);
+            assertTrue(cutCjk.getBytes(java.nio.charset.StandardCharsets.UTF_8).length <= ChatTranslator.MAX_QUERY_BYTES);
+            assertTrue(cutCjk.length() > 0 && cutCjk.length() < longCjk.length());
+            String cutToken = ChatTranslator.truncateUtf8Bytes("abcdef MNDTR12", 12);
+            assertFalse(cutToken.contains("MNDTR"));
+            assertTrue(ChatTranslator.isMyMemoryLimitWarning("MYMEMORY WARNING: YOU USED ALL AVAILABLE FREE TRANSLATIONS FOR TODAY."));
+            ChatTranslator.TranslationRecord limitRec = ChatTranslator.parseApiResponse(200,
+                "{\"responseStatus\":200,\"responseData\":{\"translatedText\":\"MYMEMORY WARNING: limit\"}}",
+                "hello", null);
+            assertTrue(limitRec.error);
+            assertTrue(ChatTranslator.isDailyLimitReached());
+            ChatTranslator.resetProtectionStateForTests();
+
+            // 6b. Prefer Neural MT ("created-by": "MT!") over noisy crowdsourced TM strings (e.g. "ку")
+            String kuJson = "{\"responseStatus\":200,\"quotaFinished\":false,"
+                + "\"responseData\":{\"translatedText\":\"OR - any item present is enough\"},"
+                + "\"matches\":["
+                + "{\"created-by\":\"SomeUser\",\"source\":\"ru-RU\",\"translation\":\"OR - any item present is enough\"},"
+                + "{\"created-by\":\"MT!\",\"source\":\"ru-RU\",\"translation\":\"hi\"}"
+                + "]}";
+            ChatTranslator.TranslationRecord kuRec = ChatTranslator.parseApiResponse(200, kuJson, "ку", null);
+            assertFalse(kuRec.error);
+            assertEquals("hi", kuRec.plainText);
+            assertEquals("RU", kuRec.sourceLang);
+
+            // Reject absurdly long non-MT crowdsourced TM bloat for very short chat slang
+            String badTmJson = "{\"responseStatus\":200,\"quotaFinished\":false,"
+                + "\"responseData\":{\"translatedText\":\"OR - any item present is enough\"},"
+                + "\"matches\":[{\"created-by\":\"SomeUser\",\"translation\":\"OR - any item present is enough\"}]}";
+            ChatTranslator.TranslationRecord badTmRec = ChatTranslator.parseApiResponse(200, badTmJson, "ку", null);
+            assertTrue(badTmRec.error);
+
+            // 6b2. Null/non-string JSON fields must never trigger "Invalid translation response"
+            String nullFieldsJson = "{\"responseStatus\":200,\"quotaFinished\":null,\"responseDetails\":null,"
+                + "\"responseData\":{\"translatedText\":\"需要冷冻液\"},"
+                + "\"matches\":[{\"created-by\":null,\"source\":\"en-GB\",\"translation\":\"需要冷冻液\"}]}";
+            ChatTranslator.TranslationRecord nullRec = ChatTranslator.parseApiResponse(200, nullFieldsJson, "need cryofluid", null, "en");
+            assertFalse(nullRec.error);
+            assertEquals("需要冷冻液", nullRec.plainText);
+            assertEquals("EN", nullRec.sourceLang);
+
+            // Concrete source lang resolution avoids Autodetect failures on outgoing /tr
+            assertEquals("en", ChatTranslator.resolveSourceLangParam("need cryo", null, "zh-CN", true));
+            assertEquals("es", ChatTranslator.detectLatinLanguage("necesito ayuda mañana"));
+
+            // 6c. quotaFinished: true trips daily limit
+            ChatTranslator.TranslationRecord quotaRec = ChatTranslator.parseApiResponse(200,
+                "{\"responseStatus\":200,\"quotaFinished\":true,\"responseData\":{\"translatedText\":\"hi\"}}",
+                "привет", null);
+            assertTrue(quotaRec.error);
+            assertTrue(ChatTranslator.isDailyLimitReached());
+            ChatTranslator.resetProtectionStateForTests();
+
+            // 6d. Circuit breaker opens after 3 consecutive failures and resets on HTTP 200
+            ForkQoL.chatAutoTranslate = true;
+            assertFalse(ChatTranslator.isCircuitOpen());
+            ChatTranslator.recordNetworkOrServerFailure();
+            ChatTranslator.recordNetworkOrServerFailure();
+            assertFalse(ChatTranslator.isCircuitOpen());
+            ChatTranslator.recordNetworkOrServerFailure();
+            assertTrue(ChatTranslator.isCircuitOpen());
+            assertFalse(ChatTranslator.shouldAutoTranslate("[Alice]: нужен криофлюид", "en"));
+            ChatTranslator.parseApiResponse(200, kuJson, "ку", null);
+            assertFalse(ChatTranslator.isCircuitOpen());
+
+            // 6e. Local soft daily budget stops auto-translate at 90% (4500 anon / 45000 email)
+            ForkQoL.chatTranslateEmail = "";
+            ChatTranslator.recordLocalCharsUsed(4500);
+            assertTrue(ChatTranslator.isAutoBudgetExhausted());
+            assertFalse(ChatTranslator.shouldAutoTranslate("[Alice]: нужен криофлюид", "en"));
+            ForkQoL.chatTranslateEmail = "user@example.com";
+            assertFalse(ChatTranslator.isAutoBudgetExhausted());
+
+            // 6f. Manual token bucket allows burst of 3 then throttles the 4th
+            ChatTranslator.resetProtectionStateForTests();
+            assertTrue(ChatTranslator.tryConsumeManualToken());
+            assertTrue(ChatTranslator.tryConsumeManualToken());
+            assertTrue(ChatTranslator.tryConsumeManualToken());
+            assertFalse(ChatTranslator.tryConsumeManualToken());
+            ChatTranslator.resetProtectionStateForTests();
+
+            // 7. ForkQoL persistence & resetDefaults
+            ForkQoL.chatAutoTranslate = true;
+            ForkQoL.chatTranslateTarget = "zh-CN";
+            ForkQoL.chatTranslateEmail = "test@example.com";
+            ForkQoL.chatTranslateGlossary = false;
+            Core.settings.put("qol.chatautotranslate", true);
+            Core.settings.put("qol.chattranslatetarget", "zh-CN");
+            Core.settings.put("qol.chattranslateemail", "test@example.com");
+            Core.settings.put("qol.chattranslateglossary", false);
+            ForkQoL.syncFromSettings();
+            assertTrue(ForkQoL.chatAutoTranslate);
+            assertEquals("zh-CN", ForkQoL.chatTranslateTarget);
+            assertEquals("test@example.com", ForkQoL.chatTranslateEmail);
+            assertFalse(ForkQoL.chatTranslateGlossary);
+            assertTrue(ForkQoL.isChatTranslateLangSkipped("zh-CN"));
+
+            ForkQoL.resetDefaults();
+            assertFalse(ForkQoL.chatAutoTranslate);
+            assertEquals("auto", ForkQoL.chatTranslateTarget);
+            assertEquals("", ForkQoL.chatTranslateEmail);
+            assertTrue(ForkQoL.chatTranslateGlossary);
+            assertTrue(ForkQoL.getChatTranslateSkipLangs().isEmpty());
+        }finally{
+            ChatTranslator.resetProtectionStateForTests();
+            ChatTranslator.clearOwnMessages();
+            ForkQoL.chatAutoTranslate = prevAuto;
+            ForkQoL.chatTranslateTarget = prevTarget;
+            ForkQoL.chatTranslateEmail = prevEmail;
+            ForkQoL.chatTranslateGlossary = prevGlossary;
+            ForkQoL.saveChatTranslateSkipLangs(prevSkip);
+            if(Core.settings != null){
+                Core.settings.put("qol.chatautotranslate", prevAuto);
+                Core.settings.put("qol.chattranslatetarget", prevTarget);
+                Core.settings.put("qol.chattranslateemail", prevEmail);
+                Core.settings.put("qol.chattranslateglossary", prevGlossary);
+            }
+        }
+    }
+
+    @Test
+    void testWatcherRulesHysteresisPersistenceMpBehaviorAndActions(){
+        String prevRulesJson = Core.settings != null ? Core.settings.getString(WatcherRules.SETTINGS_KEY, "") : "";
+        try{
+            // 1. Schmitt-trigger hysteresis (no cooldown timers!)
+            assertFalse(WatcherRules.evaluateHysteresis(false, 520f, WatcherRules.CompareOp.lt, 500f, 600f));
+            assertTrue(WatcherRules.evaluateHysteresis(false, 490f, WatcherRules.CompareOp.lt, 500f, 600f));
+            // Bounces back above trigger (550), MUST stay triggered until relief (600)
+            assertTrue(WatcherRules.evaluateHysteresis(true, 550f, WatcherRules.CompareOp.lt, 500f, 600f));
+            assertFalse(WatcherRules.evaluateHysteresis(true, 600f, WatcherRules.CompareOp.lt, 500f, 600f));
+
+            assertFalse(WatcherRules.evaluateHysteresis(false, 90f, WatcherRules.CompareOp.gt, 100f, 80f));
+            assertTrue(WatcherRules.evaluateHysteresis(false, 110f, WatcherRules.CompareOp.gt, 100f, 80f));
+            assertTrue(WatcherRules.evaluateHysteresis(true, 85f, WatcherRules.CompareOp.gt, 100f, 80f));
+            assertFalse(WatcherRules.evaluateHysteresis(true, 80f, WatcherRules.CompareOp.gt, 100f, 80f));
+
+            assertTrue(WatcherRules.suggestReliefValue(WatcherRules.CompareOp.lt, 500f) > 500f);
+            assertTrue(WatcherRules.suggestReliefValue(WatcherRules.CompareOp.gt, 500f) < 500f);
+
+            // 2. Persistence & sessionOnly cleanup
+            SidebarAlerts alerts = new SidebarAlerts();
+            alerts.rules.load();
+            WatcherRules.WatcherRule globalRule = new WatcherRules.WatcherRule();
+            globalRule.name = "Silicon Low";
+            globalRule.triggerType = WatcherRules.TriggerType.coreItemAmount;
+            globalRule.compareOp = WatcherRules.CompareOp.lt;
+            globalRule.triggerValue = 400f;
+            globalRule.reliefValue = 500f;
+            globalRule.targetName = "silicon";
+            alerts.rules.upsertRule(globalRule);
+
+            WatcherRules.WatcherRule sessionRule = new WatcherRules.WatcherRule();
+            sessionRule.name = "Temp Wave Watch";
+            sessionRule.sessionOnly = true;
+            sessionRule.triggerType = WatcherRules.TriggerType.waveReached;
+            sessionRule.triggerValue = 20f;
+            alerts.rules.upsertRule(sessionRule);
+
+            String saved = alerts.rules.toJson();
+            assertTrue(saved.contains("Silicon Low"));
+            assertFalse(saved.contains("Temp Wave Watch"));
+
+            alerts.rules.onWorldReset();
+            assertNull(alerts.rules.rules.find(r -> "Temp Wave Watch".equals(r.name)));
+            assertNotNull(alerts.rules.rules.find(r -> "Silicon Low".equals(r.name)));
+
+            // 3. Built-in rule toggle gating & custom state alert upsert/removal
+            WatcherRules.WatcherRule pingRule = alerts.rules.getBuiltIn(SidebarAlerts.AlertKind.playerPing);
+            assertNotNull(pingRule);
+            pingRule.enabled = false;
+            alerts.recordPlayerPing("Alice", 16f, 16f, "help");
+            assertEquals(0, alerts.entries.size);
+            pingRule.enabled = true;
+
+            alerts.upsertCustomStateAlert("custom.test", SidebarAlerts.Severity.warning, "Low Si", "300", null, false, 0f, 0f);
+            assertEquals(1, alerts.entries.size);
+            alerts.removeCustomStateAlert("custom.test");
+            assertEquals(0, alerts.entries.size);
+
+            // 4. Chat keyword trigger + One-Shot auto-disable
+            WatcherRules.WatcherRule kw = new WatcherRules.WatcherRule();
+            kw.name = "Grief Alert";
+            kw.triggerType = WatcherRules.TriggerType.chatKeyword;
+            kw.targetName = "grief";
+            kw.flagA = false;
+            kw.oneShot = true;
+            kw.actionNotify = true;
+            alerts.rules.upsertRule(kw);
+            alerts.onChatMessage("[Alice]: hello everyone");
+            assertEquals(0, alerts.entries.size);
+            assertTrue(kw.enabled);
+            alerts.onChatMessage("[Alice]: someone is griefing core!");
+            assertEquals(1, alerts.entries.size);
+            assertFalse(kw.enabled);
+
+            // 5. Sliding-window event counter for MP mass deconstruct / mass overwrite
+            ObjectMap<String, LongSeq> win = new ObjectMap<>();
+            assertEquals(1, WatcherRules.recordWindowEvent(win, "BadGuy", 1000L, 10_000L));
+            assertEquals(2, WatcherRules.recordWindowEvent(win, "BadGuy", 5000L, 10_000L));
+            assertEquals(2, WatcherRules.recordWindowEvent(win, "BadGuy", 12_000L, 10_000L)); // 1000ms expired
+
+            // 6. Host-only action guard never executes when not hosting
+            WatcherRules.WatcherRule modRule = new WatcherRules.WatcherRule();
+            modRule.hostPlayerAction = WatcherRules.HostPlayerAction.kick;
+            assertFalse(WatcherRules.executeHostPlayerAction(modRule, null));
+
+            // 7. CombineMode behaviors (Never / Always / Same Target / Nearby / Within Time) & JSON persistence
+            SidebarAlerts combAlerts = new SidebarAlerts();
+            combAlerts.rules.load();
+            combAlerts.recordCustomEventAlert("r.never", SidebarAlerts.Severity.info, "Ping", "1", null, false, 0f, 0f, WatcherRules.CombineMode.never, 60f, "A");
+            combAlerts.recordCustomEventAlert("r.never", SidebarAlerts.Severity.info, "Ping", "2", null, false, 0f, 0f, WatcherRules.CombineMode.never, 60f, "A");
+            assertEquals(2, combAlerts.entries.size);
+
+            combAlerts.clear();
+            combAlerts.recordCustomEventAlert("r.always", SidebarAlerts.Severity.warning, "Alert", "first", null, false, 0f, 0f, WatcherRules.CombineMode.always, 60f, "A");
+            combAlerts.recordCustomEventAlert("r.always", SidebarAlerts.Severity.warning, "Alert", "second", null, false, 0f, 0f, WatcherRules.CombineMode.always, 60f, "B");
+            assertEquals(1, combAlerts.entries.size);
+            assertEquals(2, combAlerts.entries.first().count);
+            assertEquals("second", combAlerts.entries.first().detail);
+
+            combAlerts.clear();
+            combAlerts.recordCustomEventAlert("r.src", SidebarAlerts.Severity.warning, "Act", "1", null, false, 0f, 0f, WatcherRules.CombineMode.sameSource, 60f, "Alice");
+            combAlerts.recordCustomEventAlert("r.src", SidebarAlerts.Severity.warning, "Act", "2", null, false, 0f, 0f, WatcherRules.CombineMode.sameSource, 60f, "Bob");
+            combAlerts.recordCustomEventAlert("r.src", SidebarAlerts.Severity.warning, "Act", "3", null, false, 0f, 0f, WatcherRules.CombineMode.sameSource, 60f, "Alice");
+            assertEquals(2, combAlerts.entries.size);
+
+            combAlerts.clear();
+            combAlerts.recordCustomEventAlert("r.near", SidebarAlerts.Severity.warning, "Hit", "1", null, true, 0f, 0f, WatcherRules.CombineMode.nearby, 10f, null);
+            combAlerts.recordCustomEventAlert("r.near", SidebarAlerts.Severity.warning, "Hit", "2", null, true, 40f, 0f, WatcherRules.CombineMode.nearby, 10f, null);
+            combAlerts.recordCustomEventAlert("r.near", SidebarAlerts.Severity.warning, "Hit", "3", null, true, 400f, 0f, WatcherRules.CombineMode.nearby, 10f, null);
+            assertEquals(2, combAlerts.entries.size);
+
+            combAlerts.clear();
+            combAlerts.recordCustomEventAlert("r.time", SidebarAlerts.Severity.info, "Ev", "1", null, false, 0f, 0f, WatcherRules.CombineMode.withinTime, 60f, null);
+            combAlerts.recordCustomEventAlert("r.time", SidebarAlerts.Severity.info, "Ev", "2", null, false, 0f, 0f, WatcherRules.CombineMode.withinTime, 60f, null);
+            assertEquals(1, combAlerts.entries.size);
+            combAlerts.entries.first().triggeredMillis -= 120_000L;
+            combAlerts.entries.first().updatedMillis -= 120_000L;
+            combAlerts.recordCustomEventAlert("r.time", SidebarAlerts.Severity.info, "Ev", "3", null, false, 0f, 0f, WatcherRules.CombineMode.withinTime, 60f, null);
+            assertEquals(2, combAlerts.entries.size);
+
+            // JSON round-trip preserves combineMode & combineParam
+            WatcherRules.WatcherRule cmRule = new WatcherRules.WatcherRule();
+            cmRule.name = "Combine Test";
+            cmRule.combineMode = WatcherRules.CombineMode.withinTime;
+            cmRule.combineParam = 45f;
+            combAlerts.rules.upsertRule(cmRule);
+            String rtJson = combAlerts.rules.toJson();
+            SidebarAlerts reloaded = new SidebarAlerts();
+            reloaded.rules.load();
+            reloaded.rules.loadFromJson(rtJson);
+            WatcherRules.WatcherRule found = reloaded.rules.rules.find(r -> "Combine Test".equals(r.name));
+            assertNotNull(found);
+            assertEquals(WatcherRules.CombineMode.withinTime, found.combineMode);
+            assertEquals(45f, found.combineParam, 0.01f);
+
+            // 8. Watcher v2: Trigger metadata, Reactor hysteresis, Presets, Built-in parity, Discrete non-stick, Test fire
+            assertTrue(WatcherRules.TriggerType.builtinEffectDedupEmergency.isSystemOnly());
+            assertTrue(WatcherRules.TriggerType.builtinServerOverlayBlocked.isSystemOnly());
+            assertFalse(WatcherRules.TriggerType.builtinPowerDeficit.isSystemOnly());
+            assertFalse(WatcherRules.TriggerType.chatKeyword.supportsLocation());
+            assertTrue(WatcherRules.TriggerType.mpMassDeconstruct.supportsLocation());
+            assertFalse(WatcherRules.TriggerType.coreItemAmount.supportsCombine());
+            assertTrue(WatcherRules.TriggerType.mpMassDeconstruct.supportsCombine());
+
+            // Reactor Danger hysteresis (cryo < 20 triggers, holds until >= 30; heat > 40 triggers, holds until <= 30)
+            assertFalse(WatcherRules.evaluateReactorDangerHysteresis(false, 25f, 35f, 20f, 30f, 40f, 30f));
+            assertTrue(WatcherRules.evaluateReactorDangerHysteresis(false, 18f, 10f, 20f, 30f, 40f, 30f));
+            assertTrue(WatcherRules.evaluateReactorDangerHysteresis(true, 25f, 10f, 20f, 30f, 40f, 30f));
+            assertFalse(WatcherRules.evaluateReactorDangerHysteresis(true, 30f, 20f, 20f, 30f, 40f, 30f));
+            assertTrue(WatcherRules.evaluateReactorDangerHysteresis(false, 90f, 45f, 20f, 30f, 40f, 30f));
+            assertTrue(WatcherRules.evaluateReactorDangerHysteresis(true, 90f, 35f, 20f, 30f, 40f, 30f));
+            assertFalse(WatcherRules.evaluateReactorDangerHysteresis(true, 90f, 30f, 20f, 30f, 40f, 30f));
+
+            // Discrete custom rule does not stay stuck on ACTIVE (triggered = false)
+            SidebarAlerts v2Alerts = new SidebarAlerts();
+            v2Alerts.rules.load();
+            WatcherRules.WatcherRule chatRule = WatcherRules.createPreset("mention");
+            chatRule.targetName = "beacon";
+            chatRule.flagA = false;
+            v2Alerts.rules.upsertRule(chatRule);
+            v2Alerts.onChatMessage("[Bob]: check the beacon");
+            assertEquals(1, v2Alerts.entries.size);
+            assertFalse(chatRule.triggered);
+            assertEquals(0, v2Alerts.rules.triggeredCount());
+
+            // Built-in parity: custom severity, actionNotify=false silent mode, removeAlertsForKind
+            WatcherRules.WatcherRule pingBi = v2Alerts.rules.getBuiltIn(SidebarAlerts.AlertKind.playerPing);
+            assertNotNull(pingBi);
+            pingBi.notifySeverity = SidebarAlerts.Severity.critical;
+            v2Alerts.recordPlayerPing("Carol", 32f, 32f, "push");
+            SidebarAlerts.AlertEntry pingEntry = v2Alerts.entries.find(e -> e.kind == SidebarAlerts.AlertKind.playerPing);
+            assertNotNull(pingEntry);
+            assertEquals(SidebarAlerts.Severity.critical, pingEntry.severity);
+            v2Alerts.removeAlertsForKind(SidebarAlerts.AlertKind.playerPing);
+            assertNull(v2Alerts.entries.find(e -> e.kind == SidebarAlerts.AlertKind.playerPing));
+
+            v2Alerts.clear();
+            pingBi.actionNotify = false;
+            v2Alerts.recordPlayerPing("Dave", 48f, 48f, "silent");
+            assertEquals(0, v2Alerts.entries.size);
+            pingBi.actionNotify = true;
+
+            // Presets & conditionSummaryText & safe testFireRule
+            WatcherRules.WatcherRule siPreset = WatcherRules.createPreset("silicon");
+            assertEquals("Low Silicon", siPreset.name);
+            assertTrue(siPreset.conditionSummaryText().contains("< 500"));
+            assertFalse(siPreset.conditionSummaryText().contains("->"));
+            assertFalse(siPreset.conditionSummaryText().contains("rel "));
+            siPreset.oneShot = true;
+            siPreset.actionSendChat = true;
+            siPreset.chatMessage = WatcherRules.WatcherRule.DEFAULT_CHAT_TEMPLATE;
+            v2Alerts.rules.testFireRule(siPreset, v2Alerts);
+            assertEquals(1, v2Alerts.entries.size);
+            assertTrue(v2Alerts.entries.first().title.contains("(Test)"));
+            assertTrue(siPreset.enabled);
+
+            // Legacy removed trigger ("specificTile") is cleanly skipped on load instead of mutating
+            String legacyJson = "[{\"id\":\"custom.legacy\",\"builtIn\":false,\"name\":\"Old Tile\",\"triggerType\":\"specificTile\"}]";
+            SidebarAlerts legacyAlerts = new SidebarAlerts();
+            legacyAlerts.rules.load();
+            legacyAlerts.rules.loadFromJson(legacyJson);
+            assertNull(legacyAlerts.rules.rules.find(r -> "custom.legacy".equals(r.id)));
+
+            // packAlertLines keeps each complete piece of information unbroken on one line
+            arc.func.Floatf<String> charLen = s -> s.replaceAll("\\[[^\\]]*\\]", "").length();
+            Seq<String> oneLine = LeftSidebarFragment.packAlertLines("Power", "Down 45s", "ffd37f", 40f, charLen);
+            assertEquals(1, oneLine.size);
+
+            Seq<String> twoLines = LeftSidebarFragment.packAlertLines("Reactor Danger", "Cryo 15% \u00B7 Heat 48%", "ff6e6e", 26f, charLen);
+            assertEquals(2, twoLines.size);
+            assertTrue(twoLines.get(0).contains("Reactor Danger"));
+            assertTrue(twoLines.get(1).contains("Cryo 15%") && twoLines.get(1).contains("Heat 48%"));
+
+            Seq<String> threeLines = LeftSidebarFragment.packAlertLines("Deficit", "Down 1m 20s \u00B7 -420/s", "ffd37f", 16f, charLen);
+            assertEquals(3, threeLines.size);
+            assertTrue(threeLines.get(0).contains("Deficit"));
+            assertTrue(threeLines.get(1).contains("Down 1m 20s"));
+            assertTrue(threeLines.get(2).contains("-420/s"));
+
+            // 9. Unsaved dirty detection, built-in Reset factory defaults, multi-unit ALL hysteresis, Always tracker, customName persistence
+            WatcherRules.WatcherRule orig = WatcherRules.createPreset("silicon");
+            WatcherRules.WatcherRule clone = orig.copy();
+            assertTrue(orig.contentEquals(clone));
+            clone.triggerValue = 750f;
+            assertFalse(orig.contentEquals(clone));
+
+            WatcherRules.WatcherRule biDef = WatcherRules.createBuiltInDefault(WatcherRules.TriggerType.builtinPlayerPing);
+            assertNotNull(biDef);
+            assertEquals("Player Pings", biDef.name);
+            assertEquals(SidebarAlerts.Severity.info, biDef.notifySeverity);
+            assertEquals(WatcherRules.CombineMode.sameSource, biDef.combineMode);
+
+            // Multi-unit deduplication & ALL-selected-must-satisfy hysteresis
+            Seq<mindustry.type.UnitType> multi = WatcherRules.findUnitTypes("poly,mega,poly");
+            assertEquals(2, multi.size);
+            assertFalse(WatcherRules.evaluateAllUnitsHysteresis(false, new int[]{5, 12}, WatcherRules.CompareOp.gte, 10f, 8f));
+            assertTrue(WatcherRules.evaluateAllUnitsHysteresis(false, new int[]{10, 12}, WatcherRules.CompareOp.gte, 10f, 8f));
+            assertTrue(WatcherRules.evaluateAllUnitsHysteresis(true, new int[]{9, 10}, WatcherRules.CompareOp.gte, 10f, 8f));
+            assertFalse(WatcherRules.evaluateAllUnitsHysteresis(true, new int[]{8, 10}, WatcherRules.CompareOp.gte, 10f, 8f));
+            assertTrue(WatcherRules.evaluateAllUnitsHysteresis(false, new int[]{0, 0}, WatcherRules.CompareOp.always, 0f, 0f));
+
+            // Always tracker excluded from alarm active count & hasCritical
+            SidebarAlerts trAlerts = new SidebarAlerts();
+            trAlerts.rules.load();
+            WatcherRules.WatcherRule tracker = new WatcherRules.WatcherRule();
+            tracker.name = "Builders";
+            tracker.customName = true;
+            tracker.triggerType = WatcherRules.TriggerType.unitCount;
+            tracker.compareOp = WatcherRules.CompareOp.always;
+            tracker.targetName = "poly,mega";
+            tracker.triggered = true;
+            assertTrue(tracker.isAlwaysTracker());
+            trAlerts.rules.upsertRule(tracker);
+            assertEquals(0, trAlerts.rules.triggeredCount());
+
+            Seq<SidebarAlerts.MetricChip> chips = Seq.with(
+                new SidebarAlerts.MetricChip(null, "8", false),
+                new SidebarAlerts.MetricChip(null, "24", true)
+            );
+            trAlerts.upsertCustomStateAlert(tracker.id, SidebarAlerts.Severity.critical, "Builders", "", null, false, 0f, 0f, chips, true);
+            assertFalse(trAlerts.hasCritical());
+            assertEquals(2, trAlerts.entries.first().metricChips.size);
+            assertTrue(trAlerts.entries.first().metricChips.get(1).atCap);
+
+            // customName JSON persistence
+            String customJson = trAlerts.rules.toJson();
+            SidebarAlerts trReload = new SidebarAlerts();
+            trReload.rules.load();
+            trReload.rules.loadFromJson(customJson);
+            WatcherRules.WatcherRule reloadedTracker = trReload.rules.rules.find(r -> "Builders".equals(r.name));
+            assertNotNull(reloadedTracker);
+            assertTrue(reloadedTracker.customName);
+            assertEquals(WatcherRules.CompareOp.always, reloadedTracker.compareOp);
+
+            // 10. Per-watcher scale clamping & JSON round-trip, multi-item ALL hysteresis, equal-width grid columns
+            WatcherRules.WatcherRule scaledRule = WatcherRules.createPreset("silicon");
+            scaledRule.scalePct = 50;
+            assertEquals(0.80f, scaledRule.scale(), 0.001f);
+            scaledRule.scalePct = 200;
+            assertEquals(1.40f, scaledRule.scale(), 0.001f);
+            scaledRule.scalePct = 130;
+            assertEquals(1.30f, scaledRule.scale(), 0.001f);
+            scaledRule.name = "Scaled Si";
+            trAlerts.rules.upsertRule(scaledRule);
+            trAlerts.upsertCustomStateAlert(scaledRule.id, SidebarAlerts.Severity.info, "Scaled Si", "", null, false, 0f, 0f, null, false);
+            assertEquals(1.30f, trAlerts.entries.find(e -> scaledRule.id.equals(e.ruleId)).scale, 0.001f);
+
+            String scaledJson = trAlerts.rules.toJson();
+            SidebarAlerts scaledReload = new SidebarAlerts();
+            scaledReload.rules.load();
+            scaledReload.rules.loadFromJson(scaledJson);
+            WatcherRules.WatcherRule reloadedScaled = scaledReload.rules.rules.find(r -> "Scaled Si".equals(r.name));
+            assertNotNull(reloadedScaled);
+            assertEquals(130, reloadedScaled.scalePct);
+
+            Seq<mindustry.type.Item> multiItems = WatcherRules.findItems("silicon,graphite,silicon");
+            assertEquals(2, multiItems.size);
+            assertFalse(WatcherRules.evaluateAllFloatsHysteresis(false, new float[]{400f, 600f}, WatcherRules.CompareOp.lt, 500f, 575f));
+            assertTrue(WatcherRules.evaluateAllFloatsHysteresis(false, new float[]{400f, 450f}, WatcherRules.CompareOp.lt, 500f, 575f));
+            assertTrue(WatcherRules.evaluateAllFloatsHysteresis(true, new float[]{520f, 450f}, WatcherRules.CompareOp.lt, 500f, 575f));
+            assertFalse(WatcherRules.evaluateAllFloatsHysteresis(true, new float[]{580f, 450f}, WatcherRules.CompareOp.lt, 500f, 575f));
+            assertTrue(WatcherRules.evaluateAllFloatsHysteresis(false, new float[]{0f, 9999f}, WatcherRules.CompareOp.always, 0f, 0f));
+
+            assertEquals(1, LeftSidebarFragment.computeEqualGridColumns(1, 60f, 200f));
+            assertEquals(2, LeftSidebarFragment.computeEqualGridColumns(2, 60f, 200f));
+            assertEquals(3, LeftSidebarFragment.computeEqualGridColumns(3, 60f, 200f));
+            assertEquals(3, LeftSidebarFragment.computeEqualGridColumns(6, 60f, 200f));
+            assertEquals(1, LeftSidebarFragment.computeEqualGridColumns(4, 120f, 100f));
+
+            // 11. Core item HUD columns clamping/reset, MDTS version label, single-linkage block destruction clustering
+            int prevCols = Core.settings.getInt("qol.coreitemcols", 4);
+            try{
+                Core.settings.put("qol.coreitemcols", 20);
+                ForkQoL.syncFromSettings();
+                assertEquals(10, ForkQoL.coreItemCols);
+                Core.settings.put("qol.coreitemcols", 1);
+                ForkQoL.syncFromSettings();
+                assertEquals(2, ForkQoL.coreItemCols);
+                ForkQoL.resetDefaults();
+                assertEquals(4, ForkQoL.coreItemCols);
+            }finally{
+                Core.settings.put("qol.coreitemcols", prevCols);
+                ForkQoL.syncFromSettings();
+            }
+
+            assertTrue(Version.mdtsLabel().startsWith("MDTS "));
+
+            SidebarAlerts chainAlerts = new SidebarAlerts();
+            chainAlerts.rules.load();
+            float t = Vars.tilesize;
+            chainAlerts.recordBlockDestroyed(null, 0f, 0f);
+            chainAlerts.recordBlockDestroyed(null, 10f * t, 0f);
+            assertEquals(1, chainAlerts.entries.size);
+            // C is 20t from A and 15t from centroid (5t,0), both > 14t, but only 10t from B -> must chain into same cluster!
+            chainAlerts.recordBlockDestroyed(null, 20f * t, 0f);
+            assertEquals(1, chainAlerts.entries.size);
+            assertEquals(3, chainAlerts.entries.first().count);
+            assertEquals(10f * t, chainAlerts.entries.first().worldX, 0.1f);
+            // Far block D at 50t creates a 2nd entry
+            chainAlerts.recordBlockDestroyed(null, 50f * t, 0f);
+            assertEquals(2, chainAlerts.entries.size);
+
+            // 12. Default ON/OFF vs current-match override & Option A default-OFF example watchers
+            Seq<WatcherRules.WatcherRule> examples = WatcherRules.createExampleRules();
+            assertEquals(4, examples.size);
+            for(WatcherRules.WatcherRule ex : examples){
+                assertFalse(ex.defaultEnabled);
+                assertFalse(ex.enabled);
+                assertFalse(ex.builtIn);
+            }
+            assertNull(chainAlerts.rules.getBuiltIn(SidebarAlerts.AlertKind.powerDeficit).triggerType == WatcherRules.TriggerType.builtinCoreAttack ? "" : null);
+
+            WatcherRules.WatcherRule defRule = new WatcherRules.WatcherRule();
+            defRule.name = "Default Toggle Test";
+            defRule.defaultEnabled = true;
+            defRule.enabled = true;
+            chainAlerts.rules.upsertRule(defRule);
+            // Toggle OFF for current match only -> JSON still stores defaultEnabled=true, world reset restores ON
+            defRule.enabled = false;
+            String defJson = chainAlerts.rules.toJson();
+            SidebarAlerts defReload = new SidebarAlerts();
+            defReload.rules.load();
+            defReload.rules.loadFromJson(defJson);
+            WatcherRules.WatcherRule reloadedDef = defReload.rules.rules.find(r -> "Default Toggle Test".equals(r.name));
+            assertNotNull(reloadedDef);
+            assertTrue(reloadedDef.defaultEnabled);
+            assertTrue(reloadedDef.enabled);
+
+            chainAlerts.rules.onWorldReset();
+            assertTrue(defRule.enabled);
+        }finally{
+            if(Core.settings != null){
+                Core.settings.put(WatcherRules.SETTINGS_KEY, prevRulesJson);
+            }
+        }
+    }
+
+    @Test
+    void testPlayerPingTitleColorTagBalancingAndNearbyRecencyWindow(){
+        // 1. Player Ping title color preserves bright colors, lifts dark colors, and defaults null to white
+        SidebarAlerts.AlertEntry pingEntry = new SidebarAlerts.AlertEntry(1, SidebarAlerts.AlertKind.playerPing, SidebarAlerts.Severity.info, false);
+        pingEntry.iconTint = arc.graphics.Color.cyan;
+        assertEquals(arc.graphics.Color.cyan, LeftSidebarFragment.resolveAlertTitleColor(pingEntry, arc.graphics.Color.green));
+
+        pingEntry.iconTint = new arc.graphics.Color(0.05f, 0.05f, 0.05f, 1f);
+        arc.graphics.Color lifted = LeftSidebarFragment.resolveAlertTitleColor(pingEntry, arc.graphics.Color.green);
+        assertTrue(lifted.r > 0.25f);
+
+        pingEntry.iconTint = null;
+        assertEquals(arc.graphics.Color.white, LeftSidebarFragment.resolveAlertTitleColor(pingEntry, arc.graphics.Color.green));
+
+        SidebarAlerts.AlertEntry blockEntry = new SidebarAlerts.AlertEntry(2, SidebarAlerts.AlertKind.blocksDestroyed, SidebarAlerts.Severity.warning, false);
+        assertEquals(arc.graphics.Color.orange, LeftSidebarFragment.resolveAlertTitleColor(blockEntry, arc.graphics.Color.orange));
+
+        // 2. Unclosed color tag counting & packAlertLines balancing
+        assertEquals(0, LeftSidebarFragment.countUnclosedColorTags("Alice[]"));
+        assertEquals(1, LeftSidebarFragment.countUnclosedColorTags("[red]A[blue]B[]"));
+        assertEquals(0, LeftSidebarFragment.countUnclosedColorTags("[[escaped]]"));
+
+        Seq<String> packed = LeftSidebarFragment.packAlertLines("[red]A[blue]B[]", "Defend", "ffffff", 200f, s -> s.length());
+        assertFalse(packed.isEmpty());
+        assertTrue(packed.get(0).startsWith("[#ffffff][red]A[blue]B[][][]"));
+
+        // 3. Nearby combine mode respects 30-second recency window (NEARBY_COMBINE_WINDOW_MS)
+        SidebarAlerts nearbyAlerts = new SidebarAlerts();
+        nearbyAlerts.rules.load();
+        nearbyAlerts.recordCustomEventAlert("r.nearwin", SidebarAlerts.Severity.warning, "Hit", "1", null, true, 0f, 0f, WatcherRules.CombineMode.nearby, 10f, null);
+        nearbyAlerts.recordCustomEventAlert("r.nearwin", SidebarAlerts.Severity.warning, "Hit", "2", null, true, 32f, 0f, WatcherRules.CombineMode.nearby, 10f, null);
+        assertEquals(1, nearbyAlerts.entries.size);
+
+        nearbyAlerts.entries.first().updatedMillis -= SidebarAlerts.NEARBY_COMBINE_WINDOW_MS + 1000L;
+        nearbyAlerts.recordCustomEventAlert("r.nearwin", SidebarAlerts.Severity.warning, "Hit", "3", null, true, 32f, 0f, WatcherRules.CombineMode.nearby, 10f, null);
+        assertEquals(2, nearbyAlerts.entries.size);
     }
 }

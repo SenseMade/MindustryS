@@ -6,6 +6,7 @@ import arc.assets.loaders.*;
 import arc.files.*;
 import arc.func.*;
 import arc.graphics.*;
+import arc.graphics.Texture.*;
 import arc.struct.*;
 import arc.util.*;
 import mindustry.*;
@@ -57,6 +58,9 @@ public class MapPreviewLoader extends TextureLoader{
 
         public MapPreviewParameter(Map map){
             this.map = map;
+            this.genMipMaps = true;
+            this.minFilter = TextureFilter.mipMapLinearLinear;
+            this.magFilter = TextureFilter.nearest;
         }
     }
 

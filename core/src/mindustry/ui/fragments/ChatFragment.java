@@ -48,7 +48,7 @@ public class ChatFragment extends Table{
         font = Fonts.def;
 
         visible(() -> {
-            if(!net.active() && messages.size > 0){
+            if(!ForkQoL.isLeftSidebarActive() && !net.active() && messages.size > 0){
                 clearMessages();
 
                 if(shown){
@@ -56,10 +56,11 @@ public class ChatFragment extends Table{
                 }
             }
 
-            return net.active() && ui.hudfrag.shown();
+            return !ForkQoL.isLeftSidebarActive() && net.active() && ui.hudfrag.shown();
         });
 
         update(() -> {
+            if(ForkQoL.isLeftSidebarActive()) return;
             boolean hasOtherFocus = (scene.getKeyboardFocus() != null && !chatfield.hasKeyboard()) && !(ui.minimapfrag.shown() && !(scene.getKeyboardFocus() instanceof TextField));
 
             if(net.active() && input.keyTap(Binding.chat) && !hasOtherFocus && !lastFrameHadFocus && !ui.consolefrag.shown()){
@@ -97,6 +98,9 @@ public class ChatFragment extends Table{
         messages.clear();
         history.clear();
         history.insert(0, "");
+        if(ui != null && ui.sidebarfrag != null){
+            ui.sidebarfrag.onChatCleared();
+        }
     }
 
     private void setup(){
@@ -124,16 +128,21 @@ public class ChatFragment extends Table{
 
     //no mobile support.
     private void handleType(char c){
-        int cursor = chatfield.getCursorPosition();
+        expandEmojiInField(chatfield, c);
+    }
+
+    public void expandEmojiInField(TextField field, char c){
+        if(field == null) return;
+        int cursor = field.getCursorPosition();
         if(c == ':'){
-            int index = chatfield.getText().lastIndexOf(':', cursor - 2);
+            int index = field.getText().lastIndexOf(':', cursor - 2);
             if(index >= 0 && index < cursor){
-                String text = chatfield.getText().substring(index + 1, cursor - 1);
+                String text = field.getText().substring(index + 1, cursor - 1);
                 String uni = Fonts.getUnicodeStr(text);
                 if((uni == null || uni.isEmpty()) && Iconc.codes.containsKey(text)) uni = Character.toString((char)Iconc.codes.get(text));
                 if(uni != null && !uni.isEmpty()){
-                    chatfield.setText(chatfield.getText().substring(0, index) + uni + chatfield.getText().substring(cursor));
-                    chatfield.setCursorPosition(index + uni.length());
+                    field.setText(field.getText().substring(0, index) + uni + field.getText().substring(cursor));
+                    field.setCursorPosition(index + uni.length());
                 }
             }
         }
@@ -146,6 +155,7 @@ public class ChatFragment extends Table{
 
     @Override
     public void draw(){
+        if(ForkQoL.isLeftSidebarActive()) return;
         float opacity = Core.settings.getInt("chatopacity") / 100f;
         float textWidth = Math.min(Core.graphics.getWidth()/1.5f, Scl.scl(700f));
 
@@ -227,16 +237,66 @@ public class ChatFragment extends Table{
 
         if(history.size < 2 || !history.get(1).equals(message)) history.insert(1, message);
 
+        if(tryHandleOutgoingTranslate(message, false)) return;
+
+        dispatchChatMessage(message, false);
+    }
+
+    private boolean tryHandleOutgoingTranslate(String rawMessage, boolean external){
+        ChatTranslator.OutgoingTranslateCommand cmd = ChatTranslator.resolveOutgoingTranslate(rawMessage, mode.prefix, ForkQoL.chatSendTranslateLang);
+        if(cmd == null) return false;
+        if(!cmd.valid){
+            if(cmd.rawLang == null || cmd.rawLang.isEmpty() || cmd.body.isEmpty()){
+                addMessage("[lightgray]Usage: /tr <lang> <message> (e.g. /tr zh need cryo, /tr en ..., /tr ru ...)[]");
+            }else{
+                addMessage("[scarlet]Unknown language code: " + cmd.rawLang + "[]");
+            }
+            return true;
+        }
+        String target = cmd.targetLang;
+        String prefix = cmd.chatPrefix;
+        ChatTranslator.translateOutgoingAsync(cmd.body, target, res -> {
+            if(res.error != null){
+                addMessage("[scarlet][Translate] " + res.error + "[]");
+                return;
+            }
+            String combined = prefix + res.plainText;
+            if(combined.length() > maxTextLength){
+                combined = combined.substring(0, maxTextLength);
+            }
+            dispatchChatMessage(combined, external);
+        });
+        return true;
+    }
+
+    private void dispatchChatMessage(String message, boolean external){
         message = UI.formatIcons(message);
+        ChatTranslator.recordOwnSentMessage(message);
 
         checkPing(message);
 
         Events.fire(new ClientChatEvent(message));
 
-        Call.sendChatMessage(message);
+        if(external && (net == null || !net.active())){
+            String formatted = (netServer != null && netServer.chatFormatter != null && player != null)
+                ? netServer.chatFormatter.format(player, message)
+                : "[white]" + message;
+            addMessage(formatted);
+            if(Sounds.uiChat != null) Sounds.uiChat.play();
+            if(player != null){
+                player.lastText(message);
+                player.textFadeTime(1f);
+            }
+        }else{
+            Call.sendChatMessage(message);
+        }
     }
 
     public void toggle(){
+        if(ForkQoL.isLeftSidebarActive() && ui != null && ui.sidebarfrag != null){
+            ui.sidebarfrag.toggleChatInput();
+            return;
+        }
 
         if(!shown){
             scene.setKeyboardFocus(chatfield);
@@ -267,6 +327,10 @@ public class ChatFragment extends Table{
     }
 
     public void hide(){
+        if(ForkQoL.isLeftSidebarActive() && ui != null && ui.sidebarfrag != null){
+            ui.sidebarfrag.closeChatInput();
+            return;
+        }
         scene.setKeyboardFocus(null);
         shown = false;
         clearChatInput();
@@ -305,7 +369,79 @@ public class ChatFragment extends Table{
     }
 
     public boolean shown(){
+        if(ForkQoL.isLeftSidebarActive() && ui != null && ui.sidebarfrag != null){
+            return ui.sidebarfrag.isChatFocused();
+        }
         return shown;
+    }
+
+    public Seq<String> getMessages(){
+        return messages;
+    }
+
+    public float getFadeTime(){
+        return fadetime;
+    }
+
+    public void decayFadeTime(float delta){
+        if(fadetime > 0f){
+            fadetime = Math.max(0f, fadetime - delta / 180f);
+        }
+    }
+
+    public String getModePrefix(){
+        return mode.normalizedPrefix();
+    }
+
+    public String getModeName(){
+        return mode.name();
+    }
+
+    public String cycleChatMode(String currentText){
+        ChatMode prev = mode;
+
+        do{
+            mode = mode.next();
+        }while(!mode.isValid());
+
+        if(currentText != null && currentText.startsWith(prev.normalizedPrefix())){
+            return mode.normalizedPrefix() + currentText.substring(prev.normalizedPrefix().length());
+        }
+        return mode.normalizedPrefix();
+    }
+
+    public String historyPrev(String currentText){
+        if(historyPos < history.size - 1){
+            if(historyPos == 0) history.set(0, currentText == null ? "" : currentText);
+            historyPos++;
+        }
+        return mode.normalizedPrefix() + history.get(historyPos);
+    }
+
+    public String historyNext(){
+        if(historyPos > 0){
+            historyPos--;
+        }
+        return mode.normalizedPrefix() + history.get(historyPos);
+    }
+
+    public void resetHistoryNav(){
+        historyPos = 0;
+        history.set(0, "");
+    }
+
+    public void submitExternalMessage(String rawText){
+        if(net != null && net.active()){
+            chatfield.setText(rawText == null ? "" : rawText);
+            sendMessage();
+            return;
+        }
+        String message = (rawText == null ? "" : rawText).trim();
+        clearChatInput();
+        if(message.isEmpty() || (message.startsWith(mode.prefix) && message.substring(mode.prefix.length()).isEmpty())) return;
+        if(history.size < 2 || !history.get(1).equals(message)) history.insert(1, message);
+        if(tryHandleOutgoingTranslate(message, true)) return;
+        dispatchChatMessage(message, true);
     }
 
     public void addMessage(String message){
@@ -316,6 +452,9 @@ public class ChatFragment extends Table{
         fadetime = Math.min(fadetime, messagesShown) + 1f;
 
         if(scrollPos > 0) scrollPos++;
+        if(ui != null && ui.sidebarfrag != null){
+            ui.sidebarfrag.onChatMessageAdded(message);
+        }
     }
 
     private enum ChatMode{

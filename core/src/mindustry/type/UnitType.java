@@ -768,6 +768,58 @@ public class UnitType extends UnlockableContent implements Senseable{
             }
         }).growX();
 
+        Table statusHolder = new Table();
+        statusHolder.left();
+        Bits lastStatuses = new Bits();
+        boolean[] showingStatuses = {false};
+        Seq<StatusEffect> visibleStatuses = new Seq<>();
+        Runnable syncStatuses = () -> {
+            Bits applied = unit.statusBits();
+            if(applied == null || applied.isEmpty()){
+                if(showingStatuses[0] || !lastStatuses.isEmpty()){
+                    statusHolder.clearChildren();
+                    lastStatuses.clear();
+                    showingStatuses[0] = false;
+                }
+                return;
+            }
+            if(showingStatuses[0] && lastStatuses.equals(applied)) return;
+
+            ConsumeBars.collectVisibleUnitStatuses(unit, visibleStatuses);
+            statusHolder.clearChildren();
+            int shown = 0;
+            Table inner = new Table();
+            inner.left();
+            for(int i = 0; i < visibleStatuses.size; i++){
+                StatusEffect effect = visibleStatuses.get(i);
+                if(effect.uiIcon == null || !effect.uiIcon.found()) continue;
+                if(shown > 0 && shown % 4 == 0) inner.row();
+                inner.table(chip -> {
+                    chip.left();
+                    chip.image(effect.uiIcon).scaling(Scaling.fit).size(18f).padRight(3f);
+                    Label durLbl = chip.label(() -> ConsumeBars.formatUnitStatusDuration(effect, unit.getDuration(effect)))
+                        .color(Color.lightGray)
+                        .width(36f)
+                        .left()
+                        .get();
+                    durLbl.setFontScale(0.82f);
+                    durLbl.setAlignment(Align.left);
+                    chip.addListener(new Tooltip(l -> l.label(() ->
+                        effect.localizedName + " [lightgray]" + ConsumeBars.formatUnitStatusDuration(effect, unit.getDuration(effect))).style(Styles.outlineLabel)));
+                }).width(58f).left().pad(2f, 2f, 2f, 2f);
+                shown++;
+            }
+            if(shown > 0){
+                statusHolder.add(inner).left().pad(2f, 4f, 2f, 4f);
+            }
+            lastStatuses.set(applied);
+            showingStatuses[0] = shown > 0;
+        };
+        syncStatuses.run();
+        statusHolder.update(syncStatuses);
+        table.row();
+        table.add(statusHolder).growX().left();
+
         if(unit.controller() instanceof LogicAI ai){
             table.row();
             PlacementFragment.addProcessorControlRow(table, () -> unit.controller() instanceof LogicAI l ? l.controller : null);
@@ -1648,6 +1700,71 @@ public class UnitType extends UnlockableContent implements Senseable{
         }
 
         Draw.reset();
+    }
+
+    /** Draws only the unit's live physical geometry (no shadows, trails, lights, or shields) for silhouette outline capture. */
+    public void drawSilhouetteMask(Unit unit){
+        float scl = xscl;
+        if(unit.inFogTo(Vars.player.team())) return;
+
+        boolean isPayload = !unit.isAdded();
+        Mechc mech = unit instanceof Mechc m ? m : null;
+
+        if(renderer != null) renderer.instanced.pushSuppress();
+        try{
+            if(mech != null){
+                drawMech(mech);
+
+                legOffset.trns(mech.baseRotation(), 0f, Mathf.lerp(Mathf.sin(mech.walkExtend(true), 2f / Mathf.PI, 1) * mechSideSway, 0f, unit.elevation));
+                legOffset.add(Tmp.v1.trns(mech.baseRotation() + 90, 0f, Mathf.lerp(Mathf.sin(mech.walkExtend(true), 1f / Mathf.PI, 1) * mechFrontSway, 0f, unit.elevation)));
+
+                unit.trns(legOffset.x, legOffset.y);
+            }
+
+            if(unit instanceof Tankc){
+                drawTank((Unit & Tankc)unit);
+            }
+
+            if(unit instanceof Legsc && !isPayload){
+                drawLegs((Unit & Legsc)unit);
+            }
+
+            if(unit instanceof Crawlc c){
+                if(isPayload){
+                    c.segmentRot(c.rotation());
+                }
+                drawCrawl(c);
+            }
+
+            if(drawBody) drawOutline(unit);
+            drawWeaponOutlines(unit);
+            if(drawBody) drawBody(unit);
+            Draw.scl(scl);
+            drawWeapons(unit);
+
+            if(parts.size > 0){
+                for(int i = 0; i < parts.size; i++){
+                    var part = parts.get(i);
+                    WeaponMount mount = unit.mounts.length > part.weaponIndex ? unit.mounts[part.weaponIndex] : null;
+                    if(mount != null){
+                        DrawPart.params.set(mount.warmup, mount.reload / mount.weapon.reload, mount.smoothReload, mount.heat, mount.recoil, mount.charge, unit.x, unit.y, unit.rotation);
+                    }else{
+                        DrawPart.params.set(0f, 0f, 0f, 0f, 0f, 0f, unit.x, unit.y, unit.rotation);
+                    }
+                    if(unit instanceof Scaled s){
+                        DrawPart.params.life = s.fin();
+                    }
+                    applyColor(unit);
+                    part.draw(DrawPart.params);
+                }
+            }
+        }finally{
+            if(mech != null){
+                unit.trns(-legOffset.x, -legOffset.y);
+            }
+            if(renderer != null) renderer.instanced.popSuppress();
+            Draw.reset();
+        }
     }
 
     //...where do I put this

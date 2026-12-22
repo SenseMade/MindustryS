@@ -8,12 +8,15 @@ import arc.scene.ui.layout.*;
 import arc.struct.*;
 import arc.util.*;
 import mindustry.annotations.Annotations.*;
+import mindustry.core.*;
 import mindustry.game.EventType.*;
 import mindustry.gen.*;
 import mindustry.graphics.*;
 import mindustry.ui.builder.*;
 import mindustry.ui.builder.UiBuilder.*;
 import mindustry.ui.dialogs.*;
+
+import java.net.*;
 
 import static mindustry.Vars.*;
 
@@ -272,6 +275,11 @@ public class Menus{
     @Remote(variants = Variant.both, unreliable = true)
     public static void setHudText(String message){
         if(message == null) return;
+        if(ForkQoL.blockServerOverlays){
+            ui.hudfrag.toggleHudText(false);
+            ui.notifyServerOverlayBlocked("hudText", message);
+            return;
+        }
 
         ui.hudfrag.setHudText(message);
     }
@@ -367,9 +375,20 @@ public class Menus{
 
     @Remote(variants = Variant.both)
     public static void openURI(String uri){
-        if(uri == null) return;
+        if(uri == null || !isWebLink(uri)) return;
 
         ui.showConfirm(Core.bundle.format("linkopen", uri), () -> Core.app.openURI(uri));
+    }
+
+    /** @return whether this is an http(s) link. */
+    public static boolean isWebLink(String uri){
+        try{
+            URI parsed = new URI(uri);
+            String scheme = parsed.getScheme();
+            return ("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme)) && parsed.getHost() != null;
+        }catch(URISyntaxException e){
+            return false;
+        }
     }
 
     @Remote(variants = Variant.both)

@@ -15,6 +15,7 @@ import arc.util.io.*;
 import mindustry.*;
 import mindustry.ai.*;
 import mindustry.content.*;
+import mindustry.core.*;
 import mindustry.entities.*;
 import mindustry.entities.units.*;
 import mindustry.game.EventType.*;
@@ -70,7 +71,11 @@ public class Reconstructor extends UnitBlock{
         super.setBars();
 
         addBar("progress", (ReconstructorBuild e) -> new Bar(
-            () -> Core.bundle.format("bar.progress", Strings.autoFixed(e.fraction() * 100f, 0)),
+            () -> {
+                float rate = e.efficiency * e.timeScale() * state.rules.unitBuildSpeed(e.team) * 60f;
+                float rem = (e.constructing() && rate > 0.001f && e.progress < constructTime) ? ((constructTime - e.progress) / rate) : Float.NaN;
+                return ForkQoL.formatProgressBarText(e.fraction(), rem);
+            },
             () -> Pal.ammo,
             e::fraction
         ));

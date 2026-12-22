@@ -304,4 +304,55 @@ public class LauncherTests{
         assertTrue(steamSavesPb.command().contains("-Dmindustry.nosteam=true"));
         assertTrue(steamSavesPb.command().contains("-Dmindustry.data.dir=" + steamDir.resolve("saves").toAbsolutePath().normalize()));
     }
+
+    @Test
+    void testLocalTestJarResolutionAndDataDir(@TempDir Path tempDir) throws Exception{
+        Path defaultDir = LauncherConfig.defaultDataDir();
+        Path localDir = LauncherConfig.localTestDataDir();
+        assertNotEquals(defaultDir, localDir);
+        assertEquals("MindustryLocalTest", localDir.getFileName().toString());
+
+        Path repoRoot = tempDir.resolve("repo");
+        Path launcherDir = repoRoot.resolve("deploy").resolve("steam-windows64");
+        Path workspaceBuild = repoRoot.resolve("desktop").resolve("build").resolve("libs").resolve("Mindustry.jar");
+        Files.createDirectories(launcherDir);
+        Files.createDirectories(workspaceBuild.getParent());
+
+        LauncherConfig cfg = new LauncherConfig();
+        assertThrows(java.io.IOException.class, () -> UpdateManager.resolveLocalTestJar(cfg, launcherDir));
+
+        Files.write(workspaceBuild, new byte[]{1, 2});
+        assertEquals(workspaceBuild.normalize(), UpdateManager.resolveLocalTestJar(cfg, launcherDir));
+
+        Path adjSteam = launcherDir.resolve("Mindustry-steam.jar");
+        Files.write(adjSteam, new byte[]{1, 2});
+        assertEquals(adjSteam, UpdateManager.resolveLocalTestJar(cfg, launcherDir));
+
+        Path adjGeneric = launcherDir.resolve("Mindustry.jar");
+        Files.write(adjGeneric, new byte[]{1, 2});
+        assertEquals(adjGeneric, UpdateManager.resolveLocalTestJar(cfg, launcherDir));
+
+        Path customJar = tempDir.resolve("custom").resolve("Mindustry-dev.jar");
+        Files.createDirectories(customJar.getParent());
+        Files.write(customJar, new byte[]{1, 2});
+        cfg.localJarPath = customJar.toString();
+        assertEquals(customJar, UpdateManager.resolveLocalTestJar(cfg, launcherDir));
+
+        // Manifest fallback works even when launcher is copied to an unrelated directory (e.g. Desktop)
+        LauncherConfig blankCfg = new LauncherConfig();
+        Path desktopDir = tempDir.resolve("Desktop");
+        Files.createDirectories(desktopDir);
+        assertEquals(customJar, UpdateManager.resolveLocalTestJar(blankCfg, desktopDir, Collections.singletonList(customJar)));
+
+        // hasSteamMindustryJson distinguishes actual Steam folder from leftover saves folder
+        Path leftoverSteam = tempDir.resolve("LeftoverSteam");
+        Files.createDirectories(leftoverSteam.resolve("saves"));
+        assertTrue(SteamLocator.isValidSteamMindustryDir(leftoverSteam));
+        assertFalse(SteamLocator.hasSteamMindustryJson(leftoverSteam));
+
+        Path realSteam = tempDir.resolve("RealSteam");
+        Files.createDirectories(realSteam);
+        Files.write(realSteam.resolve("Mindustry.json"), "{}".getBytes(StandardCharsets.UTF_8));
+        assertTrue(SteamLocator.hasSteamMindustryJson(realSteam));
+    }
 }

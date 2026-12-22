@@ -14,6 +14,7 @@ import arc.util.*;
 import mindustry.*;
 import mindustry.core.*;
 import mindustry.gen.*;
+import mindustry.graphics.*;
 import mindustry.input.*;
 import mindustry.ui.*;
 
@@ -148,7 +149,18 @@ public class MinimapFragment{
             t.row();
             t.add().growY();
             t.row();
-            t.button("@back", Icon.leftOpen, () -> shown = false).size(220f, 60f).pad(10f);
+            ImageButton.ImageButtonStyle unitToggleStyle = new ImageButton.ImageButtonStyle(Styles.defaulti);
+            unitToggleStyle.checked = Tex.buttonOver;
+            unitToggleStyle.imageCheckedColor = Pal.accent;
+            unitToggleStyle.imageUpColor = Color.gray;
+            unitToggleStyle.imageOverColor = Color.white;
+
+            t.table(buttons -> {
+                buttons.button("@back", Icon.leftOpen, () -> shown = false).size(220f, 60f);
+                ImageButton unitBtn = buttons.button(Icon.units, unitToggleStyle, () -> ForkQoL.setMinimapShowUnits(!ForkQoL.minimapShowUnits)).size(60f, 60f).padLeft(8f).get();
+                unitBtn.update(() -> unitBtn.setChecked(ForkQoL.minimapShowUnits));
+                unitBtn.addListener(new Tooltip(tip -> tip.background(Tex.button).label(() -> Core.bundle.get(ForkQoL.minimapShowUnits ? "minimap.showunits.on" : "minimap.showunits.off"))));
+            }).pad(10f);
         });
     }
 

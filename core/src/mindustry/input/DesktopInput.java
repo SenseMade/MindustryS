@@ -10,6 +10,7 @@ import arc.input.KeyCode.*;
 import arc.math.*;
 import arc.math.geom.*;
 import arc.scene.*;
+import arc.scene.ui.*;
 import arc.scene.ui.layout.*;
 import arc.struct.*;
 import arc.util.*;
@@ -546,7 +547,11 @@ public class DesktopInput extends InputHandler{
 
     @Override
     public void buildPlacementUI(Table table){
-        table.left().margin(0f).defaults().size(48f).left();
+        boolean hasEnv = ui != null && ui.hudfrag != null && ui.hudfrag.blockfrag != null && ui.hudfrag.blockfrag.hasEnvironmentBlocks();
+        boolean isCampaign = state != null && state.isCampaign();
+        float btnSize = (isCampaign && hasEnv) ? 38f : 48f;
+
+        table.left().margin(0f).defaults().size(btnSize).left();
 
         table.button(Icon.paste, Styles.clearNonei, () -> {
             ui.schematics.show();
@@ -556,13 +561,30 @@ public class DesktopInput extends InputHandler{
             ui.database.show();
         }).tooltip("@database");
 
-        table.button(Icon.tree, Styles.clearNonei, () -> {
-            ui.research.show();
-        }).visible(() -> state.isCampaign()).tooltip("@research");
+        if(isCampaign){
+            table.button(Icon.tree, Styles.clearNonei, () -> {
+                ui.research.show();
+            }).tooltip("@research");
 
-        table.button(Icon.map, Styles.clearNonei, () -> {
-            ui.planet.show();
-        }).visible(() -> state.isCampaign()).tooltip("@planetmap");
+            table.button(Icon.map, Styles.clearNonei, () -> {
+                ui.planet.show();
+            }).tooltip("@planetmap");
+        }
+
+        if(hasEnv){
+            ImageButton.ImageButtonStyle envStyle = new ImageButton.ImageButtonStyle(Styles.clearNoneTogglei);
+            envStyle.imageUpColor = Color.white;
+            envStyle.imageOverColor = Color.white;
+            envStyle.imageDownColor = Pal.accent;
+            envStyle.imageCheckedColor = Pal.accent;
+            ImageButton envBtn = new ImageButton(Icon.terrain, envStyle);
+            envBtn.clicked(() -> ui.hudfrag.blockfrag.selectEnvironmentMode());
+            envBtn.update(() -> envBtn.setChecked(ui.hudfrag.blockfrag.isEnvironmentMode()));
+            envBtn.addListener(new Tooltip(t -> t.background(Tex.button).add("@database-tag.environment")));
+            envBtn.name = "category-environment";
+            ui.hudfrag.blockfrag.registerEnvironmentCategoryButton(envBtn);
+            table.add(envBtn);
+        }
     }
 
     void pollInputNoPlayer(){

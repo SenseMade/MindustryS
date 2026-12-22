@@ -15,6 +15,7 @@ import mindustry.*;
 import mindustry.ai.types.*;
 import mindustry.annotations.Annotations.*;
 import mindustry.content.*;
+import mindustry.core.*;
 import mindustry.ctype.*;
 import mindustry.entities.*;
 import mindustry.entities.units.*;
@@ -126,7 +127,12 @@ public class UnitAssembler extends PayloadBlock{
         }
 
         addBar("progress", (UnitAssemblerBuild e) -> new Bar(
-            () -> Core.bundle.format("bar.progress", Strings.autoFixed(e.progress * 100f, 0)),
+            () -> {
+                float droneEff = dronesCreated > 0 ? (e.units.count(u -> u.controller() instanceof AssemblerAI ai && ai.inPosition()) / (float)dronesCreated) : 1f;
+                float rate = e.efficiency * e.timeScale() * state.rules.unitBuildSpeed(e.team) * droneEff * 60f;
+                float rem = (!e.wasOccupied && rate > 0.001f && e.progress < 1f) ? (((1f - e.progress) * e.plan().time) / rate) : Float.NaN;
+                return ForkQoL.formatProgressBarText(e.progress, rem);
+            },
             () -> Pal.ammo,
             () -> e.progress
         ));
@@ -702,6 +708,12 @@ public class UnitAssembler extends PayloadBlock{
         public BlockStatus status(){
             if(!team.activateUnitFactories()) return BlockStatus.inactiveUnitFactory;
             return super.status();
+        }
+
+        @Override
+        public Object senseObject(LAccess sensor){
+            if(sensor == LAccess.config) return unit();
+            return super.senseObject(sensor);
         }
 
         @Override

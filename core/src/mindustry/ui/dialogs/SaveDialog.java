@@ -26,7 +26,12 @@ public class SaveDialog extends LoadDialog{
         buttons.button("@save.new", Icon.add, () ->
             ui.showTextInput("@save", "@save.newslot", 30, "",
             text -> ui.loadAnd("@saving", () -> {
-            control.saves.addSave(text);
+            try{
+                control.saves.addSave(text);
+            }catch(Throwable e){
+                Log.err(e);
+                ui.showException("[accent]" + Core.bundle.get("savefail"), e);
+            }
             Core.app.post(() -> Core.app.post(this::setup));
         }))).fillX().margin(10f);
     }
@@ -48,7 +53,7 @@ public class SaveDialog extends LoadDialog{
             hide();
             ui.loadfrag.hide();
             try{
-                slot.save();
+                slot.saveCustom();
             }catch(Throwable e){
                 e.printStackTrace();
 

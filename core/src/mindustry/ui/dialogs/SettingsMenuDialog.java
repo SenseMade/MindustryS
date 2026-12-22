@@ -23,6 +23,7 @@ import mindustry.ctype.*;
 import mindustry.game.EventType.*;
 import mindustry.gen.*;
 import mindustry.input.*;
+import mindustry.mod.data.*;
 import mindustry.type.*;
 import mindustry.ui.*;
 
@@ -377,6 +378,17 @@ public class SettingsMenuDialog extends BaseDialog{
                 control.sound.refreshBackgroundMute();
             }
         });
+        sound.pref(new SettingsMenuDialog.SettingsTable.Setting("audiobalancer"){
+            @Override
+            public void add(SettingsMenuDialog.SettingsTable table){
+                table.button("@audiobalancer", Icon.volumeUp, () -> {
+                    if(ui != null && ui.audioBalancer != null){
+                        ui.audioBalancer.show();
+                    }
+                }).marginLeft(14f).width(240f).height(48f).left().padTop(6f);
+                table.row();
+            }
+        });
 
         game.sliderPref("saveinterval", 60, 10, 5 * 120, 10, i -> Core.bundle.format("setting.seconds", i));
 
@@ -527,6 +539,39 @@ public class SettingsMenuDialog extends BaseDialog{
             graphics.checkPref("coreitems", true);
         }
         graphics.checkPref("minimap", !mobile);
+        settings.defaults("qol.minimapquality", ForkQoL.MINIMAP_DETAILED_SPRITES);
+        ForkQoL.minimapQuality = arc.math.Mathf.clamp(settings.getInt("qol.minimapquality", ForkQoL.MINIMAP_DETAILED_SPRITES), ForkQoL.MINIMAP_VANILLA, ForkQoL.MINIMAP_DETAILED_SPRITES);
+        graphics.pref(new SettingsTable.Setting("qol.minimapquality"){
+            final String[] labels = {"Vanilla", "Block Colors", "Detailed Sprites"};
+
+            @Override
+            public void add(SettingsTable t){
+                ForkQoL.minimapQuality = arc.math.Mathf.clamp(settings.getInt(name, ForkQoL.MINIMAP_DETAILED_SPRITES), ForkQoL.MINIMAP_VANILLA, ForkQoL.MINIMAP_DETAILED_SPRITES);
+
+                Table row = new Table();
+                row.left();
+                row.add(title, Styles.outlineLabel).left().padRight(12f);
+
+                Table btns = new Table();
+                btns.left();
+                for(int i = 0; i < labels.length; i++){
+                    final int mode = i;
+                    TextButton btn = btns.button(labels[i], Styles.togglet, () -> {
+                        settings.put(name, mode);
+                        ForkQoL.minimapQuality = mode;
+                        if(renderer != null && renderer.minimap != null){
+                            renderer.minimap.rebuildForQualityChange();
+                        }
+                    }).height(36f).minWidth(100f).padRight(4f).get();
+                    btn.getLabel().setFontScale(0.88f);
+                    btn.update(() -> btn.setChecked(ForkQoL.minimapQuality == mode));
+                }
+
+                row.add(btns).left();
+                addDesc(t.add(row).minWidth(Math.min(500f, Core.graphics.getWidth() / 1.2f / Scl.scl(1f))).left().padTop(7f).get());
+                t.row();
+            }
+        });
         graphics.checkPref("smoothcamera", true);
         if(!mobile){
             graphics.checkPref("detach-camera", false);
@@ -637,7 +682,7 @@ public class SettingsMenuDialog extends BaseDialog{
         }
 
         ForkQoL.syncFromSettings();
-        addCategory("Fork QoL", Icon.settings, table -> {
+        addCategory("MindustryS", Icon.settings, table -> {
             table.pref(new SettingsTable.Setting(null){
                 @Override
                 public void add(SettingsTable t){
@@ -661,6 +706,7 @@ public class SettingsMenuDialog extends BaseDialog{
             table.checkPref("qol.unititemcounts", true, b -> ForkQoL.unitItemCounts = b);
             table.checkPref("qol.turretranges", false, b -> ForkQoL.turretRanges = b);
             table.checkPref("qol.enemyturretranges", true, b -> ForkQoL.enemyTurretRanges = b);
+            table.checkPref("qol.placeitemranges", true, b -> ForkQoL.placeItemRanges = b);
             table.checkPref("qol.enemyhoverinfo", true, b -> ForkQoL.enemyHoverInfo = b);
             table.checkPref("qol.buildprogress", true, b -> ForkQoL.buildProgress = b);
 
@@ -681,26 +727,196 @@ public class SettingsMenuDialog extends BaseDialog{
             });
 
             addQoLSection(table, "HUD");
+            table.checkPref("qol.leftsidebar", true, b -> {
+                ForkQoL.leftSidebar = b;
+                if(!b && ui != null && ui.sidebarfrag != null){
+                    ui.sidebarfrag.onDisabled();
+                }
+            });
+            table.checkPref("qol.blockserveroverlays", false, b -> {
+                ForkQoL.blockServerOverlays = b;
+                if(ui != null){
+                    if(b){
+                        ui.clearServerOverlays();
+                    }else if(ui.sidebarfrag != null){
+                        ui.sidebarfrag.alerts.clearBlockedOverlayAlert();
+                    }
+                }
+            });
+            table.sliderPref("qol.poweralertwarnsec", 60, 0, ForkQoL.POWER_ALERT_ALWAYS, 10, i -> {
+                ForkQoL.powerAlertWarnSec = i;
+                if(i <= 0) return "Down Only";
+                if(i >= ForkQoL.POWER_ALERT_ALWAYS) return "Always";
+                return i >= 60 ? (i / 60) + "m" + (i % 60 > 0 ? " " + (i % 60) + "s" : "") : i + "s";
+            });
+            table.sliderPref("qol.alerthistorymin", 5, 1, ForkQoL.ALERT_HISTORY_FOREVER, 1, i -> {
+                ForkQoL.alertHistoryMin = i;
+                return i >= ForkQoL.ALERT_HISTORY_FOREVER ? "Forever" : i + "m";
+            });
             table.checkPref("qol.coreitemrates", true, b -> ForkQoL.coreItemRates = b);
-            table.checkPref("qol.wavepreview", true, b -> ForkQoL.wavePreview = b);
+            table.checkPref("qol.coreitemshowzero", true, b -> ForkQoL.coreItemShowZero = b);
+            table.sliderPref("qol.coreitemcols", 4, 2, 10, 1, i -> {
+                ForkQoL.coreItemCols = i;
+                return i + "";
+            });
+            table.checkPref("qol.multiwaveskip", true, b -> ForkQoL.multiWaveSkip = b);
             table.checkPref("qol.consumeitembars", true, b -> ForkQoL.consumeItemBars = b);
             table.checkPref("qol.liquidbardetails", true, b -> ForkQoL.liquidBarDetails = b);
             table.checkPref("qol.compactpowerdisplay", true, b -> ForkQoL.compactPowerDisplay = b);
             table.checkPref("qol.buildinghealthbarnumbers", true, b -> ForkQoL.buildingHealthBarNumbers = b);
             table.checkPref("qol.unititembar", true, b -> ForkQoL.unitItemBar = b);
 
+            addQoLSection(table, "Snapshots & Rewind");
+            table.checkPref("qol.autosnapshots", true, b -> ForkQoL.autoSnapshots = b);
+            table.sliderPref("qol.snapshotintervalmin", 3, 1, 15, 1, i -> {
+                ForkQoL.snapshotIntervalMin = i;
+                return i + "m";
+            });
+            table.sliderPref("qol.snapshotmaxcount", 15, 5, 30, 1, i -> {
+                ForkQoL.snapshotMaxCount = i;
+                return i + "";
+            });
+            table.sliderPref("qol.snapshotretentiondays", 14, 1, ForkQoL.SNAPSHOT_RETENTION_NEVER, 1, i -> {
+                ForkQoL.snapshotRetentionDays = i;
+                return i >= ForkQoL.SNAPSHOT_RETENTION_NEVER ? "Never" : i + (i == 1 ? " day" : " days");
+            });
+            table.checkPref("qol.gameoverforcedpause", true, b -> ForkQoL.gameOverForcedPause = b);
+
+            addQoLSection(table, "Chat Translation");
+            table.checkPref("qol.chatautotranslate", false, b -> ForkQoL.chatAutoTranslate = b);
+            table.checkPref("qol.chattranslateglossary", true, b -> ForkQoL.chatTranslateGlossary = b);
+            table.pref(new SettingsTable.Setting("qol.chattranslatetarget"){
+                @Override
+                public void add(SettingsTable t){
+                    Table row = new Table();
+                    row.left();
+                    row.add(title, Styles.outlineLabel).left().padRight(12f);
+                    TextButton btn = row.button("", Styles.flatt, () -> {
+                        BaseDialog dialog = new BaseDialog("Target Translation Language");
+                        Table list = new Table();
+                        list.margin(8f);
+                        ScrollPane pane = new ScrollPane(list);
+                        pane.setScrollingDisabled(true, false);
+
+                        TextButton autoBtn = new TextButton("Auto (Game Language)", Styles.flatTogglet);
+                        autoBtn.clicked(() -> {
+                            ForkQoL.chatTranslateTarget = "auto";
+                            Core.settings.put("qol.chattranslatetarget", "auto");
+                            dialog.hide();
+                        });
+                        autoBtn.update(() -> autoBtn.setChecked("auto".equalsIgnoreCase(ForkQoL.chatTranslateTarget)));
+                        list.add(autoBtn).size(360f, 44f).padBottom(4f).row();
+
+                        for(ChatTranslator.LanguageOption lang : ChatTranslator.LANGUAGES){
+                            TextButton lBtn = new TextButton(lang.displayName + " (" + lang.code + ")", Styles.flatTogglet);
+                            lBtn.clicked(() -> {
+                                ForkQoL.chatTranslateTarget = lang.code;
+                                Core.settings.put("qol.chattranslatetarget", lang.code);
+                                dialog.hide();
+                            });
+                            lBtn.update(() -> lBtn.setChecked(lang.code.equals(ForkQoL.chatTranslateTarget)));
+                            list.add(lBtn).size(360f, 42f).padBottom(2f).row();
+                        }
+
+                        dialog.cont.add(pane).maxHeight(520f);
+                        dialog.addCloseButton();
+                        dialog.show();
+                    }).minWidth(200f).height(38f).get();
+                    btn.getLabel().setText(ChatTranslator.getTargetDisplayLabel());
+                    btn.update(() -> btn.setText(ChatTranslator.getTargetDisplayLabel()));
+                    addDesc(t.add(row).minWidth(Math.min(500f, Core.graphics.getWidth() / 1.2f / Scl.scl(1f))).left().padTop(7f).get());
+                    t.row();
+                }
+            });
+            table.pref(new SettingsTable.Setting("qol.chattranslateskiplangs"){
+                @Override
+                public void add(SettingsTable t){
+                    Table row = new Table();
+                    row.left();
+                    row.add(title, Styles.outlineLabel).left().padRight(12f);
+                    TextButton btn = row.button("", Styles.flatt, () -> {
+                        BaseDialog dialog = new BaseDialog("Skip Languages (Auto-Translate)");
+                        dialog.cont.add("[lightgray]Languages selected below will not be auto-translated.\nManual click-to-translate always works.[]").wrap().width(360f).padBottom(8f).row();
+                        dialog.cont.button("Clear All", Icon.trash, Styles.flatt, () -> {
+                            ForkQoL.saveChatTranslateSkipLangs(new Seq<>());
+                        }).size(160f, 38f).padBottom(8f).row();
+
+                        Table list = new Table();
+                        list.margin(8f);
+                        ScrollPane pane = new ScrollPane(list);
+                        pane.setScrollingDisabled(true, false);
+
+                        for(ChatTranslator.LanguageOption lang : ChatTranslator.LANGUAGES){
+                            TextButton lBtn = new TextButton(lang.displayName + " (" + lang.code + ")", Styles.flatTogglet);
+                            lBtn.clicked(() -> ForkQoL.toggleChatTranslateSkipLang(lang.code));
+                            lBtn.update(() -> lBtn.setChecked(ForkQoL.isChatTranslateLangSkipped(lang.code)));
+                            list.add(lBtn).size(360f, 42f).padBottom(2f).row();
+                        }
+
+                        dialog.cont.add(pane).maxHeight(460f);
+                        dialog.addCloseButton();
+                        dialog.show();
+                    }).minWidth(200f).height(38f).get();
+                    btn.update(() -> {
+                        Seq<String> skipped = ForkQoL.getChatTranslateSkipLangs();
+                        if(skipped.isEmpty()){
+                            btn.setText("None");
+                        }else if(skipped.size <= 3){
+                            StringBuilder sb = new StringBuilder();
+                            for(int i = 0; i < skipped.size; i++){
+                                if(i > 0) sb.append(", ");
+                                sb.append(ChatTranslator.getLanguageDisplayName(skipped.get(i)));
+                            }
+                            btn.setText(sb.toString());
+                        }else{
+                            btn.setText(skipped.size + " languages");
+                        }
+                    });
+                    addDesc(t.add(row).minWidth(Math.min(500f, Core.graphics.getWidth() / 1.2f / Scl.scl(1f))).left().padTop(7f).get());
+                    t.row();
+                }
+            });
+            table.pref(new SettingsTable.Setting("qol.chattranslateemail"){
+                @Override
+                public void add(SettingsTable t){
+                    Table row = new Table();
+                    row.left();
+                    row.add(title, Styles.outlineLabel).left().padRight(12f);
+                    TextField field = new TextField(ForkQoL.chatTranslateEmail == null ? "" : ForkQoL.chatTranslateEmail);
+                    field.setMessageText("Optional valid email (50k chars/day)");
+                    field.changed(() -> {
+                        String prev = ForkQoL.chatTranslateEmail == null ? "" : ForkQoL.chatTranslateEmail.trim();
+                        String val = field.getText().trim();
+                        ForkQoL.chatTranslateEmail = val;
+                        Core.settings.put("qol.chattranslateemail", val);
+                        if(!val.equals(prev) && val.contains("@")){
+                            ChatTranslator.onEmailChanged();
+                        }
+                    });
+                    row.add(field).width(240f).left();
+                    addDesc(t.add(row).minWidth(Math.min(500f, Core.graphics.getWidth() / 1.2f / Scl.scl(1f))).left().padTop(7f).get());
+                    t.row();
+                    t.add("[lightgray]Powered by MyMemory (mymemory.translated.net). Translated text and any optional email are sent to MyMemory under their Terms & Conditions (5,000 chars/day anonymous; 50,000/day with a valid contact email).[]", Styles.smallLabel)
+                        .wrap().width(Math.min(500f, Core.graphics.getWidth() / 1.2f / Scl.scl(1f))).left().padTop(4f).padBottom(4f);
+                    t.row();
+                }
+            });
+
             table.pref(new SettingsTable.Setting(null){
                 @Override
                 public void add(SettingsTable t){
                     t.button("Reset to Vanilla Defaults", Icon.refresh, Styles.flatt, () -> {
                         ForkQoL.resetDefaults();
+                        if(ui != null && ui.sidebarfrag != null){
+                            ui.sidebarfrag.onDisabled();
+                        }
                         t.rebuild();
                         sound.rebuild();
                         graphics.rebuild();
                         if(renderer != null && renderer.blocks != null && world != null && world.tiles != null && !state.isMenu()){
                             renderer.blocks.reload();
                         }
-                        if(ui != null) ui.showInfoFade("Restored Fork QoL settings to vanilla defaults.");
+                        if(ui != null) ui.showInfoFade("Restored MindustryS settings to vanilla defaults.");
                     }).width(260f).height(46f).padTop(12f).padBottom(6f);
                     t.row();
                 }
@@ -774,7 +990,15 @@ public class SettingsMenuDialog extends BaseDialog{
         //purge existing tmp data, keep everything else
         tmpDirectory.deleteDirectory();
 
-        zipped.walk(f -> f.copyTo(base.child(f.path())));
+        //entries like '../x.jar' would be written outside the data directory
+        zipped.walk(f -> {
+            if(DataAsset.validPath(f.path())){
+                Fi target = base.child(f.path());
+                //delete in case of read-only file
+                if(!target.isDirectory()) target.delete();
+                f.copyTo(target);
+            }
+        });
         dest.delete();
 
         //clear old data

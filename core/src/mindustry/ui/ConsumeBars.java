@@ -14,6 +14,7 @@ import arc.util.*;
 import arc.util.pooling.*;
 import java.util.*;
 import mindustry.*;
+import mindustry.content.*;
 import mindustry.core.*;
 import mindustry.ctype.*;
 import mindustry.entities.abilities.*;
@@ -266,6 +267,33 @@ public final class ConsumeBars{
 
     public static boolean shouldShowUnitShieldBar(@Nullable Unit unit){
         return unit != null && unit.shield > 0.1f && !hasForceFieldAbility(unit);
+    }
+
+    /** Formats a unit status effect duration (ticks) as {@code Inf}, {@code M:SS}, or empty when inactive. */
+    public static String formatUnitStatusDuration(@Nullable StatusEffect effect, float durationTicks){
+        if((effect != null && effect.permanent) || Float.isInfinite(durationTicks) || durationTicks >= 360000f){
+            return "Inf";
+        }
+        if(Float.isNaN(durationTicks) || durationTicks <= 0f){
+            return "";
+        }
+        return UI.formatTime(durationTicks);
+    }
+
+    /** Populates {@code out} with active visible status effects on {@code unit}. */
+    public static void collectVisibleUnitStatuses(@Nullable Unit unit, Seq<StatusEffect> out){
+        out.clear();
+        if(unit == null || Vars.content == null) return;
+        Bits applied = unit.statusBits();
+        if(applied == null || applied.isEmpty()) return;
+
+        Seq<StatusEffect> all = Vars.content.statusEffects();
+        for(int i = 0; i < all.size; i++){
+            StatusEffect effect = all.get(i);
+            if(applied.get(effect.id) && effect != StatusEffects.none && effect.show){
+                out.add(effect);
+            }
+        }
     }
 
     /** Creates a {@link Bar} for a unit's generic shield ({@code Shield: <amount>}), 100% filled while active. */

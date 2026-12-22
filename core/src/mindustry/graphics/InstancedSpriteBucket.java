@@ -39,8 +39,11 @@ public final class InstancedSpriteBucket{
     private @Nullable int[] runCounts;
     private int runNum = 0;
 
-    private int vao = -1;
-    private int instanceVbo = -1;
+    private static final int RING_SIZE = 3;
+    private final int[] vaos = {-1, -1, -1};
+    private final int[] instanceVbos = {-1, -1, -1};
+    private final int[] vboAllocatedBytes = {0, 0, 0};
+    private int ringIndex = 0;
 
     public InstancedSpriteBucket(){
         this(defaultInitialCapacity, maxInstances, false);
@@ -246,20 +249,23 @@ public final class InstancedSpriteBucket{
 
         Draw.flush();
 
-        if(vao == -1){
+        int slot = ringIndex;
+        ringIndex = (ringIndex + 1) % RING_SIZE;
+
+        if(vaos[slot] == -1){
             IntBuffer tmp = Buffers.newIntBuffer(1);
             Core.gl30.glGenVertexArrays(1, tmp);
-            vao = tmp.get(0);
-            instanceVbo = Core.gl20.glGenBuffer();
+            vaos[slot] = tmp.get(0);
+            instanceVbos[slot] = Core.gl20.glGenBuffer();
 
-            Core.gl30.glBindVertexArray(vao);
+            Core.gl30.glBindVertexArray(vaos[slot]);
 
             Core.gl20.glBindBuffer(Gl.arrayBuffer, quadVbo);
             Core.gl20.glEnableVertexAttribArray(locQuadPos);
             Core.gl20.glVertexAttribPointer(locQuadPos, 2, Gl.floatV, false, 8, 0);
             Core.gl30.glVertexAttribDivisor(locQuadPos, 0);
 
-            Core.gl20.glBindBuffer(Gl.arrayBuffer, instanceVbo);
+            Core.gl20.glBindBuffer(Gl.arrayBuffer, instanceVbos[slot]);
             Core.gl20.glEnableVertexAttribArray(locPosSize);
             Core.gl20.glVertexAttribPointer(locPosSize, 4, Gl.floatV, false, strideBytes, 0);
             Core.gl30.glVertexAttribDivisor(locPosSize, 1);
@@ -291,14 +297,19 @@ public final class InstancedSpriteBucket{
         Core.gl20.glEnable(Gl.blend);
         blending.apply();
 
-        Core.gl30.glBindVertexArray(vao);
-        Core.gl20.glBindBuffer(Gl.arrayBuffer, instanceVbo);
+        Core.gl30.glBindVertexArray(vaos[slot]);
+        Core.gl20.glBindBuffer(Gl.arrayBuffer, instanceVbos[slot]);
 
         syncToNativeBuffer();
         int uploadBytes = count * strideBytes;
         buffer.position(0);
         buffer.limit(uploadBytes);
-        Core.gl20.glBufferData(Gl.arrayBuffer, uploadBytes, buffer, Gl.streamDraw);
+        if(uploadBytes > vboAllocatedBytes[slot]){
+            int allocBytes = capacity * strideBytes;
+            Core.gl20.glBufferData(Gl.arrayBuffer, allocBytes, null, Gl.streamDraw);
+            vboAllocatedBytes[slot] = allocBytes;
+        }
+        Core.gl20.glBufferSubData(Gl.arrayBuffer, 0, uploadBytes, buffer);
 
         int drawCalls = 0;
         if(ordered && runNum > 0){
@@ -340,16 +351,20 @@ public final class InstancedSpriteBucket{
     }
 
     public void dispose(){
-        if(vao != -1 && Core.gl30 != null){
-            IntBuffer tmp = Buffers.newIntBuffer(1);
-            tmp.put(0, vao);
-            Core.gl30.glDeleteVertexArrays(1, tmp);
-            vao = -1;
+        for(int i = 0; i < RING_SIZE; i++){
+            if(vaos[i] != -1 && Core.gl30 != null){
+                IntBuffer tmp = Buffers.newIntBuffer(1);
+                tmp.put(0, vaos[i]);
+                Core.gl30.glDeleteVertexArrays(1, tmp);
+                vaos[i] = -1;
+            }
+            if(instanceVbos[i] != -1 && Core.gl20 != null){
+                Core.gl20.glDeleteBuffer(instanceVbos[i]);
+                instanceVbos[i] = -1;
+            }
+            vboAllocatedBytes[i] = 0;
         }
-        if(instanceVbo != -1 && Core.gl20 != null){
-            Core.gl20.glDeleteBuffer(instanceVbo);
-            instanceVbo = -1;
-        }
+        ringIndex = 0;
         boundTexture = null;
         if(ordered && runTextures != null && runNum > 0){
             Arrays.fill(runTextures, 0, runNum, null);

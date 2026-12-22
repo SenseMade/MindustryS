@@ -19,7 +19,7 @@ public class Bar extends Element{
     private Floatp fraction;
     private CharSequence name = "";
     private @Nullable Prov<TextureRegion> icon;
-    private float value, lastValue, blink, outlineRadius;
+    private float value, lastValue, blink, outlineRadius, fontScale = 1f;
     private boolean frozen;
     private Color blinkColor = new Color(), outlineColor = new Color();
 
@@ -94,6 +94,37 @@ public class Bar extends Element{
         return this;
     }
 
+    public Bar fontScale(float scale){
+        this.fontScale = scale;
+        return this;
+    }
+
+    static float patchMinHeight(Drawable drawable){
+        if(drawable instanceof NinePatchDrawable npd && npd.getPatch() != null){
+            return npd.getPatch().getTopHeight() + npd.getPatch().getBottomHeight();
+        }
+        return 0f;
+    }
+
+    static float patchMinWidth(Drawable drawable){
+        if(drawable instanceof NinePatchDrawable npd && npd.getPatch() != null){
+            return npd.getPatch().getLeftWidth() + npd.getPatch().getRightWidth();
+        }
+        return 0f;
+    }
+
+    public static float computePatchScale(float height, float minPatchHeight){
+        return (minPatchHeight > 0f && height > 0f && height < minPatchHeight) ? height / minPatchHeight : 1f;
+    }
+
+    private static void drawBarPatch(Drawable drawable, float x, float y, float width, float height, float scale){
+        if(scale < 1f && drawable instanceof NinePatchDrawable npd){
+            npd.draw(x, y, 0f, 0f, width / scale, height / scale, scale, scale, 0f);
+        }else{
+            drawable.draw(x, y, width, height);
+        }
+    }
+
     @Override
     public void draw(){
         if(fraction == null) return;
@@ -119,60 +150,76 @@ public class Bar extends Element{
         }
 
         Drawable bar = Tex.bar;
+        Drawable top = Tex.barTop;
+        float minPatchHeight = Math.max(patchMinHeight(bar), patchMinHeight(top));
+        float patchScale = computePatchScale(height, minPatchHeight);
 
         if(outlineRadius > 0){
             Draw.color(outlineColor);
-            bar.draw(x - outlineRadius, y - outlineRadius, width + outlineRadius*2, height + outlineRadius*2);
+            float outlineH = height + outlineRadius * 2f;
+            float outlineScale = computePatchScale(outlineH, minPatchHeight);
+            drawBarPatch(bar, x - outlineRadius, y - outlineRadius, width + outlineRadius * 2f, outlineH, outlineScale);
         }
 
         Draw.colorl(0.1f);
         Draw.alpha(parentAlpha);
-        bar.draw(x, y, width, height);
+        drawBarPatch(bar, x, y, width, height, patchScale);
         Draw.color(color, blinkColor, blink);
         Draw.alpha(parentAlpha);
 
-        Drawable top = Tex.barTop;
         float topWidth = width * value;
+        float minTopW = Math.max(patchMinWidth(top), Core.atlas.find("bar-top").width) * patchScale;
 
-        if(topWidth > Core.atlas.find("bar-top").width){
-            top.draw(x, y, topWidth, height);
-        }else{
+        if(topWidth > minTopW){
+            drawBarPatch(top, x, y, topWidth, height, patchScale);
+        }else if(topWidth > 0f){
             if(ScissorStack.push(scissor.set(x, y, topWidth, height))){
-                top.draw(x, y, Core.atlas.find("bar-top").width, height);
+                drawBarPatch(top, x, y, minTopW, height, patchScale);
                 ScissorStack.pop();
             }
         }
 
         Draw.color();
 
-        Font font = Fonts.outline;
+        Font font = fontScale <= 0.85f && Fonts.smallOutline != null ? Fonts.smallOutline : Fonts.outline;
+        float effScale = font == Fonts.smallOutline ? fontScale / (14f / 18f) : fontScale;
+        if(Math.abs(effScale - 1f) < 0.06f) effScale = 1f;
+        float prevScaleX = font.getData().scaleX, prevScaleY = font.getData().scaleY;
+        if(effScale != 1f){
+            font.getData().setScale(prevScaleX * effScale, prevScaleY * effScale);
+        }
         GlyphLayout lay = Pools.obtain(GlyphLayout.class, GlyphLayout::new);
-        lay.setText(font, name);
+        try{
+            lay.setText(font, name);
 
-        TextureRegion iconRegion = icon == null ? null : icon.get();
-        if(iconRegion != null){
-            float iconSize = Math.min(height - Scl.scl(2f), Scl.scl(16f));
-            float gap = lay.width > 0f ? Scl.scl(4f) : 0f;
-            float totalWidth = iconSize + gap + lay.width;
-            float startX = x + width / 2f - totalWidth / 2f;
+            TextureRegion iconRegion = icon == null ? null : icon.get();
+            if(iconRegion != null){
+                float iconSize = Math.min(height - Scl.scl(2f), Scl.scl(16f));
+                float gap = lay.width > 0f ? Scl.scl(4f) : 0f;
+                float totalWidth = iconSize + gap + lay.width;
+                float startX = x + width / 2f - totalWidth / 2f;
 
-            Draw.color(Color.white, parentAlpha);
-            Draw.rect(iconRegion, startX + iconSize / 2f, y + height / 2f, iconSize, iconSize);
-            Draw.color();
+                Draw.color(Color.white, parentAlpha);
+                Draw.rect(iconRegion, startX + iconSize / 2f, y + height / 2f, iconSize, iconSize);
+                Draw.color();
 
-            if(lay.width > 0f){
+                if(lay.width > 0f){
+                    font.setColor(1f, 1f, 1f, 1f);
+                    font.getCache().clear();
+                    font.getCache().addText(name, startX + iconSize + gap, y + height / 2f + lay.height / 2f + 1);
+                    font.getCache().draw(parentAlpha);
+                }
+            }else{
                 font.setColor(1f, 1f, 1f, 1f);
                 font.getCache().clear();
-                font.getCache().addText(name, startX + iconSize + gap, y + height / 2f + lay.height / 2f + 1);
+                font.getCache().addText(name, x + width / 2f - lay.width / 2f, y + height / 2f + lay.height / 2f + 1);
                 font.getCache().draw(parentAlpha);
             }
-        }else{
-            font.setColor(1f, 1f, 1f, 1f);
-            font.getCache().clear();
-            font.getCache().addText(name, x + width / 2f - lay.width / 2f, y + height / 2f + lay.height / 2f + 1);
-            font.getCache().draw(parentAlpha);
+        }finally{
+            if(effScale != 1f){
+                font.getData().setScale(prevScaleX, prevScaleY);
+            }
+            Pools.free(lay);
         }
-
-        Pools.free(lay);
     }
 }

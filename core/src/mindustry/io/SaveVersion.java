@@ -29,6 +29,9 @@ import java.util.*;
 import static mindustry.Vars.*;
 
 public abstract class SaveVersion extends SaveFileReader{
+    /** Larger than any map the editor makes; bigger ones would only exhaust memory when loaded or previewed. */
+    public static final int maxMapSize = 8192;
+
     protected static OrderedMap<String, CustomChunk> customChunks = new OrderedMap<>();
 
     public final int version;
@@ -78,7 +81,7 @@ public abstract class SaveVersion extends SaveFileReader{
 
     @Override
     public void write(DataOutputStream stream, SaveOptions options) throws IOException{
-        writeRegion("meta", stream, out -> writeMeta(out, options.extraTags));
+        writeRegion("meta", stream, out -> writeMeta(out, options));
         writeRegion("patches", stream, out -> writeDataPatches(out, options.embedAssets));
         writeRegion("content", stream, this::writeContentHeader);
         writeRegion("map", stream, this::writeMap);
@@ -112,15 +115,40 @@ public abstract class SaveVersion extends SaveFileReader{
     }
 
     public void writeMeta(DataOutput stream, StringMap tags) throws IOException{
+        writeMeta(stream, new SaveOptions(){{
+            extraTags = tags;
+        }});
+    }
+
+    public void writeMeta(DataOutput stream, SaveOptions options) throws IOException{
+        boolean stripSector = options != null && options.stripSector;
+        boolean skipCampaignFlush = options != null && options.skipCampaignFlush;
+        StringMap tags = options == null ? null : options.extraTags;
+
         //prepare campaign data for writing
-        if(state.isCampaign()){
+        if(state.isCampaign() && !stripSector && !skipCampaignFlush){
             state.rules.sector.info.prepare(state.rules.sector);
             state.rules.sector.saveInfo();
         }
 
         //flush tech node progress
-        for(TechNode node : TechTree.all){
-            node.save();
+        if(!stripSector && !skipCampaignFlush){
+            for(TechNode node : TechTree.all){
+                node.save();
+            }
+        }
+
+        Sector prevSector = state.rules.sector;
+        String rulesJson;
+        if(stripSector && prevSector != null){
+            state.rules.sector = null;
+            try{
+                rulesJson = JsonIO.write(state.rules);
+            }finally{
+                state.rules.sector = prevSector;
+            }
+        }else{
+            rulesJson = JsonIO.write(state.rules);
         }
 
         StringMap result = new StringMap();
@@ -130,13 +158,13 @@ public abstract class SaveVersion extends SaveFileReader{
             "saved", Time.millis(),
             "playtime", headless ? 0 : control.saves.getTotalPlaytime(),
             "build", Version.build,
-            "mapname", state.map.name(),
+            "mapname", result.get("name", state.map.name()), //prefer existing map names, and fall back to state.map.name() only when it isn't named
             "wave", state.wave,
             "tick", state.tick,
             "wavetime", state.wavetime,
             "stats", JsonIO.write(state.stats),
-            "rules", JsonIO.write(state.rules),
-            "sectorPreset", state.rules.sector != null && state.rules.sector.preset != null ? state.rules.sector.preset.name : "", //empty string is a placeholder for null (null is possible but may be finicky)
+            "rules", rulesJson,
+            "sectorPreset", !stripSector && prevSector != null && prevSector.preset != null ? prevSector.preset.name : "", //empty string is a placeholder for null (null is possible but may be finicky)
             "locales", JsonIO.write(state.mapLocales),
             "mods", JsonIO.write(mods.getModStrings().toArray(String.class)),
             "controlGroups", headless || control == null ? "null" : JsonIO.write(control.input.controlGroups),
@@ -293,6 +321,7 @@ public abstract class SaveVersion extends SaveFileReader{
         var context = state.context;
         int width = stream.readUnsignedShort();
         int height = stream.readUnsignedShort();
+        if(width > maxMapSize || height > maxMapSize) throw new IOException("Map is too large: " + width + "x" + height);
 
         boolean generating = context.isGenerating();
 
@@ -590,7 +619,12 @@ public abstract class SaveVersion extends SaveFileReader{
                 }
             }
 
-            assets.add(asset);
+            //paths are used as file paths when the data is edited or exported
+            if(DataAsset.validPath(path)){
+                assets.add(asset);
+            }else{
+                Log.warn("Skipping asset with an invalid path: @", path);
+            }
         }
 
         Events.fire(new DataPatchLoadEvent(assets));

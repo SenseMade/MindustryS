@@ -47,6 +47,12 @@ public class SoundControl{
     protected float lastSoundBusVolume = -1f;
     protected int lastMusicBusId = -1;
     protected float lastMusicBusVolume = -1f;
+    protected int lastUiBusId = -1;
+    protected float lastUiBusVolume = -1f;
+    private @Nullable Sound lastLoopSound;
+    private @Nullable Sound lastLoopKey;
+    private @Nullable SoundData lastLoopData;
+    private @Nullable AudioBalancer.SoundClipEntry lastLoopClip;
     protected AudioFilter filter = new BiquadFilter(){{
         set(0, 500, 1);
     }};
@@ -148,10 +154,15 @@ public class SoundControl{
         }
 
         Events.fire(new MusicRegisterEvent());
+        AudioBalancer.install();
     }
 
     public void stop(){
         silenced = true;
+        lastLoopSound = null;
+        lastLoopKey = null;
+        lastLoopData = null;
+        lastLoopClip = null;
         if(current != null){
             current.stop();
             current = null;
@@ -161,6 +172,7 @@ public class SoundControl{
 
     /** Update and play the right music track.*/
     public void update(){
+        AudioBalancer.updateFrameTime();
         boolean paused = state.isGame() && Core.scene.hasDialog();
         boolean playing = state.isGame();
 
@@ -259,12 +271,22 @@ public class SoundControl{
         }
 
         if(Core.audio.musicBus != null){
-            float targetMusicVol = computeMusicBusVolume(mutedBg);
+            float targetMusicVol = computeMusicBusVolume(mutedBg) * AudioBalancer.getCategoryGain(AudioBalancer.AudioCategory.music);
             int musicBusId = Core.audio.musicBus.id;
             if(musicBusId != lastMusicBusId || !Mathf.equal(targetMusicVol, lastMusicBusVolume, 0.002f)){
                 Core.audio.musicBus.setVolume(targetMusicVol);
                 lastMusicBusId = musicBusId;
                 lastMusicBusVolume = targetMusicVol;
+            }
+        }
+
+        if(uiBus != null){
+            float targetUiVol = mutedBg ? 0f : AudioBalancer.getCategoryGain(AudioBalancer.AudioCategory.ui);
+            int uiBusId = uiBus.id;
+            if(uiBusId != lastUiBusId || !Mathf.equal(targetUiVol, lastUiBusVolume, 0.002f)){
+                uiBus.setVolume(targetUiVol);
+                lastUiBusId = uiBusId;
+                lastUiBusVolume = targetUiVol;
             }
         }
     }
@@ -445,7 +467,28 @@ public class SoundControl{
     public void loop(Sound sound, Position pos, float volume, float pitch){
         if(Vars.headless || sound == Sounds.none || volume <= 0.00001f) return;
 
-        loop(sounds.get(sound, SoundData::new), sound, pos, volume, pitch);
+        if(sound == lastLoopSound && lastLoopData != null){
+            float gain;
+            if(sound instanceof AudioBalancer.BalancedSound bs){
+                gain = bs.effectiveGain();
+            }else{
+                gain = lastLoopClip != null ? lastLoopClip.effectiveGainFast() : 1f;
+            }
+            if(gain <= 0.0001f) return;
+            loop(lastLoopData, lastLoopKey, pos, volume * gain, pitch);
+            return;
+        }
+
+        Sound key = AudioBalancer.unwrap(sound);
+        float gain = AudioBalancer.getSoundGain(sound);
+        SoundData data = sounds.get(key, SoundData::new);
+        lastLoopSound = sound;
+        lastLoopKey = key;
+        lastLoopData = data;
+        lastLoopClip = (sound instanceof AudioBalancer.BalancedSound) ? null : AudioBalancer.getClipEntry(sound);
+        if(gain <= 0.0001f) return;
+
+        loop(data, key, pos, volume * gain, pitch);
     }
 
     static void loop(SoundData data, Sound sound, Position pos, float volume, float pitch){
@@ -489,6 +532,10 @@ public class SoundControl{
         //clear loops when in menu
         if(!state.isGame()){
             sounds.clear();
+            lastLoopSound = null;
+            lastLoopKey = null;
+            lastLoopData = null;
+            lastLoopClip = null;
             return;
         }
 
@@ -596,6 +643,9 @@ public class SoundControl{
                 if(item.isValid()){
                     if(item.shouldAmbientSound()){
                         float volume = item.getAmbientVolume();
+                        if(!(item instanceof Building)){
+                            volume *= AudioBalancer.getRawSoundGain(item.getAmbientSound());
+                        }
                         if(volume > 0.00001f){
 
                             Sound sound = item.getAmbientSound();

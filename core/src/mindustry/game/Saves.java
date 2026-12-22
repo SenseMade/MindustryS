@@ -2,14 +2,17 @@ package mindustry.game;
 
 import arc.*;
 import arc.assets.*;
+import arc.assets.loaders.*;
 import arc.files.*;
 import arc.graphics.*;
+import arc.graphics.Texture.*;
 import arc.struct.*;
 import arc.util.*;
 import mindustry.*;
 import mindustry.content.*;
 import mindustry.core.GameState.*;
 import mindustry.game.EventType.*;
+import mindustry.graphics.*;
 import mindustry.io.*;
 import mindustry.io.SaveIO.*;
 import mindustry.maps.Map;
@@ -36,7 +39,9 @@ public class Saves{
     private long lastTimestamp;
 
     public Saves(){
-        Core.assets.setLoader(Texture.class, ".spreview", new SavePreviewLoader());
+        if(Core.assets != null){
+            Core.assets.setLoader(Texture.class, ".spreview", new SavePreviewLoader());
+        }
 
         Events.on(StateChangeEvent.class, event -> {
             if(event.to == State.menu){
@@ -201,9 +206,18 @@ public class Saves{
         return current;
     }
 
+    public void setCurrent(@Nullable SaveSlot slot){
+        this.current = slot;
+    }
+
+    public void setTotalPlaytime(long playtime){
+        this.totalPlaytime = Math.max(0L, playtime);
+        this.lastTimestamp = Time.millis();
+    }
+
     public void update(){
-        if(current != null && state.isGame()
-        && !(state.isPaused() && Core.scene.hasDialog())){
+        if(current != null && state.isPlaying()
+        && (Core.scene == null || !Core.scene.hasDialog())){
             if(lastTimestamp != 0){
                 long change = Time.timeSinceMillis(lastTimestamp);
                 totalPlaytime += change;
@@ -212,9 +226,11 @@ public class Saves{
                 }
             }
             lastTimestamp = Time.millis();
+        }else{
+            lastTimestamp = 0;
         }
 
-        if(state.isGame() && !state.gameOver && current != null && current.isAutosave()){
+        if(state.isPlaying() && !state.gameOver && !net.client() && current != null && current.isAutosave()){
             time += Time.delta;
             if(time > Core.settings.getInt("saveinterval") * 60 && !Vars.disableSave){
                 saving = true;
@@ -265,8 +281,28 @@ public class Saves{
     public SaveSlot addSave(String name){
         SaveSlot slot = new SaveSlot(getNextSlotFile());
         slot.setName(name);
+        slot.saveCustom();
         saves.add(slot);
-        slot.save();
+        return slot;
+    }
+
+    public SaveSlot addCustomSaveFromFile(Fi sourceFile, @Nullable Fi previewSource, String name, boolean stripSector) throws IOException{
+        SaveSlot slot = new SaveSlot(getNextSlotFile());
+        if(stripSector){
+            SaveIO.copyWithStrippedSector(sourceFile, slot.file);
+        }else{
+            sourceFile.copyTo(slot.file);
+        }
+        slot.setName(name);
+        slot.meta = SaveIO.getMeta(slot.file);
+        if(previewSource != null && previewSource.exists()){
+            try{
+                previewSource.copyTo(slot.previewFile());
+            }catch(Throwable t){
+                Log.err(t);
+            }
+        }
+        saves.add(slot);
         return slot;
     }
 
@@ -340,16 +376,38 @@ public class Saves{
             savePreview();
         }
 
+        public void saveCustom(){
+            boolean preserveCurrent = state.isCampaign() || net.client();
+            SaveSlot prevCurrent = current;
+            long prev = totalPlaytime;
+
+            SaveOptions options = new SaveOptions();
+            options.stripSector = true;
+            SaveIO.save(file, options);
+            meta = SaveIO.getMeta(file);
+            if(state.isGame()){
+                current = preserveCurrent ? prevCurrent : this;
+            }
+
+            totalPlaytime = prev;
+            savePreview();
+        }
+
         private void savePreview(){
-            if(Core.assets.isLoaded(loadPreviewFile().path())){
+            if(headless || renderer == null || renderer.minimap == null || Core.assets == null) return;
+            if(Core.assets != null && Core.assets.isLoaded(loadPreviewFile().path())){
                 Core.assets.unload(loadPreviewFile().path());
             }
+            final Pixmap thumb = renderer.minimap.createThumbnailPixmap(MinimapSpriteRenderer.THUMBNAIL_MAX_DIM);
+            if(thumb == null) return;
             mainExecutor.submit(() -> {
                 try{
-                    previewFile().writePng(renderer.minimap.getPixmap());
+                    previewFile().writePng(thumb);
                     requestedPreview = false;
                 }catch(Throwable t){
                     Log.err(t);
+                }finally{
+                    thumb.dispose();
                 }
             });
         }
@@ -360,7 +418,11 @@ public class Saves{
             }else if(Core.assets.isLoaded(loadPreviewFile().path())){
                 return Core.assets.get(loadPreviewFile().path());
             }else if(!requestedPreview){
-                Core.assets.load(new AssetDescriptor<>(loadPreviewFile(), Texture.class));
+                TextureLoader.TextureParameter param = new TextureLoader.TextureParameter();
+                param.genMipMaps = true;
+                param.minFilter = TextureFilter.mipMapLinearLinear;
+                param.magFilter = TextureFilter.nearest;
+                Core.assets.load(new AssetDescriptor<>(loadPreviewFile(), Texture.class, param));
                 requestedPreview = true;
             }
             return null;
@@ -475,6 +537,7 @@ public class Saves{
                 if(isBeingPlayed() && hasExternalAssets()){
                     SaveIO.write(to, new SaveOptions(){{
                         embedAssets = true;
+                        stripSector = !isSector();
                     }});
                 }else{
                     file.copyTo(to);
@@ -485,6 +548,8 @@ public class Saves{
         }
 
         public void delete(){
+            boolean sector = isSector();
+            String slotKey = index();
             if(SaveIO.backupFileFor(file).exists()){
                 SaveIO.backupFileFor(file).delete();
             }
@@ -493,8 +558,11 @@ public class Saves{
             if(this == current){
                 current = null;
             }
+            if(!sector && snapshotDirectory != null){
+                SnapshotManager.deleteUnpinnedInDir(snapshotDirectory.child("slot-" + slotKey));
+            }
 
-            if(Core.assets.isLoaded(loadPreviewFile().path())){
+            if(Core.assets != null && Core.assets.isLoaded(loadPreviewFile().path())){
                 Core.assets.unload(loadPreviewFile().path());
             }
         }

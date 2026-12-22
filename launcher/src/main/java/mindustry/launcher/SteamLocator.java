@@ -24,6 +24,10 @@ public final class SteamLocator{
         return System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("mac");
     }
 
+    public static boolean hasSteamMindustryJson(Path dir){
+        return dir != null && Files.isRegularFile(dir.resolve("Mindustry.json"));
+    }
+
     public static boolean isValidSteamMindustryDir(Path dir){
         if(dir == null || !Files.isDirectory(dir)) return false;
         return Files.exists(dir.resolve("steam_api64.dll"))
@@ -49,6 +53,14 @@ public final class SteamLocator{
             }
         }
 
+        // Pass 1: prefer a Steam Mindustry folder that actually has Mindustry.json
+        for(Path lib : libraryRoots){
+            Path candidate = lib.resolve("steamapps").resolve("common").resolve("Mindustry");
+            if(hasSteamMindustryJson(candidate)){
+                return Optional.of(candidate);
+            }
+        }
+        // Pass 2: fallback to other Steam markers
         for(Path lib : libraryRoots){
             Path candidate = lib.resolve("steamapps").resolve("common").resolve("Mindustry");
             if(isValidSteamMindustryDir(candidate)){
@@ -63,16 +75,27 @@ public final class SteamLocator{
         String home = System.getProperty("user.home", ".");
 
         if(isWindows()){
-            String regPath = queryWindowsSteamPath();
+            String regPath = queryWindowsRegValue("HKCU\\Software\\Valve\\Steam", "SteamPath");
             if(regPath != null && !regPath.trim().isEmpty()){
                 candidates.add(Paths.get(regPath));
+            }
+            String regInstall = queryWindowsRegValue("HKLM\\SOFTWARE\\WOW6432Node\\Valve\\Steam", "InstallPath");
+            if(regInstall != null && !regInstall.trim().isEmpty()){
+                candidates.add(Paths.get(regInstall));
             }
             String pf86 = System.getenv("ProgramFiles(x86)");
             if(pf86 != null && !pf86.trim().isEmpty()){
                 candidates.add(Paths.get(pf86, "Steam"));
             }
-            candidates.add(Paths.get("C:\\Program Files (x86)\\Steam"));
-            candidates.add(Paths.get("C:\\Program Files\\Steam"));
+            String[] drives = {"C:", "D:", "E:", "F:", "G:", "H:"};
+            for(String d : drives){
+                candidates.add(Paths.get(d + "\\Steam"));
+                candidates.add(Paths.get(d + "\\SteamLibrary"));
+                candidates.add(Paths.get(d + "\\Program Files (x86)\\Steam"));
+                candidates.add(Paths.get(d + "\\Program Files\\Steam"));
+                candidates.add(Paths.get(d + "\\Games\\Steam"));
+                candidates.add(Paths.get(d + "\\Games\\SteamLibrary"));
+            }
         }else if(isMac()){
             candidates.add(Paths.get(home, "Library", "Application Support", "Steam"));
         }else{
@@ -130,9 +153,9 @@ public final class SteamLocator{
         return true;
     }
 
-    private static String queryWindowsSteamPath(){
+    private static String queryWindowsRegValue(String key, String valueName){
         try{
-            Process proc = new ProcessBuilder("reg", "query", "HKCU\\Software\\Valve\\Steam", "/v", "SteamPath")
+            Process proc = new ProcessBuilder("reg", "query", key, "/v", valueName)
                 .redirectErrorStream(true)
                 .start();
             boolean finished = proc.waitFor(3, TimeUnit.SECONDS);
@@ -143,7 +166,7 @@ public final class SteamLocator{
             String out = readAllUtf8(proc.getInputStream());
             for(String line : out.split("\\r?\\n")){
                 String trimmed = line.trim();
-                if(trimmed.startsWith("SteamPath")){
+                if(trimmed.startsWith(valueName)){
                     int regIdx = trimmed.indexOf("REG_SZ");
                     if(regIdx >= 0){
                         return trimmed.substring(regIdx + 6).trim().replace('/', '\\');

@@ -94,7 +94,7 @@ public class Styles{
 
     public static ScrollPaneStyle defaultPane, horizontalPane, smallPane, noBarPane;
     public static SliderStyle defaultSlider;
-    public static LabelStyle defaultLabel, outlineLabel, techLabel, monoLabel;
+    public static LabelStyle defaultLabel, outlineLabel, smallLabel, smallOutlineLabel, techLabel, monoLabel;
     public static TextFieldStyle defaultField, nodeField, areaField, nodeArea;
     public static CheckBoxStyle defaultCheck;
     public static DialogStyle defaultDialog, fullDialog;
@@ -384,6 +384,14 @@ public class Styles{
         }};
         outlineLabel = new LabelStyle(){{
             font = Fonts.outline;
+            fontColor = Color.white;
+        }};
+        smallLabel = new LabelStyle(){{
+            font = Fonts.small != null ? Fonts.small : Fonts.def;
+            fontColor = Color.white;
+        }};
+        smallOutlineLabel = new LabelStyle(){{
+            font = Fonts.smallOutline != null ? Fonts.smallOutline : Fonts.outline;
             fontColor = Color.white;
         }};
         techLabel = new LabelStyle(){{

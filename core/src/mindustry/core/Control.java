@@ -49,6 +49,7 @@ import static mindustry.Vars.*;
  */
 public class Control implements ApplicationListener, Loadable{
     public Saves saves;
+    public SnapshotManager snapshots;
     public SoundControl sound;
     public InputHandler input;
     public AttackIndicators indicators;
@@ -62,6 +63,7 @@ public class Control implements ApplicationListener, Loadable{
 
     public Control(){
         saves = new Saves();
+        snapshots = new SnapshotManager();
         sound = new SoundControl();
         indicators = new AttackIndicators();
 
@@ -619,6 +621,10 @@ public class Control implements ApplicationListener, Loadable{
             music.stop();
         }
 
+        if(snapshots != null){
+            snapshots.dispose();
+        }
+
         net.dispose();
     }
 
@@ -701,6 +707,7 @@ public class Control implements ApplicationListener, Loadable{
         if(assets == null) return;
 
         saves.update();
+        if(snapshots != null) snapshots.update();
 
         //update and load any requested assets
         try{
@@ -756,7 +763,7 @@ public class Control implements ApplicationListener, Loadable{
                 state.set(State.playing);
             }
 
-            if(!net.client() && Core.input.keyTap(Binding.pause) && !(state.isCampaign() && state.afterGameOver) && !renderer.isCutscene() && !scene.hasDialog() && !scene.hasKeyboard() && !ui.restart.isShown() && (state.is(State.paused) || state.is(State.playing))){
+            if(!net.client() && Core.input.keyTap(Binding.pause) && !ForkQoL.isForcedPauseGameOver() && !renderer.isCutscene() && !scene.hasDialog() && !scene.hasKeyboard() && !ui.restart.isShown() && (state.is(State.paused) || state.is(State.playing))){
                 if(state.rules.pauseDisabled){
                     ui.hudfrag.showPauseDisabled();
                 }else{
@@ -764,13 +771,21 @@ public class Control implements ApplicationListener, Loadable{
                 }
             }
 
-            if(state.isCampaign() && state.afterGameOver){
+            if(ForkQoL.isForcedPauseGameOver()){
                 state.set(State.paused);
+            }
+
+            if(!headless && !scene.hasDialog() && !scene.hasKeyboard() && !ui.restart.isShown() && Core.input.keyTap(Binding.quickSnapshot)){
+                if(snapshots != null && snapshots.takeSnapshot(true)){
+                    if(ui != null) ui.showInfoFade("Snapshot saved");
+                }
             }
 
             if((input instanceof DesktopInput ? Core.input.keyTap(Binding.menu) : Core.input.keyTap(KeyCode.back)) && !ui.restart.isShown() && !ui.minimapfrag.shown()){
                 if(ui.chatfrag.shown()){
                     ui.chatfrag.hide();
+                }else if(ui.sidebarfrag != null && ui.sidebarfrag.handleEscape()){
+                    // consumed by left sidebar
                 }else if(!ui.paused.isShown() && !scene.hasDialog()){
                     ui.paused.show();
                     if(!net.active() && !state.rules.pauseDisabled){

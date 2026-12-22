@@ -359,10 +359,12 @@ public class Effect{
         if(dynamicPressure > DYN_EMRG_THRESHOLD){
             emergencySustainedSec += dt;
             if(emergencySustainedSec >= DYN_EMRG_TOAST_DELAY_SEC && !headless && Vars.ui != null && Vars.state != null && Vars.state.isGame()){
-                long now = Time.millis();
-                if(now - lastEmergencyToastMs >= DYN_EMRG_TOAST_COOLDOWN_MS){
-                    lastEmergencyToastMs = now;
-                    Vars.ui.showInfoToast(Core.bundle.get("effectdedup.emergency", "[orange]Effect Deduplication: Emergency mode active[]"), 3f);
+                if(!mindustry.core.ForkQoL.isLeftSidebarActive()){
+                    long now = Time.millis();
+                    if(now - lastEmergencyToastMs >= DYN_EMRG_TOAST_COOLDOWN_MS){
+                        lastEmergencyToastMs = now;
+                        Vars.ui.showInfoToast(Core.bundle.get("effectdedup.emergency", "[orange]Effect Deduplication: Emergency mode active[]"), 3f);
+                    }
                 }
             }
         }else{
@@ -376,6 +378,10 @@ public class Effect{
 
     public static boolean isDynamicEmergency(){
         return MultiCoreConfig.effectDedupMode == MultiCoreConfig.DEDUP_DYNAMIC && dynamicPressure > DYN_EMRG_THRESHOLD;
+    }
+
+    public static boolean isDynamicEmergencySustained(){
+        return isDynamicEmergency() && emergencySustainedSec >= DYN_EMRG_TOAST_DELAY_SEC;
     }
 
     public static void setDynamicPressure(float pressure){

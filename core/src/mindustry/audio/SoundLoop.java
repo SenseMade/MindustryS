@@ -25,13 +25,16 @@ public class SoundLoop{
     public void update(float x, float y, boolean play, float volumeScl){
         if(baseVolume <= 0) return;
 
+        Sound base = AudioBalancer.unwrap(sound);
+        float gain = AudioBalancer.getSoundGain(sound);
+
         if(id < 0){
-            if(play){
-                id = sound.loop(sound.calcVolume(x, y) * volume * baseVolume * volumeScl, 1f, sound.calcPan(x, y));
+            if(play && gain > 0.0001f){
+                id = base.loop(sound.calcVolume(x, y) * volume * baseVolume * volumeScl * gain, 1f, sound.calcPan(x, y));
             }
         }else{
             //fade the sound in or out
-            if(play){
+            if(play && gain > 0.0001f){
                 volume = Mathf.clamp(volume + fadeSpeed * Time.delta);
             }else{
                 volume = Mathf.clamp(volume - fadeSpeed * Time.delta);
@@ -42,7 +45,7 @@ public class SoundLoop{
                 }
             }
 
-            Core.audio.set(id, sound.calcPan(x, y), sound.calcVolume(x, y) * volume * baseVolume * volumeScl);
+            Core.audio.set(id, sound.calcPan(x, y), sound.calcVolume(x, y) * volume * baseVolume * volumeScl * gain);
         }
     }
 

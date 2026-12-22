@@ -7,6 +7,7 @@ import arc.struct.*;
 import arc.util.*;
 import arc.util.io.*;
 import mindustry.*;
+import mindustry.core.*;
 import mindustry.entities.units.*;
 import mindustry.gen.*;
 import mindustry.graphics.*;
@@ -73,7 +74,12 @@ public abstract class BlockProducer extends PayloadBlock{
         super.setBars();
 
         addBar("progress", (BlockProducerBuild e) -> new Bar(
-            () -> Core.bundle.format("bar.progress", Strings.autoFixed(e.fraction() * 100f, 0)),
+            () -> {
+                Block rec = e.recipe();
+                float rate = buildSpeed * e.efficiency * e.timeScale() * 60f;
+                float rem = (rec != null && e.payload == null && rate > 0.001f && e.progress < rec.buildTime) ? ((rec.buildTime - e.progress) / rate) : Float.NaN;
+                return ForkQoL.formatProgressBarText(e.fraction(), rem);
+            },
             () -> Pal.ammo,
             e::fraction
         ));

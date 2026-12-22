@@ -24,6 +24,7 @@ public final class LauncherFrame extends JFrame{
     private final Path dataDir;
     private final Path configFile;
     private final Path launcherDir;
+    private final boolean localTestMode;
 
     private final JLabel statusLabel = new JLabel("Initializing...");
     private final JProgressBar progressBar = new JProgressBar(0, 100);
@@ -39,6 +40,8 @@ public final class LauncherFrame extends JFrame{
     private final JCheckBox autoLaunchCheck = new JCheckBox("Auto-launch immediately after update check");
     private final JCheckBox useSteamSavesNoSteamCheck = new JCheckBox("Use Steam saves when launching without Steam (may cause Cloud conflict later)");
     private final JLabel pCoreInfoLabel = new JLabel();
+    private final JLabel steamInfoLabel = new JLabel();
+    private final JLabel localJarInfoLabel = new JLabel();
 
     private final JButton checkUpdateBtn = new JButton("Check Updates");
     private final JButton saveBtn = new JButton("Save");
@@ -50,11 +53,16 @@ public final class LauncherFrame extends JFrame{
     private volatile boolean busy = false;
 
     public LauncherFrame(LauncherConfig config, Path dataDir, Path configFile, Path launcherDir, boolean showSettingsImmediately){
-        super("Mindustry Multi-Core Launcher");
+        this(config, dataDir, configFile, launcherDir, showSettingsImmediately, false);
+    }
+
+    public LauncherFrame(LauncherConfig config, Path dataDir, Path configFile, Path launcherDir, boolean showSettingsImmediately, boolean localTestMode){
+        super(localTestMode ? "Mindustry Local Test Launcher" : "Mindustry Multi-Core Launcher");
         this.config = config;
         this.dataDir = dataDir;
         this.configFile = configFile;
         this.launcherDir = launcherDir;
+        this.localTestMode = localTestMode;
 
         setDefaultCloseOperation(WindowConstants.EXIT_ON_CLOSE);
         setResizable(false);
@@ -82,7 +90,7 @@ public final class LauncherFrame extends JFrame{
         JPanel header = new JPanel(new BorderLayout(8, 6));
         header.setOpaque(false);
 
-        JLabel title = new JLabel("Mindustry Multi-Core");
+        JLabel title = new JLabel(localTestMode ? "Mindustry Local Test" : "Mindustry Multi-Core");
         title.setForeground(ACCENT);
         title.setFont(title.getFont().deriveFont(Font.BOLD, 16f));
 
@@ -142,15 +150,41 @@ public final class LauncherFrame extends JFrame{
 
         JButton browseSteam = new JButton("Browse...");
         styleButton(browseSteam, false);
-        browseSteam.addActionListener(e -> chooseDirectory(steamDirField, "Select Steam Mindustry Folder"));
+        browseSteam.addActionListener(e -> {
+            chooseDirectory(steamDirField, "Select Steam Mindustry Folder");
+            refreshLocalTestHints();
+        });
         addFieldRow(settingsPanel, gbc, row++, "Steam Folder:", steamDirField, browseSteam);
+
+        if(localTestMode){
+            steamInfoLabel.setFont(steamInfoLabel.getFont().deriveFont(11f));
+            gbc.gridx = 0;
+            gbc.gridy = row++;
+            gbc.gridwidth = 3;
+            gbc.weightx = 1.0;
+            settingsPanel.add(steamInfoLabel, gbc);
+        }
 
         JButton browseJar = new JButton("Browse...");
         styleButton(browseJar, false);
-        browseJar.addActionListener(e -> chooseJarFile(localJarField));
-        addFieldRow(settingsPanel, gbc, row++, "Local JAR (optional):", localJarField, browseJar);
+        browseJar.addActionListener(e -> {
+            chooseJarFile(localJarField);
+            refreshLocalTestHints();
+        });
+        addFieldRow(settingsPanel, gbc, row++, localTestMode ? "Local JAR (auto if blank):" : "Local JAR (optional):", localJarField, browseJar);
 
-        addFieldRow(settingsPanel, gbc, row++, "GitHub Repo:", githubRepoField, null);
+        if(localTestMode){
+            localJarInfoLabel.setFont(localJarInfoLabel.getFont().deriveFont(11f));
+            gbc.gridx = 0;
+            gbc.gridy = row++;
+            gbc.gridwidth = 3;
+            gbc.weightx = 1.0;
+            settingsPanel.add(localJarInfoLabel, gbc);
+        }
+
+        if(!localTestMode){
+            addFieldRow(settingsPanel, gbc, row++, "GitHub Repo:", githubRepoField, null);
+        }
 
         styleCheckBox(pCoreCheck);
         gbc.gridx = 0;
@@ -164,6 +198,10 @@ public final class LauncherFrame extends JFrame{
         gbc.gridy = row++;
         settingsPanel.add(pCoreInfoLabel, gbc);
 
+        if(localTestMode){
+            autoLaunchCheck.setText("Auto-launch local build immediately");
+            launchBtn.setText("Launch Local Build");
+        }
         styleCheckBox(autoLaunchCheck);
         gbc.gridy = row++;
         settingsPanel.add(autoLaunchCheck, gbc);
@@ -184,11 +222,14 @@ public final class LauncherFrame extends JFrame{
         checkUpdateBtn.addActionListener(e -> runAction(false));
         saveBtn.addActionListener(e -> {
             saveUiToConfig(false);
+            refreshLocalTestHints();
             setStatus("Settings saved.");
         });
         launchBtn.addActionListener(e -> runAction(true));
 
-        buttonBar.add(checkUpdateBtn);
+        if(!localTestMode){
+            buttonBar.add(checkUpdateBtn);
+        }
         buttonBar.add(saveBtn);
         buttonBar.add(launchBtn);
         settingsPanel.add(buttonBar, gbc);
@@ -291,6 +332,32 @@ public final class LauncherFrame extends JFrame{
         autoLaunchCheck.setSelected(config.autoLaunch);
         useSteamSavesNoSteamCheck.setSelected(config.useSteamSavesWithoutSteam);
         refreshPCoreLabel();
+        refreshLocalTestHints();
+    }
+
+    private void refreshLocalTestHints(){
+        if(!localTestMode) return;
+        String steamText = steamDirField.getText().trim();
+        Path steamPath = steamText.isEmpty() ? null : Paths.get(steamText);
+        if(SteamLocator.hasSteamMindustryJson(steamPath)){
+            steamInfoLabel.setForeground(MUTED);
+            steamInfoLabel.setText("Detected Mindustry.json");
+        }else{
+            steamInfoLabel.setForeground(ACCENT);
+            steamInfoLabel.setText("Mindustry.json not found in this folder — click Browse to select Steam Mindustry");
+        }
+
+        LauncherConfig probeCfg = new LauncherConfig();
+        probeCfg.localJarPath = localJarField.getText().trim();
+        try{
+            Path resolved = UpdateManager.resolveLocalTestJar(probeCfg, launcherDir);
+            String ts = UpdateManager.formatJarTimestamp(resolved);
+            localJarInfoLabel.setForeground(MUTED);
+            localJarInfoLabel.setText("Detected JAR: " + resolved.toAbsolutePath().normalize() + (ts.isEmpty() ? "" : " (" + ts + ")"));
+        }catch(IOException ex){
+            localJarInfoLabel.setForeground(ACCENT);
+            localJarInfoLabel.setText("No local Mindustry.jar detected — click Browse to select one");
+        }
     }
 
     private void refreshPCoreLabel(){
@@ -309,7 +376,7 @@ public final class LauncherFrame extends JFrame{
     private void saveUiToConfig(boolean clearFirstRun){
         config.mode = modeCombo.getSelectedIndex() == 0 ? "steam" : "standalone";
         config.steamDir = steamDirField.getText().trim();
-        config.githubRepo = githubRepoField.getText().trim();
+        config.githubRepo = localTestMode ? "" : githubRepoField.getText().trim();
         config.localJarPath = localJarField.getText().trim();
         config.preferPCores = pCoreCheck.isSelected();
         config.autoLaunch = autoLaunchCheck.isSelected();
@@ -358,12 +425,19 @@ public final class LauncherFrame extends JFrame{
                         }
                     });
 
-                Path gameJar = UpdateManager.resolveOrUpdateJar(config, dataDir, configFile, launcherDir, new UpdateManager.ProgressListener(){
-                    @Override
-                    public void onProgress(String status, long bytesRead, long totalBytes){
-                        updateProgress(status, bytesRead, totalBytes);
-                    }
-                });
+                Path gameJar;
+                if(localTestMode){
+                    gameJar = UpdateManager.resolveLocalTestJar(config, launcherDir);
+                    String ts = UpdateManager.formatJarTimestamp(gameJar);
+                    updateProgress("Using local build: " + gameJar.getFileName() + (ts.isEmpty() ? "" : " (" + ts + ")"), 1, 1);
+                }else{
+                    gameJar = UpdateManager.resolveOrUpdateJar(config, dataDir, configFile, launcherDir, new UpdateManager.ProgressListener(){
+                        @Override
+                        public void onProgress(String status, long bytesRead, long totalBytes){
+                            updateProgress(status, bytesRead, totalBytes);
+                        }
+                    });
+                }
 
                 if(allowCancel && cancelAutoLaunch.get()){
                     SwingUtilities.invokeLater(() -> {

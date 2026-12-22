@@ -1,6 +1,7 @@
 package mindustry.graphics;
 
 import arc.*;
+import arc.func.*;
 import arc.graphics.*;
 import arc.graphics.g2d.*;
 import arc.math.*;
@@ -10,6 +11,7 @@ import mindustry.*;
 import mindustry.content.*;
 import mindustry.core.*;
 import mindustry.ctype.*;
+import mindustry.entities.*;
 import mindustry.game.*;
 import mindustry.gen.*;
 import mindustry.type.*;
@@ -25,6 +27,108 @@ import mindustry.world.blocks.units.*;
  * and hovered logic processor link/unit inspector.
  */
 public final class ForkOverlayRenderer{
+    private static final String[] SEC_STRINGS = new String[121];
+    static{
+        for(int i = 0; i < SEC_STRINGS.length; i++){
+            SEC_STRINGS[i] = i + "s";
+        }
+    }
+
+    private static Team curPlayerTeam = Team.sharded;
+    private static boolean curShowAllUnitBars;
+    private static boolean curUseFog;
+
+    private static final Cons<Unit> unitOverlayDrawer = u -> {
+        if(u == null || !u.isValid()) return;
+        float pad = Math.max(8f, u.hitSize);
+        if(!Tmp.r1.overlaps(u.x - pad, u.y - pad, pad * 2f, pad * 2f)) return;
+        if(curUseFog && u.inFogTo(curPlayerTeam)) return;
+
+        if(ForkQoL.unitBars && (curShowAllUnitBars || u.damaged() || u.shield > 0.1f)){
+            float bw = Math.max(12f, u.hitSize * 1.15f);
+            float bh = 2.2f;
+            float bx = u.x;
+            float by = u.y + u.hitSize * 0.65f + 4f;
+
+            Draw.color(0f, 0f, 0f, 0.55f);
+            Fill.rect(bx, by, bw + 1.5f, bh + 1.5f);
+
+            float hpFrac = Mathf.clamp(u.healthf());
+            Draw.color(u.team.color);
+            Fill.rect(bx - (bw * (1f - hpFrac)) * 0.5f, by, bw * hpFrac, bh);
+
+            if(u.shield > 0.1f){
+                float sFrac = Mathf.clamp(u.shield / Math.max(1f, u.maxHealth));
+                float sy = by + bh + 1.4f;
+                Draw.color(0f, 0f, 0f, 0.45f);
+                Fill.rect(bx, sy, bw + 1f, 2f);
+                Draw.color(Pal.shield);
+                Fill.rect(bx - (bw * (1f - sFrac)) * 0.5f, sy, bw * sFrac, 1.4f);
+            }
+        }
+
+        if(ForkQoL.unitStatusTimers){
+            Bits bits = u.statusBits();
+            if(bits != null && !bits.isEmpty()){
+                float baseY = u.y + u.hitSize * 0.65f + (ForkQoL.unitBars ? 10f : 4f);
+                float curX = u.x - Math.min(18f, u.hitSize * 0.5f);
+                int shown = 0;
+
+                for(int id = bits.nextSetBit(0); id >= 0 && shown < 5; id = bits.nextSetBit(id + 1)){
+                    StatusEffect fx = Vars.content.getByID(ContentType.status, id);
+                    if(fx == null || fx == StatusEffects.none || !fx.show) continue;
+                    float dur = u.getDuration(fx);
+                    if(dur <= 0f) continue;
+
+                    Draw.color();
+                    if(fx.uiIcon != null){
+                        Draw.rect(fx.uiIcon, curX, baseY, 6f, 6f);
+                    }
+                    if(dur < 360000f && Fonts.outline != null){
+                        int sec = Mathf.ceil(dur / 60f);
+                        String label = (sec >= 0 && sec < SEC_STRINGS.length) ? SEC_STRINGS[sec] : sec + "s";
+                        drawTinyText(label, curX, baseY - 3.5f, Pal.lightishGray, 0.16f);
+                    }
+                    curX += 8.5f;
+                    shown++;
+                }
+            }
+        }
+    };
+
+    private static final Cons<Building> turretOverlayDrawer = b -> {
+        if(!(b instanceof BaseTurret.BaseTurretBuild tb)) return;
+        float range = tb.range();
+        if(range <= 0f || !Tmp.r1.overlaps(tb.x - range, tb.y - range, range * 2f, range * 2f)) return;
+        if(curUseFog && tb.inFogTo(curPlayerTeam)) return;
+        Draw.color(tb.team.color, 0.35f);
+        Lines.stroke(1.1f);
+        Lines.dashCircle(tb.x, tb.y, range);
+    };
+
+    private static final Cons<Building> progressOverlayDrawer = b -> {
+        if(b == null || !Tmp.r1.contains(b.x, b.y)) return;
+        if(curUseFog && b.inFogTo(curPlayerTeam)) return;
+        float prog = -1f;
+        if(b instanceof GenericCrafter.GenericCrafterBuild gc){
+            prog = gc.progress();
+        }else if(b instanceof UnitFactory.UnitFactoryBuild uf){
+            prog = uf.fraction();
+        }else if(b instanceof Reconstructor.ReconstructorBuild rb){
+            prog = rb.fraction();
+        }
+
+        if(prog > 0.001f && prog < 0.999f){
+            float bw = Math.max(8f, b.block.size * Vars.tilesize * 0.78f);
+            float bh = 1.8f;
+            float by = b.y - b.block.size * Vars.tilesize * 0.40f;
+            Draw.color(0f, 0f, 0f, 0.5f);
+            Fill.rect(b.x, by, bw + 1.2f, bh + 1.2f);
+            Draw.color(Pal.accent, 0.9f);
+            Fill.rect(b.x - (bw * (1f - prog)) * 0.5f, by, bw * prog, bh);
+        }
+    };
+
     private ForkOverlayRenderer(){
     }
 
@@ -34,11 +138,13 @@ public final class ForkOverlayRenderer{
 
         Core.camera.bounds(Tmp.r1);
         Team playerTeam = Vars.player != null ? Vars.player.team() : Team.sharded;
-        boolean showAllUnitBars = Vars.renderer != null && Vars.renderer.camerascale >= 2.5f;
+        curPlayerTeam = playerTeam;
+        curShowAllUnitBars = Vars.renderer != null && Vars.renderer.camerascale >= 2.5f;
+        curUseFog = Vars.state.rules != null && Vars.state.rules.fog;
         boolean showBuildProgress = ForkQoL.buildProgress && Vars.renderer != null && Vars.renderer.camerascale >= 2.0f;
 
         if(ForkQoL.unitBars || ForkQoL.unitStatusTimers){
-            drawUnitOverlays(playerTeam, showAllUnitBars);
+            Units.nearby(Tmp.r1.x - 48f, Tmp.r1.y - 48f, Tmp.r1.width + 96f, Tmp.r1.height + 96f, unitOverlayDrawer);
         }
 
         if(ForkQoL.turretRanges || ForkQoL.enemyTurretRanges || showBuildProgress){
@@ -52,64 +158,6 @@ public final class ForkOverlayRenderer{
         Draw.reset();
     }
 
-    private static void drawUnitOverlays(Team playerTeam, boolean showAllUnitBars){
-        Groups.unit.each(u -> {
-            if(u == null || !u.isValid()) return;
-            float pad = Math.max(8f, u.hitSize);
-            if(!Tmp.r1.overlaps(u.x - pad, u.y - pad, pad * 2f, pad * 2f)) return;
-            if(u.inFogTo(playerTeam)) return;
-
-            if(ForkQoL.unitBars && (showAllUnitBars || u.damaged() || u.shield > 0.1f)){
-                float bw = Math.max(12f, u.hitSize * 1.15f);
-                float bh = 2.2f;
-                float bx = u.x;
-                float by = u.y + u.hitSize * 0.65f + 4f;
-
-                Draw.color(0f, 0f, 0f, 0.55f);
-                Fill.rect(bx, by, bw + 1.5f, bh + 1.5f);
-
-                float hpFrac = Mathf.clamp(u.healthf());
-                Draw.color(u.team.color);
-                Fill.rect(bx - (bw * (1f - hpFrac)) * 0.5f, by, bw * hpFrac, bh);
-
-                if(u.shield > 0.1f){
-                    float sFrac = Mathf.clamp(u.shield / Math.max(1f, u.maxHealth));
-                    float sy = by + bh + 1.4f;
-                    Draw.color(0f, 0f, 0f, 0.45f);
-                    Fill.rect(bx, sy, bw + 1f, 2f);
-                    Draw.color(Pal.shield);
-                    Fill.rect(bx - (bw * (1f - sFrac)) * 0.5f, sy, bw * sFrac, 1.4f);
-                }
-            }
-
-            if(ForkQoL.unitStatusTimers){
-                Bits bits = u.statusBits();
-                if(bits != null && !bits.isEmpty()){
-                    float baseY = u.y + u.hitSize * 0.65f + (ForkQoL.unitBars ? 10f : 4f);
-                    float curX = u.x - Math.min(18f, u.hitSize * 0.5f);
-                    int shown = 0;
-
-                    for(int id = bits.nextSetBit(0); id >= 0 && shown < 5; id = bits.nextSetBit(id + 1)){
-                        StatusEffect fx = Vars.content.getByID(ContentType.status, id);
-                        if(fx == null || fx == StatusEffects.none || !fx.show) continue;
-                        float dur = u.getDuration(fx);
-                        if(dur <= 0f) continue;
-
-                        Draw.color();
-                        if(fx.uiIcon != null){
-                            Draw.rect(fx.uiIcon, curX, baseY, 6f, 6f);
-                        }
-                        if(dur < 360000f && Fonts.outline != null){
-                            drawTinyText(Mathf.ceil(dur / 60f) + "s", curX, baseY - 3.5f, Pal.lightishGray, 0.16f);
-                        }
-                        curX += 8.5f;
-                        shown++;
-                    }
-                }
-            }
-        });
-    }
-
     private static void drawBuildingOverlays(Team playerTeam, boolean showBuildProgress){
         var present = Vars.state.teams.present;
         for(int t = 0; t < present.size; t++){
@@ -118,41 +166,26 @@ public final class ForkOverlayRenderer{
 
             boolean isAlly = td.team == playerTeam;
             boolean wantTurret = isAlly ? ForkQoL.turretRanges : ForkQoL.enemyTurretRanges;
-            boolean wantAny = wantTurret || showBuildProgress;
-            if(!wantAny) continue;
+            if(!wantTurret && !showBuildProgress) continue;
 
-            var builds = td.buildings;
-            for(int i = 0; i < builds.size; i++){
-                Building b = builds.get(i);
-                if(b == null || b.inFogTo(playerTeam)) continue;
-
-                if(wantTurret && b instanceof BaseTurret.BaseTurretBuild tb){
-                    float range = tb.range();
-                    if(range > 0f && Tmp.r1.overlaps(tb.x - range, tb.y - range, range * 2f, range * 2f)){
-                        Draw.color(tb.team.color, 0.35f);
-                        Lines.stroke(1.1f);
-                        Lines.dashCircle(tb.x, tb.y, range);
+            if(wantTurret){
+                if(td.turretTree != null){
+                    td.turretTree.intersect(Tmp.r1.x, Tmp.r1.y, Tmp.r1.width, Tmp.r1.height, turretOverlayDrawer);
+                }else{
+                    var builds = td.buildings;
+                    for(int i = 0; i < builds.size; i++){
+                        turretOverlayDrawer.get(builds.get(i));
                     }
                 }
+            }
 
-                if(showBuildProgress && Tmp.r1.contains(b.x, b.y)){
-                    float prog = -1f;
-                    if(b instanceof GenericCrafter.GenericCrafterBuild gc){
-                        prog = gc.progress();
-                    }else if(b instanceof UnitFactory.UnitFactoryBuild uf){
-                        prog = uf.fraction();
-                    }else if(b instanceof Reconstructor.ReconstructorBuild rb){
-                        prog = rb.fraction();
-                    }
-
-                    if(prog > 0.001f && prog < 0.999f){
-                        float bw = Math.max(8f, b.block.size * Vars.tilesize * 0.78f);
-                        float bh = 1.8f;
-                        float by = b.y - b.block.size * Vars.tilesize * 0.40f;
-                        Draw.color(0f, 0f, 0f, 0.5f);
-                        Fill.rect(b.x, by, bw + 1.2f, bh + 1.2f);
-                        Draw.color(Pal.accent, 0.9f);
-                        Fill.rect(b.x - (bw * (1f - prog)) * 0.5f, by, bw * prog, bh);
+            if(showBuildProgress){
+                if(td.buildingTree != null){
+                    td.buildingTree.intersect(Tmp.r1.x, Tmp.r1.y, Tmp.r1.width, Tmp.r1.height, progressOverlayDrawer);
+                }else{
+                    var builds = td.buildings;
+                    for(int i = 0; i < builds.size; i++){
+                        progressOverlayDrawer.get(builds.get(i));
                     }
                 }
             }

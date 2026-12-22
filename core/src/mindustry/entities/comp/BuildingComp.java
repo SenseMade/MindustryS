@@ -1554,15 +1554,20 @@ abstract class BuildingComp implements Posc, Teamc, Healthc, Buildingc, Timerc, 
             playDestroySound();
 
             if(explosiveness > 40f){
-                (Mathf.chance(0.5) ? Sounds.blockExplodeExplosive : Sounds.blockExplodeExplosiveAlt).at(tile, Mathf.random(block.destroyPitchMin, block.destroyPitchMax), block.destroySoundVolume);
+                Sound expSound = Mathf.chance(0.5) ? Sounds.blockExplodeExplosive : Sounds.blockExplodeExplosiveAlt;
+                float g = AudioBalancer.getRawSoundGain(expSound);
+                if(g > 0.0001f) expSound.at(tile, Mathf.random(block.destroyPitchMin, block.destroyPitchMax), block.destroySoundVolume * g);
             }else if(flammability > 5f){
-                Sounds.blockExplodeFlammable.at(tile, Mathf.random(block.destroyPitchMin, block.destroyPitchMax), block.destroySoundVolume);
+                float g = AudioBalancer.getRawSoundGain(Sounds.blockExplodeFlammable);
+                if(g > 0.0001f) Sounds.blockExplodeFlammable.at(tile, Mathf.random(block.destroyPitchMin, block.destroyPitchMax), block.destroySoundVolume * g);
             }
 
             if(power > 30000f){
-                Sounds.blockExplodeElectricBig.at(tile, Mathf.random(block.destroyPitchMin, block.destroyPitchMax), block.destroySoundVolume);
+                float g = AudioBalancer.getRawSoundGain(Sounds.blockExplodeElectricBig);
+                if(g > 0.0001f) Sounds.blockExplodeElectricBig.at(tile, Mathf.random(block.destroyPitchMin, block.destroyPitchMax), block.destroySoundVolume * g);
             }else if(power > 2000f){
-                Sounds.blockExplodeElectric.at(tile, Mathf.random(block.destroyPitchMin, block.destroyPitchMax), block.destroySoundVolume);
+                float g = AudioBalancer.getRawSoundGain(Sounds.blockExplodeElectric);
+                if(g > 0.0001f) Sounds.blockExplodeElectric.at(tile, Mathf.random(block.destroyPitchMin, block.destroyPitchMax), block.destroySoundVolume * g);
             }
         }
     }
@@ -2362,6 +2367,7 @@ abstract class BuildingComp implements Posc, Teamc, Healthc, Buildingc, Timerc, 
 
     @Override
     public void killed(){
+        if(dead) return;
         if(mindustry.async.ParallelContext.isInParallelPass()){
             mindustry.async.ParallelContext.defer(this::killed);
             return;
@@ -2412,7 +2418,7 @@ abstract class BuildingComp implements Posc, Teamc, Healthc, Buildingc, Timerc, 
 
     @Override
     public float getAmbientVolume(){
-        return block.ambientSoundVolume * ambientVolume();
+        return block.ambientSoundVolume * ambientVolume() * AudioBalancer.getAmbientGain(block);
     }
 
     @Override

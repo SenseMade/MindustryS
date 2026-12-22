@@ -14,6 +14,7 @@ import arc.util.*;
 import arc.util.io.*;
 import mindustry.*;
 import mindustry.ai.*;
+import mindustry.core.*;
 import mindustry.ctype.*;
 import mindustry.entities.*;
 import mindustry.entities.units.*;
@@ -119,7 +120,12 @@ public class UnitFactory extends UnitBlock{
     public void setBars(){
         super.setBars();
         addBar("progress", (UnitFactoryBuild e) -> new Bar(
-            () -> Core.bundle.format("bar.progress", Strings.autoFixed(e.fraction() * 100f, 0)),
+            () -> {
+                UnitPlan plan = (e.currentPlan >= 0 && e.currentPlan < plans.size) ? plans.get(e.currentPlan) : null;
+                float rate = e.efficiency * e.timeScale() * Vars.state.rules.unitBuildSpeed(e.team) * 60f;
+                float rem = (plan != null && rate > 0.001f && e.progress < plan.time) ? ((plan.time - e.progress) / rate) : Float.NaN;
+                return ForkQoL.formatProgressBarText(e.fraction(), rem);
+            },
             () -> Pal.ammo,
             e::fraction
         ));

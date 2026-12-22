@@ -14,6 +14,8 @@ public class Version{
     public static String modifier = "unknown";
     /** Git commit hash (short) */
     public static String commitHash = "unknown";
+    /** MindustryS release tag (e.g. 'v0.3.0') */
+    public static String mdtsVersion = "v0.3.0";
     /** Date that this version was built. */
     public static String buildDate = "unknown";
     /** Number specifying the major version, e.g. '4' */
@@ -39,6 +41,7 @@ public class Version{
         number = Integer.parseInt(map.get("number", "4"));
         modifier = map.get("modifier");
         commitHash = map.get("commitHash", "unknown");
+        mdtsVersion = map.get("mdtsVersion", "v0.3.0");
         buildDate = map.get("buildDate", "unknown");
         boolean forceSteam = Boolean.getBoolean("mindustry.steam");
         boolean disableSteam = OS.hasProp("nosteam") || OS.hasProp("mindustry.nosteam");
@@ -77,6 +80,10 @@ public class Version{
 
     public static String buildString(){
         return build < 0 ? "custom" : build + (revision == 0 ? "" : "." + revision);
+    }
+
+    public static String mdtsLabel(){
+        return "MDTS " + (mdtsVersion == null || mdtsVersion.isEmpty() ? "v0.3.0" : mdtsVersion);
     }
 
     /** get menu version without colors */

@@ -1049,11 +1049,13 @@ public class Block extends UnlockableContent implements Senseable{
     }
 
     public boolean isVisible(){
-        return !isHidden() && (state.rules.editor || (!state.rules.hideBannedBlocks || !isBanned()));
+        return (!isHidden() || mindustry.core.ForkQoL.isHiddenSandboxBlock(this))
+            && (state.rules.editor || (!state.rules.hideBannedBlocks || !isBanned()));
     }
 
     public boolean isPlaceable(){
-        return isVisible() && (!isBanned() || state.rules.editor) && supportsEnv(state.rules.env);
+        return isVisible() && (!isBanned() || state.rules.editor)
+            && (supportsEnv(state.rules.env) || mindustry.core.ForkQoL.isHiddenSandboxBlock(this));
     }
 
     @Override

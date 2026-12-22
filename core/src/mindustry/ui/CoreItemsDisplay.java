@@ -5,8 +5,10 @@ import arc.graphics.*;
 import arc.scene.ui.*;
 import arc.scene.ui.layout.*;
 import arc.struct.*;
+import arc.util.*;
 import mindustry.*;
 import mindustry.core.*;
+import mindustry.game.EventType.*;
 import mindustry.game.*;
 import mindustry.graphics.*;
 import mindustry.type.*;
@@ -16,38 +18,108 @@ import static mindustry.Vars.*;
 
 public class CoreItemsDisplay extends Table{
     private final ObjectSet<Item> usedItems = new ObjectSet<>();
+    private final ObjectSet<Item> displayedItems = new ObjectSet<>();
     private final RateTracker rateTracker = new RateTracker();
     private CoreBuild core;
     private Team lastTeam;
+    private @Nullable Planet lastPlanet;
     private float rateTimer = 0f;
+    private float unlockCheckTimer = 0f;
     private boolean lastShowRates = ForkQoL.coreItemRates;
+    private boolean lastShowZero = ForkQoL.coreItemShowZero;
+    private int lastCols = ForkQoL.coreItemCols;
+    private boolean needsRecheck = true;
     private int[] sampleBuf = {};
 
     public CoreItemsDisplay(){
+        Events.on(UnlockEvent.class, e -> {
+            if(e.content instanceof Item){
+                needsRecheck = true;
+            }
+        });
         rebuild();
+    }
+
+    public static boolean shouldShowItem(
+        @Nullable Item item,
+        boolean showAllUnlocked,
+        @Nullable Planet planet,
+        @Nullable ObjectSet<Item> hiddenBuildItems,
+        boolean unlockedNow,
+        int currentAmount,
+        boolean wasUsed
+    ){
+        if(item == null) return false;
+        if(currentAmount > 0 || wasUsed) return true;
+        if(!showAllUnlocked || !unlockedNow) return false;
+        if(!item.isOnPlanet(planet)) return false;
+        return hiddenBuildItems == null || !hiddenBuildItems.contains(item);
+    }
+
+    private boolean computeDisplayedItems(ObjectSet<Item> out){
+        boolean changed = false;
+        Planet planet = state != null ? state.getPlanet() : null;
+        boolean showZero = ForkQoL.coreItemShowZero;
+        int count = 0;
+
+        for(Item item : content.items()){
+            int amt = core == null ? 0 : core.items.get(item);
+            boolean show = shouldShowItem(item, showZero, planet, null, item.unlockedNow(), amt, usedItems.contains(item));
+            if(show){
+                count++;
+                if(out != null){
+                    out.add(item);
+                }else if(!displayedItems.contains(item)){
+                    changed = true;
+                }
+            }
+        }
+        if(out == null && count != displayedItems.size){
+            changed = true;
+        }
+        return changed;
     }
 
     public void resetUsed(){
         usedItems.clear();
+        displayedItems.clear();
         rateTracker.reset();
         rateTimer = 0f;
+        unlockCheckTimer = 0f;
         lastTeam = null;
+        lastPlanet = null;
+        needsRecheck = true;
         background(null);
     }
 
     void rebuild(){
         clear();
-        if(usedItems.size > 0){
+        core = (Vars.player != null && Vars.player.team() != null) ? Vars.player.team().core() : null;
+        displayedItems.clear();
+        computeDisplayedItems(displayedItems);
+
+        if(displayedItems.size > 0){
             background(Styles.black6);
             margin(4);
+        }else{
+            background(null);
         }
 
         lastShowRates = ForkQoL.coreItemRates;
+        lastShowZero = ForkQoL.coreItemShowZero;
+        lastCols = ForkQoL.coreItemCols;
+        lastPlanet = state != null ? state.getPlanet() : null;
+        needsRecheck = false;
 
         update(() -> {
-            core = Vars.player.team().core();
+            core = (Vars.player != null && Vars.player.team() != null) ? Vars.player.team().core() : null;
+            Planet curPlanet = state != null ? state.getPlanet() : null;
 
-            if(lastShowRates != ForkQoL.coreItemRates){
+            if(lastShowRates != ForkQoL.coreItemRates
+                || lastShowZero != ForkQoL.coreItemShowZero
+                || lastCols != ForkQoL.coreItemCols
+                || lastPlanet != curPlanet
+                || needsRecheck){
                 rebuild();
                 return;
             }
@@ -76,6 +148,17 @@ public class CoreItemsDisplay extends Table{
 
             if(content.items().contains(item -> core != null && core.items.get(item) > 0 && usedItems.add(item))){
                 rebuild();
+                return;
+            }
+
+            if(ForkQoL.coreItemShowZero && Core.graphics != null){
+                unlockCheckTimer += Core.graphics.getDeltaTime();
+                if(unlockCheckTimer >= 0.5f){
+                    unlockCheckTimer = 0f;
+                    if(computeDisplayedItems(null)){
+                        rebuild();
+                    }
+                }
             }
         });
 
@@ -83,8 +166,9 @@ public class CoreItemsDisplay extends Table{
         boolean showRates = ForkQoL.coreItemRates;
 
         for(Item item : content.items()){
-            if(usedItems.contains(item)){
-                image(item.uiIcon).size(iconSmall).padRight(3).tooltip(t -> t.background(Styles.black6).margin(4f).add(item.localizedName).style(Styles.outlineLabel));
+            if(displayedItems.contains(item)){
+                Image iconImg = image(item.uiIcon).size(iconSmall).padRight(3).tooltip(t -> t.background(Styles.black6).margin(4f).add(item.localizedName).style(Styles.outlineLabel)).get();
+                iconImg.update(() -> iconImg.color.a = (core != null && core.items.get(item) > 0) ? 1f : 0.42f);
                 if(showRates){
                     table(cell -> {
                         cell.left();
@@ -99,30 +183,32 @@ public class CoreItemsDisplay extends Table{
                             }
                             boolean nearFull = core != null && core.block != null && core.storageCapacity > 0
                                 && current >= core.storageCapacity * 0.9f;
-                            amt.setColor(nearFull ? Pal.accent : Color.white);
+                            amt.setColor(current == 0 ? Color.gray : (nearFull ? Pal.accent : Color.white));
                         });
                         cell.row();
                         float initRate = rateTracker.rate(item.id);
                         int initRounded = Math.round(initRate);
-                        Label rateLbl = cell.add(formatRate(initRate)).left().get();
-                        rateLbl.setFontScale(0.72f);
+                        Label rateLbl = cell.add(formatRate(initRate), Styles.smallLabel).left().get();
                         final int[] lastRounded = {initRounded};
                         rateLbl.update(() -> {
+                            int current = core == null ? 0 : core.items.get(item);
                             float r = rateTracker.rate(item.id);
                             int rounded = Math.round(r);
                             if(rounded != lastRounded[0]){
                                 lastRounded[0] = rounded;
                                 rateLbl.setText(formatRate(r));
                             }
-                            rateLbl.setColor(r >= 0.5f ? Pal.heal : (r <= -0.5f ? Pal.remove : Color.lightGray));
+                            rateLbl.setColor(r >= 0.5f ? Pal.heal : (r <= -0.5f ? Pal.remove : (current == 0 ? Color.gray : Color.lightGray)));
                         });
                     }).padRight(4).minWidth(60f).left().tooltip(t -> t.background(Styles.black6).margin(4f).label(() -> core == null ? "0" : core.items.get(item) + "").style(Styles.outlineLabel));
                 }else{
                     //TODO leaks garbage
-                    label(() -> core == null ? "0" : formatCoreAmount(core.items.get(item))).padRight(3).minWidth(58f).left().tooltip(t -> t.background(Styles.black6).margin(4f).label(() -> core == null ? "0" : core.items.get(item) + "").style(Styles.outlineLabel));
+                    Label amtLbl = label(() -> core == null ? "0" : formatCoreAmount(core.items.get(item))).padRight(3).minWidth(58f).left().tooltip(t -> t.background(Styles.black6).margin(4f).label(() -> core == null ? "0" : core.items.get(item) + "").style(Styles.outlineLabel)).get();
+                    amtLbl.update(() -> amtLbl.setColor((core != null && core.items.get(item) > 0) ? Color.white : Color.gray));
                 }
 
-                if(++i % 4 == 0){
+                int cols = Math.max(1, ForkQoL.coreItemCols);
+                if(++i % cols == 0){
                     row();
                 }
             }

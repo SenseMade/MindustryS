@@ -17,6 +17,18 @@ jar{
     }
 }
 
+tasks.register('localTestJar', Jar){
+    archiveFileName = 'MindustryS-LocalTest-Launcher.jar'
+    from sourceSets.main.output
+    manifest{
+        attributes(
+            'Main-Class': 'mindustry.launcher.LocalTestLauncher',
+            'Local-Deploy-Jar': rootProject.file('deploy/steam-windows64/Mindustry.jar').absolutePath,
+            'Local-Build-Jar': rootProject.file('desktop/build/libs/Mindustry.jar').absolutePath
+        )
+    }
+}
+
 test{
     useJUnitPlatform()
     testLogging{

@@ -8,6 +8,7 @@ import arc.math.geom.*;
 import arc.util.*;
 import arc.util.io.*;
 import mindustry.annotations.Annotations.*;
+import mindustry.core.*;
 import mindustry.gen.*;
 import mindustry.graphics.*;
 import mindustry.logic.*;
@@ -55,9 +56,20 @@ public class OverdriveProjector extends Block{
     public void drawPlace(int x, int y, int rotation, boolean valid){
         super.drawPlace(x, y, rotation, valid);
 
-        Drawf.dashCircle(x * tilesize + offset, y * tilesize + offset, range, baseColor);
-
-        indexer.eachBlock(player.team(), x * tilesize + offset, y * tilesize + offset, range, other -> other.block.canOverdrive, other -> Drawf.selected(other, Tmp.c1.set(baseColor).a(Mathf.absin(4f, 1f))));
+        float wx = x * tilesize + offset, wy = y * tilesize + offset;
+        Color boostColor = ForkQoL.placeItemRanges ? ForkQoL.projectorBoostColor(this) : null;
+        if(boostColor != null){
+            float boostedRange = range + phaseRangeBoost;
+            Drawf.dashCircle(wx, wy, boostedRange, boostColor);
+            Drawf.dashCircle(wx, wy, range, baseColor);
+            indexer.eachBlock(player.team(), wx, wy, boostedRange, other -> other.block.canOverdrive, other -> {
+                Color col = other.within(wx, wy, range + other.hitSize() / 2f) ? baseColor : boostColor;
+                Drawf.selected(other, Tmp.c1.set(col).a(Mathf.absin(4f, 1f)));
+            });
+        }else{
+            Drawf.dashCircle(wx, wy, range, baseColor);
+            indexer.eachBlock(player.team(), wx, wy, range, other -> other.block.canOverdrive, other -> Drawf.selected(other, Tmp.c1.set(baseColor).a(Mathf.absin(4f, 1f))));
+        }
     }
 
     @Override

@@ -33,6 +33,7 @@ import mindustry.type.*;
 import mindustry.ui.*;
 import mindustry.world.*;
 import mindustry.world.blocks.ConstructBlock.*;
+import mindustry.world.blocks.environment.*;
 import mindustry.world.meta.*;
 
 import java.util.*;
@@ -43,9 +44,16 @@ public class PlacementFragment{
     final int rowWidth = 4;
 
     public Category currentCategory = Category.distribution;
+    boolean environmentMode = false;
+    @Nullable Block selectedEnvironmentBlock = null;
+    float environmentScrollY = 0f;
+    int lastRevealedCount = -1;
 
     Seq<Block> returnArray = new Seq<>(), returnArray2 = new Seq<>();
+    Seq<Block> returnEnvArray = new Seq<>();
     Seq<Category> returnCatArray = new Seq<>();
+    private @Nullable Runnable rebuildCategoryAction;
+    private @Nullable ButtonGroup<ImageButton> categoryButtonGroup;
     boolean[] categoryEmpty = new boolean[Category.all.length];
     ObjectMap<Category,Block> selectedBlocks = new ObjectMap<>();
     ObjectFloatMap<Category> scrollPositions = new ObjectFloatMap<>();
@@ -55,16 +63,16 @@ public class PlacementFragment{
     @Nullable Object lastDisplayState;
     @Nullable Team lastTeam;
     boolean wasHovered, lastEnemyHoverInfo, wasHeld, wasLockedMode;
-    @Nullable Displayable heldTarget, lockedTarget, stampSpectatingTarget;
+    @Nullable Displayable heldTarget, lockedTarget, stickerSpectatingTarget;
     int heldUnitId = -1, lockedUnitId = -1;
     boolean lockedPermanentlyLost, lockedLost;
-    boolean stampPressed, draggingStamp;
+    boolean stickerPressed, draggingSticker;
     boolean suppressSelectUntilRelease, suppressRightUntilRelease;
-    float stampPressStageX, stampPressStageY, stampDragStageX, stampDragStageY;
-    @Nullable StampCardTable stampCard;
-    @Nullable Table stampContent;
+    float stickerPressStageX, stickerPressStageY, stickerDragStageX, stickerDragStageY;
+    @Nullable StickerCardTable stickerCard;
+    @Nullable Table stickerContent;
     @Nullable Element dragOverlay;
-    private @Nullable Runnable stampClickAction;
+    private @Nullable Runnable stickerClickAction;
     private static @Nullable Shader grayscaleShader;
     private static boolean grayscaleShaderAttempted = false;
     Table blockTable, toggler, topTable, blockCatTable, commandTable;
@@ -95,6 +103,10 @@ public class PlacementFragment{
         Events.on(WorldLoadEvent.class, event -> {
             Core.app.post(() -> {
                 currentCategory = Category.distribution;
+                environmentMode = false;
+                selectedEnvironmentBlock = null;
+                environmentScrollY = 0f;
+                lastRevealedCount = -1;
                 if(control != null && control.input != null){
                     control.input.block = null;
                 }
@@ -117,6 +129,10 @@ public class PlacementFragment{
 
         Events.on(ResetEvent.class, event -> {
             selectedBlocks.clear();
+            environmentMode = false;
+            selectedEnvironmentBlock = null;
+            environmentScrollY = 0f;
+            lastRevealedCount = -1;
             hover = null;
             lastDisplayState = null;
             resetLockAndHoldState();
@@ -206,7 +222,7 @@ public class PlacementFragment{
             || (bound == KeyCode.shiftLeft && Core.input.keyDown(KeyCode.shiftRight));
     }
 
-    private static @Nullable Shader getGrayscaleShader(){
+    static @Nullable Shader getGrayscaleShader(){
         if(grayscaleShaderAttempted) return grayscaleShader;
         grayscaleShaderAttempted = true;
         if(headless || Core.gl20 == null) return null;
@@ -286,9 +302,13 @@ public class PlacementFragment{
         return lockedTarget != null && lockedLost;
     }
 
-    public @Nullable Displayable stampSpectatedTarget(){
+    public boolean isCarryingExternalSticker(){
+        return heldTarget != null || (draggingSticker && lockedTarget != null);
+    }
+
+    public @Nullable Displayable stickerSpectatedTarget(){
         updateLockedState();
-        return stampSpectatingTarget;
+        return stickerSpectatingTarget;
     }
 
     public static boolean canFocusProcessor(@Nullable Building controller, @Nullable Team viewerTeam, boolean allowEnemyHover){
@@ -296,8 +316,8 @@ public class PlacementFragment{
             && isTargetVisibleToTeam(controller, -1, viewerTeam, allowEnemyHover);
     }
 
-    void setPendingStampClick(@Nullable Runnable action){
-        stampClickAction = action;
+    void setPendingStickerClick(@Nullable Runnable action){
+        stickerClickAction = action;
     }
 
     public boolean focusProcessor(@Nullable Building processor){
@@ -306,18 +326,23 @@ public class PlacementFragment{
         if(!canFocusProcessor(processor, team, ForkQoL.enemyHoverInfo)) return false;
         control.input.spectating = null;
         control.input.panCamera(Tmp.v1.set(processor.x, processor.y));
-        stampSpectatingTarget = processor;
+        stickerSpectatingTarget = processor;
         return true;
     }
 
     public void focusLockedTarget(){
-        if(lockedTarget == null || lockedLost || control == null || control.input == null) return;
-        if(lockedTarget instanceof Unit u){
+        if(lockedTarget == null || lockedLost) return;
+        focusTarget(lockedTarget);
+    }
+
+    public void focusTarget(@Nullable Displayable target){
+        if(target == null || control == null || control.input == null) return;
+        if(target instanceof Unit u){
             control.input.spectate(u);
-            stampSpectatingTarget = u;
-        }else if(lockedTarget instanceof Building b){
+            stickerSpectatingTarget = u;
+        }else if(target instanceof Building b){
             control.input.panCamera(Tmp.v1.set(b.x, b.y));
-            stampSpectatingTarget = b;
+            stickerSpectatingTarget = b;
         }
     }
 
@@ -328,17 +353,17 @@ public class PlacementFragment{
         heldTarget = null;
         heldUnitId = -1;
         lockedTarget = null;
-        stampSpectatingTarget = null;
+        stickerSpectatingTarget = null;
         lockedUnitId = -1;
         lockedPermanentlyLost = false;
         lockedLost = false;
         wasHeld = false;
         wasLockedMode = false;
-        stampPressed = false;
-        draggingStamp = false;
-        stampCard = null;
-        stampContent = null;
-        stampClickAction = null;
+        stickerPressed = false;
+        draggingSticker = false;
+        stickerCard = null;
+        stickerContent = null;
+        stickerClickAction = null;
         suppressSelectUntilRelease = false;
         suppressRightUntilRelease = false;
     }
@@ -349,15 +374,15 @@ public class PlacementFragment{
             control.input.spectating = null;
         }
         if(lockedTarget != target){
-            stampSpectatingTarget = null;
+            stickerSpectatingTarget = null;
         }
         lockedTarget = target;
         lockedUnitId = target instanceof Unit u ? u.id : -1;
         lockedPermanentlyLost = !isTargetAlive(target, lockedUnitId);
         Team team = player != null ? player.team() : null;
         lockedLost = lockedPermanentlyLost || !isTargetVisibleToTeam(target, lockedUnitId, team, ForkQoL.enemyHoverInfo);
-        stampPressed = false;
-        draggingStamp = false;
+        stickerPressed = false;
+        draggingSticker = false;
         lastDisplayState = null;
     }
 
@@ -366,15 +391,15 @@ public class PlacementFragment{
             control.input.spectating = null;
         }
         lockedTarget = null;
-        stampSpectatingTarget = null;
+        stickerSpectatingTarget = null;
         lockedUnitId = -1;
         lockedPermanentlyLost = false;
         lockedLost = false;
-        stampPressed = false;
-        draggingStamp = false;
-        stampCard = null;
-        stampContent = null;
-        stampClickAction = null;
+        stickerPressed = false;
+        draggingSticker = false;
+        stickerCard = null;
+        stickerContent = null;
+        stickerClickAction = null;
         suppressSelectUntilRelease = false;
         suppressRightUntilRelease = false;
         lastDisplayState = null;
@@ -384,7 +409,7 @@ public class PlacementFragment{
         if(mobile || !state.isGame() || state.isEditor() || ui == null || ui.hudfrag == null || !ui.hudfrag.shown()){
             return false;
         }
-        if(draggingStamp || !isLockModifierDown() || Core.scene.hasKeyboard()){
+        if(draggingSticker || !isLockModifierDown() || Core.scene.hasKeyboard()){
             return false;
         }
         Displayable target = hoveredWorldTarget();
@@ -416,7 +441,9 @@ public class PlacementFragment{
             return;
         }
         if(!Core.input.keyDown(Binding.select)){
-            if(isPointOverInfoBox(Core.input.mouseX(), Core.input.mouseY()) && isTargetAlive(heldTarget, heldUnitId)){
+            if(ForkQoL.isLeftSidebarActive() && ui != null && ui.sidebarfrag != null && ui.sidebarfrag.isPointOverSidebar(Core.input.mouseX(), Core.input.mouseY()) && isTargetAlive(heldTarget, heldUnitId)){
+                ui.sidebarfrag.addWatchlistTarget(heldTarget, heldUnitId);
+            }else if(isPointOverInfoBox(Core.input.mouseX(), Core.input.mouseY()) && isTargetAlive(heldTarget, heldUnitId)){
                 lockTarget(heldTarget);
             }
             heldTarget = null;
@@ -445,36 +472,37 @@ public class PlacementFragment{
             boolean nowLost = lockedPermanentlyLost || !isTargetVisibleToTeam(lockedTarget, lockedUnitId, team, ForkQoL.enemyHoverInfo);
             if(nowLost != lockedLost){
                 lockedLost = nowLost;
-                setBarsFrozen(stampContent, lockedLost);
+                setBarsFrozen(stickerContent, lockedLost);
                 if(lockedLost && control != null && control.input != null && control.input.spectating == lockedTarget){
                     control.input.spectating = null;
                 }
             }
         }
-        if(stampSpectatingTarget != null){
-            if(stampSpectatingTarget == lockedTarget){
-                if(lockedLost){
-                    stampSpectatingTarget = null;
-                }else if(stampSpectatingTarget instanceof Unit u){
+        if(stickerSpectatingTarget != null){
+            boolean inWatchlist = isTargetInteractiveInWatchlist(stickerSpectatingTarget);
+            if(stickerSpectatingTarget == lockedTarget || inWatchlist){
+                if(!inWatchlist && lockedLost){
+                    stickerSpectatingTarget = null;
+                }else if(stickerSpectatingTarget instanceof Unit u){
                     if(control == null || control.input == null || control.input.spectating != u){
-                        stampSpectatingTarget = null;
+                        stickerSpectatingTarget = null;
                     }
-                }else if(stampSpectatingTarget instanceof Building b){
+                }else if(stickerSpectatingTarget instanceof Building b){
                     if(isCameraAwayFrom(b)){
-                        stampSpectatingTarget = null;
+                        stickerSpectatingTarget = null;
                     }
                 }
-            }else if(stampSpectatingTarget instanceof Building b){
+            }else if(stickerSpectatingTarget instanceof Building b){
                 if(!canFocusProcessor(b, team, ForkQoL.enemyHoverInfo) || isCameraAwayFrom(b)){
-                    stampSpectatingTarget = null;
+                    stickerSpectatingTarget = null;
                 }
             }else{
-                stampSpectatingTarget = null;
+                stickerSpectatingTarget = null;
             }
         }
     }
 
-    private static void setBarsFrozen(@Nullable Element elem, boolean freeze){
+    public static void setBarsFrozen(@Nullable Element elem, boolean freeze){
         if(elem == null) return;
         if(elem instanceof Bar bar){
             if(freeze) bar.freeze();
@@ -526,6 +554,87 @@ public class PlacementFragment{
         lastDisplayState = null;
     }
 
+    public void refreshIfBuilt(){
+        if(environmentMode && !hasEnvironmentBlocks()){
+            environmentMode = false;
+        }
+        if(control != null && control.input != null && control.input.block != null
+            && (!control.input.block.isVisible() || !unlocked(control.input.block))){
+            control.input.block = null;
+        }
+        if(toggler != null && toggler.parent != null){
+            rebuild();
+        }
+    }
+
+    public boolean isEnvironmentMode(){
+        return environmentMode;
+    }
+
+    public boolean hasEnvironmentBlocks(){
+        return !getEnvironmentBlocks().isEmpty();
+    }
+
+    public void registerEnvironmentCategoryButton(ImageButton button){
+        if(categoryButtonGroup != null && button != null){
+            categoryButtonGroup.add(button);
+        }
+    }
+
+    public void selectEnvironmentMode(){
+        if(!hasEnvironmentBlocks()){
+            environmentMode = false;
+            return;
+        }
+        if(environmentMode) return;
+        if(blockPane != null){
+            scrollPositions.put(currentCategory, blockPane.getScrollY());
+        }
+        environmentMode = true;
+        if(control != null && control.input != null && control.input.block != null){
+            control.input.block = selectedEnvironmentBlock;
+        }
+        if(rebuildCategoryAction != null){
+            rebuildCategoryAction.run();
+        }
+    }
+
+    public void toggleEnvironmentMode(){
+        if(!hasEnvironmentBlocks()){
+            environmentMode = false;
+            return;
+        }
+        if(blockPane != null){
+            if(environmentMode){
+                environmentScrollY = blockPane.getScrollY();
+            }else{
+                scrollPositions.put(currentCategory, blockPane.getScrollY());
+            }
+        }
+        environmentMode = !environmentMode;
+        if(control != null && control.input != null && control.input.block != null){
+            control.input.block = environmentMode ? selectedEnvironmentBlock : getSelectedBlock(currentCategory);
+        }
+        if(rebuildCategoryAction != null){
+            rebuildCategoryAction.run();
+        }
+    }
+
+    public Seq<Block> getEnvironmentBlocks(){
+        return returnEnvArray.selectFrom(content.blocks(), block ->
+            ForkQoL.isEnvironmentBlock(block)
+                && !(block instanceof AirBlock)
+                && block.isVisible()
+                && unlocked(block)
+        ).sort((b1, b2) -> {
+            int o = Integer.compare(ForkQoL.environmentSortOrder(b1), ForkQoL.environmentSortOrder(b2));
+            if(o != 0) return o;
+            int p = Boolean.compare(!b1.isPlaceable(), !b2.isPlaceable());
+            if(p != 0) return p;
+            return Integer.compare(b1.id, b2.id);
+        });
+    }
+
     boolean updatePick(InputHandler input){
         Tile tile = world.tileWorld(Core.input.mouseWorldX(), Core.input.mouseWorldY());
         if(tile != null && Core.input.keyTap(Binding.pick) && player.isBuilder() && !Core.scene.hasDialog()){ //mouse eyedropper select
@@ -562,7 +671,16 @@ public class PlacementFragment{
                 input.block = tryBlock;
                 tryBlock.lastConfig = tryConfig;
                 if(tryBlock.isVisible()){
-                    currentCategory = input.block.category;
+                    if(ForkQoL.isEnvironmentBlock(tryBlock)){
+                        environmentMode = true;
+                        selectedEnvironmentBlock = tryBlock;
+                        if(rebuildCategoryAction != null){
+                            rebuildCategoryAction.run();
+                        }
+                    }else{
+                        environmentMode = false;
+                        currentCategory = input.block.category;
+                    }
                 }
                 tryBlock.onPicked(tile);
                 return true;
@@ -572,7 +690,11 @@ public class PlacementFragment{
     }
 
     boolean gridUpdate(InputHandler input){
-        scrollPositions.put(currentCategory, blockPane.getScrollY());
+        if(environmentMode){
+            environmentScrollY = blockPane.getScrollY();
+        }else{
+            scrollPositions.put(currentCategory, blockPane.getScrollY());
+        }
 
         if(updatePick(input)){
             return true;
@@ -582,9 +704,12 @@ public class PlacementFragment{
 
         for(int i = 0; i < blockSelect.length; i++){
             if(Core.input.keyTap(blockSelect[i])){
+                if(i <= 9 && ui != null && ui.sidebarfrag != null && ui.sidebarfrag.consumesBlockSelectKey(blockSelect[i].value.key)){
+                    continue;
+                }
                 if(i > 9){ //select block directionally
-                    Seq<Block> blocks = getUnlockedByCategory(currentCategory);
-                    Block currentBlock = getSelectedBlock(currentCategory);
+                    Seq<Block> blocks = environmentMode ? getEnvironmentBlocks() : getUnlockedByCategory(currentCategory);
+                    Block currentBlock = environmentMode ? selectedEnvironmentBlock : getSelectedBlock(currentCategory);
                     for(int j = 0; j < blocks.size; j++){
                         if(blocks.get(j) == currentBlock){
                             switch(i){
@@ -601,13 +726,18 @@ public class PlacementFragment{
                                 case 13 -> j = (j < blocks.size - 4 ? j + 4 : j % 4);
                             }
                             input.block = blocks.get(j);
-                            selectedBlocks.put(currentCategory, input.block);
+                            if(environmentMode){
+                                selectedEnvironmentBlock = input.block;
+                            }else{
+                                selectedBlocks.put(currentCategory, input.block);
+                            }
                             break;
                         }
                     }
                 }else if(blockSelectEnd || Time.timeSinceMillis(blockSelectSeqMillis) > 400){ //1st number of combo, select category
                     //select only visible categories
                     if(!getUnlockedByCategory(Category.all[i]).isEmpty()){
+                        environmentMode = false;
                         currentCategory = Category.all[i];
                         if(input.block != null){
                             input.block = getSelectedBlock(currentCategory);
@@ -635,6 +765,7 @@ public class PlacementFragment{
         }
 
         if(Core.input.keyTap(Binding.categoryPrev)){
+            environmentMode = false;
             int i = 0;
             do{
                 currentCategory = currentCategory.prev();
@@ -645,6 +776,7 @@ public class PlacementFragment{
         }
 
         if(Core.input.keyTap(Binding.categoryNext)){
+            environmentMode = false;
             int i = 0;
             do{
                 currentCategory = currentCategory.next();
@@ -661,7 +793,7 @@ public class PlacementFragment{
                 var build = world.buildWorld(Core.input.mouseWorld().x, Core.input.mouseWorld().y);
                 Block hovering = build == null ? null : build instanceof ConstructBuild c ? c.current : build.block;
                 Block displayBlock = menuHoverBlock != null ? menuHoverBlock : input.block != null ? input.block : hovering;
-                if(displayBlock != null && displayBlock.unlockedNow()){
+                if(displayBlock != null && (displayBlock.unlockedNow() || ForkQoL.isHiddenSandboxBlock(displayBlock))){
                     ui.content.show(displayBlock);
                     Events.fire(new BlockInfoEvent());
                 }
@@ -678,17 +810,24 @@ public class PlacementFragment{
 
             full.table(frame -> {
 
+                lastRevealedCount = (state != null && state.rules != null) ? state.rules.revealedBlocks.size : 0;
+
                 //rebuilds the category table with the correct recipes
                 Runnable rebuildCategory = () -> {
                     blockTable.clear();
                     blockTable.top().margin(5);
+
+                    if(environmentMode && !hasEnvironmentBlocks()){
+                        environmentMode = false;
+                    }
 
                     int index = 0;
 
                     ButtonGroup<ImageButton> group = new ButtonGroup<>();
                     group.setMinCheckCount(0);
 
-                    for(Block block : getUnlockedByCategory(currentCategory)){
+                    Seq<Block> activeBlocks = environmentMode ? getEnvironmentBlocks() : getUnlockedByCategory(currentCategory);
+                    for(Block block : activeBlocks){
                         if(!unlocked(block)) continue;
                         if(index++ % rowWidth == 0){
                             blockTable.row();
@@ -701,7 +840,11 @@ public class PlacementFragment{
                                     ui.showInfoFade("@copied");
                                 }else{
                                     control.input.block = control.input.block == block ? null : block;
-                                    selectedBlocks.put(currentCategory, control.input.block);
+                                    if(environmentMode){
+                                        selectedEnvironmentBlock = control.input.block;
+                                    }else{
+                                        selectedBlocks.put(currentCategory, control.input.block);
+                                    }
                                 }
                             }
                         }).size(46f).group(group).name("block-" + block.name).get();
@@ -732,15 +875,17 @@ public class PlacementFragment{
                         }
                     }
                     blockTable.act(0f);
-                    blockPane.setScrollYForce(scrollPositions.get(currentCategory, 0));
+                    float targetScroll = environmentMode ? environmentScrollY : scrollPositions.get(currentCategory, 0);
+                    blockPane.setScrollYForce(targetScroll);
                     Core.app.post(() -> {
-                        blockPane.setScrollYForce(scrollPositions.get(currentCategory, 0));
+                        blockPane.setScrollYForce(targetScroll);
                         blockPane.act(0f);
                         blockPane.layout();
                     });
                 };
+                rebuildCategoryAction = rebuildCategory;
 
-                //top table with hover info (2-part recessed backing + draggable stamp when locked)
+                //top table with hover info (2-part recessed backing + draggable sticker when locked)
                 topTable = new InfoBackingTable();
                 frame.add(topTable).colspan(3).fillX().visible(this::hasInfoBox).touchable(Touchable.enabled).with(top -> {
                     top.add(new Table()).growX().update(contentRoot -> {
@@ -758,8 +903,8 @@ public class PlacementFragment{
                         contentRoot.clear();
                         ((InfoBackingTable)topTable).setLockedMargins(lockedMode || isHeld);
                         contentRoot.top().left().margin((lockedMode || isHeld) ? 0 : 5);
-                        stampCard = null;
-                        stampContent = null;
+                        stickerCard = null;
+                        stickerContent = null;
 
                         lastDisplayState = displayState;
                         wasHeld = isHeld;
@@ -771,7 +916,7 @@ public class PlacementFragment{
                         if(isHeld){
                             contentRoot.add().growX().height(72f);
                         }else if(lockedMode){
-                            StampCardTable card = new StampCardTable();
+                            StickerCardTable card = new StickerCardTable();
                             Table inner = new Table(){
                                 @Override
                                 public void act(float delta){
@@ -788,14 +933,14 @@ public class PlacementFragment{
                                 }
                             }
                             card.add(inner).growX();
-                            stampCard = card;
-                            stampContent = inner;
+                            stickerCard = card;
+                            stickerContent = inner;
                             contentRoot.add(card).growX().pad(0f);
                         }else if(displayBlock != null){
 
                             contentRoot.table(header -> {
                                 String keyCombo = "";
-                                if(!mobile){
+                                if(!mobile && !environmentMode){
                                     Seq<Block> blocks = getByCategory(currentCategory);
                                     for(int i = 0; i < blocks.size; i++){
                                         if(blocks.get(i) == displayBlock && (i + 1) / 10 - 1 < blockSelect.length){
@@ -1099,6 +1244,10 @@ public class PlacementFragment{
 
                 //blockCatTable: all blocks | all categories
                 {
+                    categoryButtonGroup = new ButtonGroup<>();
+                    categoryButtonGroup.setMinCheckCount(0);
+                    categoryButtonGroup.setMaxCheckCount(1);
+
                     blockCatTable.table(Tex.pane2, blocksSelect -> {
                         blocksSelect.margin(4).marginTop(0);
                         blockPane = blocksSelect.pane(blocks -> blockTable = blocks).height(194f).update(pane -> {
@@ -1112,7 +1261,7 @@ public class PlacementFragment{
                         blockPane.setStyle(Styles.smallPane);
                         blocksSelect.row();
                         blocksSelect.table(t -> {
-                            t.image().color(Pal.gray).height(4f).colspan(4).growX();
+                            t.image().color(Pal.gray).height(4f).colspan(5).growX();
                             t.row();
                             control.input.buildPlacementUI(t);
                         }).name("inputTable").growX();
@@ -1127,8 +1276,6 @@ public class PlacementFragment{
                             }
                         }).colspan(2).growX().growY().padTop(-3f).row();
                         categories.defaults().size(50f);
-
-                        ButtonGroup<ImageButton> group = new ButtonGroup<>();
 
                         //update category empty values
                         for(Category cat : Category.all){
@@ -1153,12 +1300,13 @@ public class PlacementFragment{
                             }
 
                             categories.button(ui.getIcon(cat.name()), Styles.clearTogglei, () -> {
+                                environmentMode = false;
                                 currentCategory = cat;
                                 if(control.input.block != null){
                                     control.input.block = getSelectedBlock(currentCategory);
                                 }
                                 rebuildCategory.run();
-                            }).group(group).update(i -> i.setChecked(currentCategory == cat)).name("category-" + cat.name());
+                            }).group(categoryButtonGroup).update(i -> i.setChecked(!environmentMode && currentCategory == cat)).name("category-" + cat.name());
                         }
                     }).fillY().bottom().touchable(Touchable.enabled);
                 }
@@ -1167,6 +1315,12 @@ public class PlacementFragment{
 
                 rebuildCategory.run();
                 frame.update(() -> {
+                    int revCount = (state != null && state.rules != null) ? state.rules.revealedBlocks.size : 0;
+                    if(revCount != lastRevealedCount){
+                        lastRevealedCount = revCount;
+                        refreshIfBuilt();
+                        return;
+                    }
                     if(!control.input.commandMode && gridUpdate(control.input)){
                         rebuildCategory.run();
                     }
@@ -1185,19 +1339,38 @@ public class PlacementFragment{
                         TextureRegion icon = targetIcon(heldTarget);
                         if(icon != null){
                             float pulse = 0.5f + 0.5f * Mathf.sin(Time.globalTime * 0.25f);
-                            boolean over = isPointOverInfoBox(Core.input.mouseX(), Core.input.mouseY());
+                            boolean over = isPointOverInfoBox(Core.input.mouseX(), Core.input.mouseY())
+                                || (ForkQoL.isLeftSidebarActive() && ui != null && ui.sidebarfrag != null && ui.sidebarfrag.isPointOverSidebar(Core.input.mouseX(), Core.input.mouseY()));
+                            float mx = Core.input.mouseX(), my = Core.input.mouseY();
                             float size = Scl.scl(40f) * (over ? 1.12f : 1f);
                             Draw.color(1f, 1f, 1f, 0.65f + 0.35f * pulse);
                             Draw.mixcol(Pal.accent, 0.25f + 0.35f * pulse);
-                            Draw.rect(icon, Core.input.mouseX(), Core.input.mouseY(), size, size);
+                            Draw.rect(icon, mx, my, size, size);
+                            Draw.mixcol();
+
+                            float scale = over ? 1.08f : 1f;
+                            float pad = Scl.scl(13f) * scale;
+                            float boxSize = size + pad * 2f;
+                            float bx = mx - boxSize * 0.5f, by = my - boxSize * 0.5f;
+                            float stroke = Scl.scl(3.5f) * scale;
+                            float plusArm = Scl.scl(6.5f) * scale;
+                            float cornerGap = heldStickerCornerGap(plusArm, Scl.scl(6f) * scale);
+                            float px = bx + stroke * 0.5f;
+                            float py = by + boxSize - stroke * 0.5f;
+                            float dashLen = Scl.scl(10f) * scale, gapLen = Scl.scl(7f) * scale;
+
+                            Draw.color(Color.white, over ? 1f : 0.92f);
+                            drawOpenTopLeftDashedRect(bx, by, boxSize, boxSize, cornerGap, stroke, dashLen, gapLen);
+                            drawPlusIcon(px, py, plusArm, stroke);
                             Draw.reset();
                         }
-                    }else if(draggingStamp && stampCard != null && lockedTarget != null){
-                        Vec2 origin = stampCard.localToStageCoordinates(Tmp.v1.set(0f, 0f));
-                        float dx = stampDragStageX - stampPressStageX;
-                        float dy = stampDragStageY - stampPressStageY;
-                        boolean inside = isPointOverInfoBox(stampDragStageX, stampDragStageY);
-                        stampCard.drawFloating(origin.x + dx, origin.y + dy, inside ? 1f : 0.62f);
+                    }else if(draggingSticker && stickerCard != null && lockedTarget != null){
+                        Vec2 origin = stickerCard.localToStageCoordinates(Tmp.v1.set(0f, 0f));
+                        float dx = stickerDragStageX - stickerPressStageX;
+                        float dy = stickerDragStageY - stickerPressStageY;
+                        boolean inside = isPointOverInfoBox(stickerDragStageX, stickerDragStageY)
+                            || (ForkQoL.isLeftSidebarActive() && ui != null && ui.sidebarfrag != null && ui.sidebarfrag.isPointOverSidebar(stickerDragStageX, stickerDragStageY));
+                        stickerCard.drawFloating(origin.x + dx, origin.y + dy, inside ? 1f : 0.62f);
                     }
                 }
             };
@@ -1209,10 +1382,10 @@ public class PlacementFragment{
         backingGapTop = 7f,
         backingGapLeft = 7f,
         backingGapBottom = 3f,
-        backingGapRight = 7f,
-        stampChamferCut = 5.5f;
+        backingGapRight = 7f;
+    static final float stickerChamferCut = 5.5f;
 
-    private static void fillChamferedRect(float x, float y, float w, float h, float cut){
+    static void fillChamferedRect(float x, float y, float w, float h, float cut){
         if(w <= 0f || h <= 0f) return;
         float c = Math.min(Math.max(0f, cut), Math.min(w, h));
         Fill.crect(x, y, w, h - c);
@@ -1222,7 +1395,67 @@ public class PlacementFragment{
         }
     }
 
-    private static void drawChamferedDashedOutline(float x, float y, float w, float h, float cut, float stroke, float dashLen, float gapLen){
+    public static float heldStickerCornerGap(float plusArm, float pad){
+        return plusArm + pad;
+    }
+
+    private static void drawPlusIcon(float cx, float cy, float armLen, float thickness){
+        Fill.rect(cx, cy, armLen * 2f, thickness);
+        Fill.rect(cx, cy, thickness, armLen * 2f);
+    }
+
+    private static void drawAxisAlignedDash(float ax, float ay, float bx, float by, float stroke){
+        float half = stroke * 0.5f;
+        if(Math.abs(by - ay) < 0.001f){
+            Fill.crect(Math.min(ax, bx), ay - half, Math.abs(bx - ax), stroke);
+        }else{
+            Fill.crect(ax - half, Math.min(ay, by), stroke, Math.abs(by - ay));
+        }
+    }
+
+    private static void drawFittedDashedSegment(float ax, float ay, float bx, float by, float stroke, float targetDash, float targetGap){
+        float dx = bx - ax, dy = by - ay;
+        float len = Mathf.len(dx, dy);
+        if(len <= 0.001f) return;
+        if(len <= targetDash + targetGap * 0.5f){
+            drawAxisAlignedDash(ax, ay, bx, by, stroke);
+            return;
+        }
+        int count = Math.max(2, (int)Math.floor((len + targetGap) / (targetDash + targetGap)));
+        float dash = targetDash;
+        float gap = (len - count * dash) / (count - 1);
+        if(gap < targetGap * 0.5f){
+            float totalUnits = count * targetDash + (count - 1) * targetGap;
+            float s = len / totalUnits;
+            dash = targetDash * s;
+            gap = targetGap * s;
+        }
+        float nx = dx / len, ny = dy / len;
+        float step = dash + gap;
+        for(int i = 0; i < count; i++){
+            float start = i * step;
+            float end = (i == count - 1) ? len : (start + dash);
+            drawAxisAlignedDash(ax + nx * start, ay + ny * start, ax + nx * end, ay + ny * end, stroke);
+        }
+    }
+
+    private static void drawOpenTopLeftDashedRect(float x, float y, float w, float h, float cornerGap, float stroke, float dashLen, float gapLen){
+        if(w <= stroke || h <= stroke) return;
+        float half = stroke * 0.5f;
+        float x0 = x + half, y0 = y + half, x1 = x + w - half, y1 = y + h - half;
+        float gap = Math.min(Math.max(0f, cornerGap), Math.min(w - stroke, h - stroke));
+
+        // Top edge: from right of '+' flush to right outer corner
+        drawFittedDashedSegment(x0 + gap, y1, x + w, y1, stroke, dashLen, gapLen);
+        // Right edge: flush from top outer corner to bottom outer corner
+        drawFittedDashedSegment(x1, y + h, x1, y, stroke, dashLen, gapLen);
+        // Bottom edge: flush from right outer corner to left outer corner
+        drawFittedDashedSegment(x + w, y0, x, y0, stroke, dashLen, gapLen);
+        // Left edge: flush from bottom outer corner to below '+'
+        drawFittedDashedSegment(x0, y, x0, y1 - gap, stroke, dashLen, gapLen);
+    }
+
+    static void drawChamferedDashedOutline(float x, float y, float w, float h, float cut, float stroke, float dashLen, float gapLen){
         if(w <= stroke || h <= stroke) return;
         float half = stroke * 0.5f;
         float x0 = x + half, y0 = y + half, x1 = x + w - half, y1 = y + h - half;
@@ -1280,7 +1513,7 @@ public class PlacementFragment{
                 Draw.mixcol(Pal.accent, dropGlow ? 0.30f : 0.12f);
                 super.drawBackground(x, y);
                 Draw.mixcol();
-            }else if(draggingStamp && lockedTarget != null && !isPointOverInfoBox(stampDragStageX, stampDragStageY)){
+            }else if(draggingSticker && lockedTarget != null && !isPointOverInfoBox(stickerDragStageX, stickerDragStageY)){
                 Draw.mixcol(Color.scarlet, 0.35f);
                 super.drawBackground(x, y);
                 Draw.mixcol();
@@ -1302,7 +1535,7 @@ public class PlacementFragment{
                 float sx = x + ml, sy = y + mb, sw = width - ml - mr, sh = height - mt - mb;
 
                 Draw.color(Color.lightGray, dropGlow ? (0.75f + 0.15f * pulse) : 0.50f);
-                drawChamferedDashedOutline(sx, sy, sw, sh, Scl.scl(stampChamferCut), Scl.scl(2f), Scl.scl(8f), Scl.scl(5f));
+                drawChamferedDashedOutline(sx, sy, sw, sh, Scl.scl(stickerChamferCut), Scl.scl(2f), Scl.scl(8f), Scl.scl(5f));
 
                 float cx = sx + sw / 2f, cy = sy + sh / 2f;
                 float iconSize = Scl.scl(26f) * (dropGlow ? (1.06f + 0.06f * pulse) : 1f);
@@ -1315,15 +1548,15 @@ public class PlacementFragment{
         }
     }
 
-    class StampCardTable extends Table{
-        StampCardTable(){
-            margin(8f, 8f, 6f, 8f);
+    class StickerCardTable extends Table{
+        StickerCardTable(){
+            margin(8f, 8f, 10f, 8f);
             touchable = Touchable.enabled;
             addCaptureListener(new InputListener(){
                 @Override
                 public boolean touchDown(InputEvent event, float x, float y, int pointer, KeyCode button){
                     if(button == KeyCode.mouseLeft && pointer == 0){
-                        stampClickAction = null;
+                        stickerClickAction = null;
                     }
                     return false;
                 }
@@ -1332,10 +1565,10 @@ public class PlacementFragment{
                 @Override
                 public boolean touchDown(InputEvent event, float x, float y, int pointer, KeyCode button){
                     if(button == KeyCode.mouseLeft && pointer == 0){
-                        stampPressed = true;
-                        draggingStamp = false;
-                        stampPressStageX = stampDragStageX = Core.input.mouseX();
-                        stampPressStageY = stampDragStageY = Core.input.mouseY();
+                        stickerPressed = true;
+                        draggingSticker = false;
+                        stickerPressStageX = stickerDragStageX = Core.input.mouseX();
+                        stickerPressStageY = stickerDragStageY = Core.input.mouseY();
                         event.stop();
                         return true;
                     }
@@ -1344,34 +1577,42 @@ public class PlacementFragment{
 
                 @Override
                 public void touchDragged(InputEvent event, float x, float y, int pointer){
-                    if(!stampPressed || pointer != 0) return;
-                    stampDragStageX = Core.input.mouseX();
-                    stampDragStageY = Core.input.mouseY();
-                    if(!draggingStamp && Mathf.dst(stampDragStageX, stampDragStageY, stampPressStageX, stampPressStageY) >= Scl.scl(8f)){
-                        draggingStamp = true;
+                    if(!stickerPressed || pointer != 0) return;
+                    stickerDragStageX = Core.input.mouseX();
+                    stickerDragStageY = Core.input.mouseY();
+                    if(!draggingSticker && Mathf.dst(stickerDragStageX, stickerDragStageY, stickerPressStageX, stickerPressStageY) >= Scl.scl(8f)){
+                        draggingSticker = true;
                     }
                 }
 
                 @Override
                 public void touchUp(InputEvent event, float x, float y, int pointer, KeyCode button){
-                    if(!stampPressed || pointer != 0) return;
-                    if(draggingStamp){
-                        if(!isPointOverInfoBox(Core.input.mouseX(), Core.input.mouseY())){
+                    if(!stickerPressed || pointer != 0) return;
+                    if(draggingSticker){
+                        float mx = Core.input.mouseX(), my = Core.input.mouseY();
+                        if(ForkQoL.isLeftSidebarActive() && ui != null && ui.sidebarfrag != null
+                            && ui.sidebarfrag.isPointOverSidebar(mx, my)
+                            && isTargetAlive(lockedTarget, lockedUnitId)){
+                            Displayable movedTarget = lockedTarget;
+                            int movedUnitId = lockedUnitId;
+                            clearLock();
+                            ui.sidebarfrag.addWatchlistTarget(movedTarget, movedUnitId);
+                        }else if(!isPointOverInfoBox(mx, my)){
                             clearLock();
                         }
-                    }else if(stampClickAction != null){
-                        stampClickAction.run();
+                    }else if(stickerClickAction != null){
+                        stickerClickAction.run();
                     }
-                    stampClickAction = null;
-                    stampPressed = false;
-                    draggingStamp = false;
+                    stickerClickAction = null;
+                    stickerPressed = false;
+                    draggingSticker = false;
                 }
             });
         }
 
         @Override
         public void draw(){
-            if(draggingStamp) return;
+            if(draggingSticker) return;
             drawCardInternal(color.a * parentAlpha);
         }
 
@@ -1396,7 +1637,7 @@ public class PlacementFragment{
                 Draw.shader(gs);
             }
             try{
-                float cut = Scl.scl(stampChamferCut);
+                float cut = Scl.scl(stickerChamferCut);
                 Draw.color(0f, 0f, 0f, 0.72f * alpha);
                 fillChamferedRect(x, y, width, height, cut);
                 Draw.reset();
@@ -1419,7 +1660,7 @@ public class PlacementFragment{
         if(block == null) return null;
         if(!player.isBuilder()) return "@unit.nobuild";
         if(state.isEditor()) return null; //always placeable in editor as long as there's a builder
-        if(!block.supportsEnv(state.rules.env)) return "@unsupported.environment";
+        if(!block.supportsEnv(state.rules.env) && !ForkQoL.isHiddenSandboxBlock(block)) return "@unsupported.environment";
         if(block.isBanned()) return "@banned";
         if(block.isOverPlacementLimit(player.team())) return Core.bundle.format("block.limit", state.rules.blockLimits.get(block));
         return null;
@@ -1430,11 +1671,11 @@ public class PlacementFragment{
     }
 
     Seq<Block> getByCategory(Category cat){
-        return returnArray.selectFrom(content.blocks(), block -> block.category == cat && block.isVisible() && block.environmentBuildable());
+        return returnArray.selectFrom(content.blocks(), block -> block.category == cat && !ForkQoL.isEnvironmentBlock(block) && block.isVisible() && (block.environmentBuildable() || ForkQoL.isHiddenSandboxBlock(block)));
     }
 
-    Seq<Block> getUnlockedByCategory(Category cat){
-        return returnArray2.selectFrom(content.blocks(), block -> block.category == cat && block.isVisible() && unlocked(block)).sort((b1, b2) -> Boolean.compare(!b1.isPlaceable(), !b2.isPlaceable()));
+    public Seq<Block> getUnlockedByCategory(Category cat){
+        return returnArray2.selectFrom(content.blocks(), block -> block.category == cat && !ForkQoL.isEnvironmentBlock(block) && block.isVisible() && unlocked(block)).sort((b1, b2) -> Boolean.compare(!b1.isPlaceable(), !b2.isPlaceable()));
     }
 
     Block getSelectedBlock(Category cat){
@@ -1442,6 +1683,9 @@ public class PlacementFragment{
     }
 
     boolean unlocked(Block block){
+        if(ForkQoL.isHiddenSandboxBlock(block)){
+            return block.placeablePlayer;
+        }
         return block.unlockedNowHost() && block.placeablePlayer && block.environmentBuildable() &&
             block.supportsEnv(state.rules.env);
     }
@@ -1449,7 +1693,7 @@ public class PlacementFragment{
     boolean hasInfoBox(){
         updateInfoHold();
         updateLockedState();
-        hover = (heldTarget == null && (lockedTarget == null || draggingStamp)) ? hovered() : null;
+        hover = (heldTarget == null && (lockedTarget == null || draggingSticker)) ? hovered() : null;
         stopStaleFlow(currentFlowTarget());
         boolean shown = heldTarget != null || lockedTarget != null || control.input.block != null || menuHoverBlock != null || hover != null;
         if(!shown){
@@ -1459,14 +1703,18 @@ public class PlacementFragment{
     }
 
     public @Nullable Displayable hoveredWorldTarget(){
+        return hoveredWorldTarget(Core.input.mouseWorldX(), Core.input.mouseWorldY());
+    }
+
+    public @Nullable Displayable hoveredWorldTarget(float worldX, float worldY){
         //check for a unit (prioritize friendly units over enemy units when overlapping)
-        Unit unit = Units.closestOverlap(player.team(), Core.input.mouseWorldX(), Core.input.mouseWorldY(), 5f, u -> !u.isLocal() && u.displayable());
+        Unit unit = Units.closestOverlap(player.team(), worldX, worldY, 5f, u -> u.displayable());
         if(unit == null && ForkQoL.enemyHoverInfo){
-            unit = Units.closestOverlap(null, Core.input.mouseWorldX(), Core.input.mouseWorldY(), 5f, u -> !u.isLocal() && u.displayable() && !u.inFogTo(player.team()));
+            unit = Units.closestOverlap(null, worldX, worldY, 5f, u -> u.displayable() && !u.inFogTo(player.team()));
         }
         if(unit != null) return unit;
 
-        Tile hoverTile = world.tileWorld(Core.input.mouseWorld().x, Core.input.mouseWorld().y);
+        Tile hoverTile = world.tileWorld(worldX, worldY);
         if(hoverTile != null && hoverTile.inMapArea()){
             if(hoverTile.build != null && hoverTile.build.displayable() && !hoverTile.build.inFogTo(player.team()) && hoverTile.build.inMapArea()){
                 return hoverTile.build;
@@ -1475,30 +1723,41 @@ public class PlacementFragment{
         return null;
     }
 
+    public static boolean isTargetInteractiveInWatchlist(@Nullable Displayable target){
+        return target != null && ForkQoL.isLeftSidebarActive() && ui != null && ui.sidebarfrag != null && ui.sidebarfrag.isWatchlistTargetActive(target);
+    }
+
     public static boolean isTargetHeaderInteractive(@Nullable PlacementFragment frag, @Nullable Displayable target){
-        return frag != null && target != null && frag.lockedTarget() == target && !frag.isLockedLost();
+        return (frag != null && target != null && frag.lockedTarget() == target && !frag.isLockedLost())
+            || isTargetInteractiveInWatchlist(target);
     }
 
     public static Table addTargetHeaderRow(Table parent, Displayable target, Cons<Table> contentBuilder){
-        return addStampActionRow(
+        return addStickerActionRow(
             parent,
             () -> isTargetHeaderInteractive(ui != null && ui.hudfrag != null ? ui.hudfrag.blockfrag : null, target),
             () -> {
                 PlacementFragment frag = ui != null && ui.hudfrag != null ? ui.hudfrag.blockfrag : null;
-                if(frag != null) frag.focusLockedTarget();
+                if(frag != null && frag.lockedTarget() == target){
+                    frag.focusLockedTarget();
+                }else if(frag != null){
+                    frag.focusTarget(target);
+                }
             },
             contentBuilder
         );
     }
 
-    public static Table addStampActionRow(Table parent, Boolp interactive, Runnable onClick, Cons<Table> contentBuilder){
+    public static Table addStickerActionRow(Table parent, Boolp interactive, Runnable onClick, Cons<Table> contentBuilder){
         boolean[] hovered = {false};
+        boolean[] directPressed = {false};
         Table row = new Table(){
             @Override
             public void draw(){
                 if(interactive.get()){
                     PlacementFragment frag = ui != null && ui.hudfrag != null ? ui.hudfrag.blockfrag : null;
-                    boolean pressed = hovered[0] && frag != null && frag.stampPressed && !frag.draggingStamp;
+                    boolean sidebarPressed = ui != null && ui.sidebarfrag != null && ui.sidebarfrag.isStickerPressedNotDragging();
+                    boolean pressed = hovered[0] && ((frag != null && frag.stickerPressed && !frag.draggingSticker) || sidebarPressed);
                     float bgAlpha = pressed ? 0.24f : hovered[0] ? 0.16f : 0.06f;
                     Draw.color(1f, 1f, 1f, bgAlpha * parentAlpha);
                     Fill.crect(x, y, width, height);
@@ -1550,11 +1809,26 @@ public class PlacementFragment{
             public boolean touchDown(InputEvent event, float x, float y, int pointer, KeyCode button){
                 if(button == KeyCode.mouseLeft && pointer == 0 && interactive.get()){
                     PlacementFragment frag = ui != null && ui.hudfrag != null ? ui.hudfrag.blockfrag : null;
-                    if(frag != null){
-                        frag.setPendingStampClick(onClick);
+                    if(frag != null && frag.topTable != null && row.isDescendantOf(frag.topTable)){
+                        frag.setPendingStickerClick(onClick);
+                    }else if(ui != null && ui.sidebarfrag != null && ui.sidebarfrag.isInStickersList(row)){
+                        ui.sidebarfrag.setPendingStickerClick(onClick);
+                    }else{
+                        directPressed[0] = true;
+                        return true;
                     }
                 }
                 return false;
+            }
+
+            @Override
+            public void touchUp(InputEvent event, float x, float y, int pointer, KeyCode button){
+                if(directPressed[0] && button == KeyCode.mouseLeft && pointer == 0){
+                    directPressed[0] = false;
+                    if(interactive.get() && x >= 0f && y >= 0f && x <= row.getWidth() && y <= row.getHeight()){
+                        onClick.run();
+                    }
+                }
             }
         });
 
@@ -1582,14 +1856,15 @@ public class PlacementFragment{
             }
         };
 
-        Table row = addStampActionRow(
+        Table row = addStickerActionRow(
             parent,
             () -> {
                 PlacementFragment frag = ui != null && ui.hudfrag != null ? ui.hudfrag.blockfrag : null;
                 Building ctrl = controllerProv.get();
                 Team team = player != null ? player.team() : null;
-                return frag != null && frag.lockedTarget() != null && !frag.isLockedLost()
-                    && canFocusProcessor(ctrl, team, ForkQoL.enemyHoverInfo);
+                boolean activeTarget = (frag != null && frag.lockedTarget() != null && !frag.isLockedLost())
+                    || (ForkQoL.isLeftSidebarActive() && ui != null && ui.sidebarfrag != null && ui.sidebarfrag.hasAnyActiveWatchlistTarget());
+                return activeTarget && canFocusProcessor(ctrl, team, ForkQoL.enemyHoverInfo);
             },
             () -> {
                 PlacementFragment frag = ui != null && ui.hudfrag != null ? ui.hudfrag.blockfrag : null;

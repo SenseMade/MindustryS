@@ -93,7 +93,7 @@ public class Build{
 
         //repair derelict tile
         if(tile.team() == Team.derelict && team != Team.derelict && tile.block == result && tile.build != null && tile.block.allowDerelictRepair && state.rules.derelictRepair){
-            tile.build.rotation = rotation;
+            tile.build.rotation = Mathf.mod(rotation, 4);
             tile.build.changeTeam(team);
             tile.build.enabled = true;
             if(tile.build.power != null){
@@ -182,7 +182,8 @@ public class Build{
     /** @return whether a tile can be placed at this location by this team. Ignores units at this location. */
     public static boolean validPlaceIgnoreUnits(Block type, Team team, int x, int y, int rotation, boolean checkVisible, boolean checkCoreRadius){
         //the wave team can build whatever they want as long as it's visible - banned blocks are not applicable
-        if(type == null || (!state.rules.editor && (checkVisible && (!type.environmentBuildable() || (!type.isPlaceable() && !(state.rules.waves && team == state.rules.waveTeam && type.isVisible())))))){
+        boolean sandboxHidden = mindustry.core.ForkQoL.isHiddenSandboxBlock(type);
+        if(type == null || (!state.rules.editor && (checkVisible && ((!type.environmentBuildable() && !sandboxHidden) || (!type.isPlaceable() && !(state.rules.waves && team == state.rules.waveTeam && type.isVisible())))))){
             return false;
         }
 

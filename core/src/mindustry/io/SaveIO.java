@@ -6,6 +6,7 @@ import arc.struct.*;
 import arc.util.*;
 import arc.util.io.*;
 import mindustry.*;
+import mindustry.game.*;
 import mindustry.game.EventType.*;
 import mindustry.io.versions.*;
 import mindustry.world.*;
@@ -133,6 +134,45 @@ public class SaveIO{
             ver.write(stream, options);
         }catch(Throwable e){
             throw new RuntimeException(e);
+        }
+    }
+
+    /** Copies a save file while stripping its campaign sector binding in the meta header. */
+    public static void copyWithStrippedSector(Fi source, Fi dest) throws IOException{
+        try(
+            DataInputStream in = new DataInputStream(new InflaterInputStream(source.read(bufferSize)));
+            DataOutputStream out = new DataOutputStream(new FastDeflaterOutputStream(dest.write(false, bufferSize)))
+        ){
+            readHeader(in);
+            int version = in.readInt();
+            SaveVersion ver = versions.get(version);
+            if(ver == null) throw new IOException("Unknown save version: " + version);
+
+            in.readInt(); //meta region byte length
+            StringMap map = ver.readStringMap(in);
+            Rules rules = JsonIO.read(Rules.class, map.get("rules", "{}"));
+            if(rules != null){
+                rules.sector = null;
+                map.put("rules", JsonIO.write(rules));
+            }
+            map.put("sectorPreset", "");
+
+            ByteArrayOutputStream metaBuf = new ByteArrayOutputStream();
+            try(DataOutputStream metaOut = new DataOutputStream(metaBuf)){
+                ver.writeStringMap(metaOut, map);
+            }
+            byte[] metaBytes = metaBuf.toByteArray();
+
+            out.write(header);
+            out.writeInt(version);
+            out.writeInt(metaBytes.length);
+            out.write(metaBytes);
+
+            byte[] buf = new byte[bufferSize];
+            int read;
+            while((read = in.read(buf)) != -1){
+                out.write(buf, 0, read);
+            }
         }
     }
 

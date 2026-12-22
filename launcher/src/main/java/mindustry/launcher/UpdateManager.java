@@ -5,7 +5,9 @@ import java.net.*;
 import java.nio.charset.*;
 import java.nio.file.*;
 import java.security.*;
+import java.text.*;
 import java.util.*;
+import java.util.jar.*;
 
 /**
  * Resolves local cached builds or checks GitHub Releases for newer Mindustry Multi-Core JARs
@@ -114,6 +116,72 @@ public final class UpdateManager{
         }
     }
 
+    public static Path resolveLocalTestJar(LauncherConfig config, Path launcherDir) throws IOException{
+        return resolveLocalTestJar(config, launcherDir, readManifestFallbackJars());
+    }
+
+    static Path resolveLocalTestJar(LauncherConfig config, Path launcherDir, List<Path> manifestFallbacks) throws IOException{
+        if(config != null && config.localJarPath != null && !config.localJarPath.trim().isEmpty()){
+            Path custom = Paths.get(config.localJarPath.trim());
+            if(isGameJar(custom)) return custom;
+        }
+        if(launcherDir != null){
+            Path adjGeneric = launcherDir.resolve("Mindustry.jar");
+            if(isGameJar(adjGeneric)) return adjGeneric;
+
+            Path adjSteam = launcherDir.resolve("Mindustry-steam.jar");
+            if(isGameJar(adjSteam)) return adjSteam;
+
+            Path workspaceDeploy = launcherDir.resolve("..").resolve("..").resolve("desktop").resolve("build").resolve("libs").resolve("Mindustry.jar").normalize();
+            if(isGameJar(workspaceDeploy)) return workspaceDeploy;
+
+            Path workspaceRoot = launcherDir.resolve("desktop").resolve("build").resolve("libs").resolve("Mindustry.jar").normalize();
+            if(isGameJar(workspaceRoot)) return workspaceRoot;
+        }
+        if(manifestFallbacks != null){
+            for(Path fallback : manifestFallbacks){
+                if(isGameJar(fallback)) return fallback;
+            }
+        }
+        throw new IOException("No local Mindustry.jar found. Place Mindustry.jar next to the launcher or select it via Local JAR.");
+    }
+
+    private static List<Path> readManifestFallbackJars(){
+        List<Path> list = new ArrayList<>();
+        try{
+            URI loc = LocalTestLauncher.class.getProtectionDomain().getCodeSource().getLocation().toURI();
+            Path jarPath = Paths.get(loc);
+            if(Files.isRegularFile(jarPath)){
+                try(JarFile jf = new JarFile(jarPath.toFile())){
+                    Manifest manifest = jf.getManifest();
+                    if(manifest != null){
+                        Attributes attrs = manifest.getMainAttributes();
+                        String deployJar = attrs.getValue("Local-Deploy-Jar");
+                        if(deployJar != null && !deployJar.trim().isEmpty()){
+                            list.add(Paths.get(deployJar.trim()));
+                        }
+                        String buildJar = attrs.getValue("Local-Build-Jar");
+                        if(buildJar != null && !buildJar.trim().isEmpty()){
+                            list.add(Paths.get(buildJar.trim()));
+                        }
+                    }
+                }
+            }
+        }catch(Exception ignored){
+        }
+        return list;
+    }
+
+    public static String formatJarTimestamp(Path jar){
+        if(jar == null) return "";
+        try{
+            long millis = Files.getLastModifiedTime(jar).toMillis();
+            return new SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.ROOT).format(new Date(millis));
+        }catch(IOException e){
+            return "";
+        }
+    }
+
     static Path findLocalFallbackJar(LauncherConfig config, Path dataDir, Path launcherDir){
         if(config.localJarPath != null && !config.localJarPath.trim().isEmpty()){
             Path custom = Paths.get(config.localJarPath.trim());
@@ -136,9 +204,11 @@ public final class UpdateManager{
     }
 
     private static boolean isGameJar(Path path){
-        return path != null
-            && Files.isRegularFile(path)
-            && !"Mindustry-MultiCore-Launcher.jar".equalsIgnoreCase(path.getFileName().toString());
+        if(path == null || !Files.isRegularFile(path)) return false;
+        String name = path.getFileName().toString();
+        return !"Mindustry-MultiCore-Launcher.jar".equalsIgnoreCase(name)
+            && !"MindustryS-Launcher.jar".equalsIgnoreCase(name)
+            && !"MindustryS-LocalTest-Launcher.jar".equalsIgnoreCase(name);
     }
 
     private static void notify(ProgressListener listener, String status, long read, long total){

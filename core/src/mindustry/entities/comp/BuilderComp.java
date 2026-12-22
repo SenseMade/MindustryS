@@ -165,7 +165,7 @@ abstract class BuilderComp implements Posc, Statusc, Teamc, Rotc{
                 Vars.control.sound.loop(Sounds.loopBuild, tile, 1.3f);
             }
 
-            boolean allowBuildCurrent = current.block != null && (state.isEditor() || (state.rules.waves && team == state.rules.waveTeam && current.block.isVisible()) || (current.block.unlockedNowHost() && current.block.environmentBuildable() && current.block.isPlaceable()));
+            boolean allowBuildCurrent = current.block != null && (state.isEditor() || (state.rules.waves && team == state.rules.waveTeam && current.block.isVisible()) || mindustry.core.ForkQoL.isHiddenSandboxBlock(current.block) || (current.block.unlockedNowHost() && current.block.environmentBuildable() && current.block.isPlaceable()));
 
             if(!(tile.build instanceof ConstructBuild cb)){
                 if(!current.initialized && !current.breaking && Build.validPlaceIgnoreUnits(current.block, team, current.x, current.y, current.rotation, true, true) && allowBuildCurrent){

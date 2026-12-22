@@ -89,13 +89,23 @@ public class Logic implements ApplicationListener{
                 //fresh map has no sector info
                 if(!e.isMap){
                     SectorInfo info = state.rules.sector.info;
-                    info.write();
+                    if(SnapshotManager.isRewinding()){
+                        // Snapshot .msav is the source of truth on rewind: sync sector.info FROM rewound state
+                        // instead of overwriting state.wave / rules / core items from stale sector.info.
+                        info.prepare(state.rules.sector);
+                        info.hasCore = state.rules.defaultTeam.core() != null;
+                        info.wasCaptured = !state.rules.waves && !state.rules.attackMode;
+                        state.getSector().planet.applyRules(state.rules);
+                        state.rules.sector.saveInfo();
+                    }else{
+                        info.write();
 
-                    state.getSector().planet.applyRules(state.rules);
+                        state.getSector().planet.applyRules(state.rules);
 
-                    info.hasCore = true;
+                        info.hasCore = true;
 
-                    state.rules.sector.saveInfo();
+                        state.rules.sector.saveInfo();
+                    }
                 }
             }
         });
@@ -448,7 +458,26 @@ public class Logic implements ApplicationListener{
     public static void gameOver(Team winner){
         state.stats.wavesLasted = state.wave;
         state.won = player.team() == winner;
-        Time.run(60f * 3f, () -> ui.restart.show(winner));
+        boolean isClient = net != null && net.client();
+        if(!headless && ForkQoL.shouldSuppressGameOverDialog(isClient, state.won, state.isEditor())){
+            Time.run(60f * 3f, () -> {
+                boolean stillClient = net != null && net.client();
+                if(state.isGame() && state.gameOver && ForkQoL.shouldSuppressGameOverDialog(stillClient, state.won, state.isEditor())){
+                    state.afterGameOver = true;
+                    if(!stillClient){
+                        state.set(State.paused);
+                    }
+                    Events.fire(state.won ? new WinEvent() : new LoseEvent());
+                    if(ui != null && ui.sidebarfrag != null && ForkQoL.isLeftSidebarActive()){
+                        String sectorName = state.isCampaign() && state.getSector() != null ? state.getSector().name() : null;
+                        String pvpWinner = state.rules.pvp && winner != null ? winner.coloredName() : null;
+                        ui.sidebarfrag.alerts.recordGameOver(sectorName, stillClient, state.won, pvpWinner);
+                    }
+                }
+            });
+        }else{
+            Time.run(60f * 3f, () -> ui.restart.show(winner));
+        }
         netClient.setQuiet();
     }
 

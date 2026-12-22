@@ -16,6 +16,7 @@ import arc.scene.utils.*;
 import arc.struct.*;
 import arc.util.*;
 import mindustry.ctype.*;
+import mindustry.core.*;
 import mindustry.game.*;
 import mindustry.gen.*;
 import mindustry.graphics.*;
@@ -169,6 +170,7 @@ public class SchematicsDialog extends BaseDialog{
                                     }else{
                                         ui.showConfirm("@confirm", "@schematic.delete.confirm", () -> {
                                             schematics.remove(s);
+                                            notifySidebarSchematicsChanged();
                                             rebuildPane.run();
                                         });
                                     }
@@ -239,6 +241,7 @@ public class SchematicsDialog extends BaseDialog{
                         setup();
                         ui.showInfoFade("@schematic.saved");
                         checkTags(s);
+                        notifySidebarSchematicsChanged();
                         showInfo(s);
                     }catch(Throwable e){
                         ui.showException(e);
@@ -256,6 +259,7 @@ public class SchematicsDialog extends BaseDialog{
                             s.removeSteamID();
                             schematics.add(s);
                             checkTags(s);
+                            notifySidebarSchematicsChanged();
                             last = s;
                         }catch(Exception e){
                             ui.showException(e);
@@ -288,6 +292,7 @@ public class SchematicsDialog extends BaseDialog{
             s.removeSteamID();
             schematics.add(s);
             checkTags(s);
+            notifySidebarSchematicsChanged();
 
             setup();
             showInfo(s);
@@ -349,6 +354,7 @@ public class SchematicsDialog extends BaseDialog{
                 s.tags.put("description", descField.getText());
                 s.save();
                 hide();
+                notifySidebarSchematicsChanged();
                 rebuildPane.run();
             };
 
@@ -393,6 +399,18 @@ public class SchematicsDialog extends BaseDialog{
         }
     }
 
+    public Seq<String> getAllTags(){
+        checkTags();
+        checkedTags = true;
+        return tags;
+    }
+
+    private void notifySidebarSchematicsChanged(){
+        if(ui != null && ui.sidebarfrag != null){
+            ui.sidebarfrag.onSchematicTagsChanged();
+        }
+    }
+
     void tagsChanged(){
         rebuildTags.run();
         if(selectedTags.any()){
@@ -400,6 +418,7 @@ public class SchematicsDialog extends BaseDialog{
         }
 
         Core.settings.putJson("schematic-tags", String.class, tags);
+        notifySidebarSchematicsChanged();
     }
 
     void addTag(Schematic s, String tag){
@@ -540,6 +559,14 @@ public class SchematicsDialog extends BaseDialog{
                         n.table(b -> {
                             b.margin(2);
 
+                            //toggle sidebar rail pin
+                            b.button(Icon.list, Styles.emptyi, () -> {
+                                ForkQoL.toggleSidebarSchematicTag(tag);
+                                notifySidebarSchematicsChanged();
+                            }).size(si)
+                                .update(btn -> btn.getImage().setColor(ForkQoL.isSidebarSchematicTag(tag) ? Pal.accent : Color.lightGray))
+                                .tooltip(t -> t.label(() -> ForkQoL.isSidebarSchematicTag(tag) ? "Remove from Sidebar Rail" : "Show in Sidebar Rail").style(Styles.outlineLabel)).row();
+
                             //rename tag
                             b.button(Icon.pencil, Styles.emptyi, () -> {
                                 ui.showTextInput("@schematic.renametag", "@name", tag, result -> {
@@ -557,6 +584,7 @@ public class SchematicsDialog extends BaseDialog{
                                         }
                                         selectedTags.replace(tag, result);
                                         tags.replace(tag, result);
+                                        ForkQoL.renameSidebarSchematicTag(tag, result);
                                         tagsChanged();
                                         rebuild[0].run();
                                     }
@@ -573,6 +601,7 @@ public class SchematicsDialog extends BaseDialog{
                                     }
                                     selectedTags.remove(tag);
                                     tags.remove(tag);
+                                    ForkQoL.removeSidebarSchematicTag(tag);
                                     tagsChanged();
                                     rebuildPane.run();
                                     rebuild[0].run();

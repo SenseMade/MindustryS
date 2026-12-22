@@ -5,7 +5,7 @@
 *A high-performance, quality-of-life desktop fork of Mindustry v8 — built for smoother late-game megabases and everyday play.*
 
 [![Release](https://img.shields.io/github/v/release/SenseMade/MindustryS?include_prereleases&label=Release)](https://github.com/SenseMade/MindustryS/releases)
-![Mindustry Version](https://img.shields.io/badge/Mindustry-v8%20(160.8)-orange)
+![Mindustry Version](https://img.shields.io/badge/Mindustry-v8%20(160.9)-orange)
 ![Java](https://img.shields.io/badge/Java-17%2B-blue)
 [![License](https://img.shields.io/badge/License-GPLv3-green)](LICENSE)
 
@@ -30,12 +30,25 @@ MindustryS is engineered to keep late-game sectors, massive waves, and dense fac
 
 Features built specifically for MindustryS to make inspecting, managing, and playing large games effortless:
 
-- **Info Card Stamping ("Stampify"):** Pin live telemetry for any building or unit — ally or visible enemy — right onto your HUD.
-  - Hold **Alt** (rebindable under **Controls → Fork QoL**) + **Left-Click** a building or unit to pick up its info card, then drag and drop it onto the HUD info box — or **Right-Click** while holding to quick-lock it in place.
-  - Click a stamped card anytime to **pan the camera to the building**, **spectate the unit**, or **jump straight to a unit's controlling logic processor**.
-  - If a stamped target disappears into fog of war or is destroyed, the card freezes in grayscale so you keep its last-known stats until you dismiss it.
-- **Balanced Spatial Audio & Desktop Window QoL:**
-  - **Balanced Spatial Audio** (**Settings → Sound**) scales sound falloff with camera zoom so distant action stays audible when zoomed out without blasting your ears up close, trims harsh center loudness, and smoothly compresses stacked ambient loops from drills, generators, and reactors.
+- **Slide-Out Left Command Sidebar:** A unified command rail housing **Chat**, **Watchers**, **Console**, **Stickers**, **Rewind**, and **Pinned Schematic Tags**.
+  - Opens smoothly on hover-dwell (with a **Pin** toggle), supports **mouse-wheel scrolling on the tool rail** to flip tabs/tags, and assigns **shortcuts `#1–#10`** under **Controls → MindustryS**.
+  - Press **Enter** to focus the active tab's input prompt (or jump straight to Chat), and the sidebar stays open after sending messages or returning from fullscreen dialogs.
+  - Includes an optional **Server Overlay Blocker** that catches intrusive left-side server overlays and routes them cleanly through Watchers.
+- **Active Watchers & Live Trackers:** Real-time alerts and live HUD trackers merged cleanly with Chat (with zero clutter — updated alerts flash in place without jumping around).
+  - Includes 6 configurable gameplay built-ins (**Core Under Attack** with instant trigger, **Power Deficit**, **Core Item Empty**, **Reactor Explosion**, **Blocks Destroyed**, and **Player Pings**), 2 system toggles (**Effect Dedup**, **Overlay Blocked**), and 4 optional starter example watchers (*Support Fleet*, *Low Silicon & Graphite*, *Thorium Meltdown*, *Griefer Watch*).
+  - Full-height rule editor with quick presets, multi-unit & multi-item metric chips, **`Always` live tracker mode**, per-watcher **Scale (`80%–140%`)**, **Default ON/OFF** vs. this-match override, optional auto-pause/snapshot (SP/Host), sound, flash, auto-pan, chat alerts, and smart clustering.
+- **Built-In Chat Translation:** Seamless multiplayer communication powered by a 36-language Mindustry game-term glossary.
+  - Click any incoming chat line (expanded or collapsed) to translate or toggle back to the original text, or enable optional **Auto-Translate** with a skip-language list.
+  - Compact **Send-Chat Translation** globe picker right above the chat bar — supports `/t` & `/a` prefixes, passes slash commands through untouched, and offers `/tr <lang> <msg>` for one-off messages.
+- **Snapshots, Rewind & Forced-Pause Game Over:** Automatic periodic snapshots plus instant manual snapshots (**`F7`**).
+  - Favorite snapshots (protected from auto-cleanup), rename them, or export them as standard saves right from the Sidebar.
+  - Replaces the intrusive vanilla Game Over popup with a clean **forced pause** so you can inspect the battlefield or rewind immediately.
+- **Stickers (Pinned Info Cards):** Pin live telemetry for any building or unit — ally or visible enemy — right onto your HUD and manage them from the **Stickers** sidebar tab.
+  - Hold **Alt** (rebindable under **Controls → MindustryS**) + **Left-Click** a building or unit to pick up its info card, then drag and drop it onto the HUD info box — or **Right-Click** while holding to quick-lock it in place.
+  - Click a sticker anytime to **pan to the building**, **spectate the unit** (with a crisp unit outline), or **jump straight to a unit's controlling logic processor**. Lost targets freeze in grayscale so you keep their last-known stats.
+- **Detailed Minimap & Map Thumbnails:** Three selectable quality modes — **Vanilla**, **Block Colors**, and **Detailed Sprites** — with crisp outlines, visible units, team-colored enemy stripes, and real-sprite map/save thumbnails.
+- **Audio Balancer & Desktop Window QoL:**
+  - **Audio Balancer** (**Settings → Sound**) provides zoom-aware spatial audio and per-category mixing with a live tuning dialog so distant action stays audible when zoomed out without blasting your ears up close.
   - **Mute In Background** silences music, sound effects, and ambient audio whenever you alt-tab while keeping UI cues active.
   - **Flash Taskbar On Win/Lose** (**Settings → Game**) flashes the taskbar icon orange when a match ends while the window is in the background.
 - **Logic Editor Autocomplete & Live Processor Inspector:**
@@ -53,11 +66,11 @@ Features built specifically for MindustryS to make inspecting, managing, and pla
 
 ## More Quality of Life
 
-Every QoL feature below can be toggled individually under **Settings → Fork QoL**, with a one-click reset back to vanilla defaults:
+Every QoL feature below can be toggled individually under **Settings → MindustryS**, with a one-click reset back to vanilla defaults:
 
-- **Combat & World Overlays:** Compact unit HP & shield bars, active status effect timers, carried item counts on units, ally & enemy turret range circles, enemy hover info & ranges (with team-colored names), building craft/factory progress bars, and aggregated floating damage & heal numbers (with configurable minimum threshold).
-- **HUD & Inspection:** Next-wave preview (unit breakdown, total HP, and boss indicator), core item net gain/loss rates with near-full tinting, building input item/payload progress bars, liquid volume & per-second flux bars, compact power HUD with net grid load %, numeric HP inside health bars, and a unit carried-item bar.
-- **Building & Camera:** Unlimited schematic size (with clean scaled previews), expanded min/max camera zoom multipliers, and an option to hide non-solid decorative blocks (**Settings → Graphics**).
+- **Combat & World Overlays:** Compact unit HP & shield bars, active status effect timers, carried item counts on units, ally & enemy turret range circles, hovered unit range circles, placement range previews, enemy hover info & ranges (with team-colored names), building craft/factory progress bars with time-remaining labels, and aggregated floating damage & heal numbers (with configurable minimum threshold).
+- **HUD & Inspection:** Compact wave HUD (active vs. next wave HP & unit breakdown, low-tier summary, and **Multi-Wave Skip**), core item HUD showing all unlocked planet items even at `0` with configurable **Columns (`2–10`)**, core item net gain/loss rates with near-full tinting, building input item/payload progress bars, liquid volume & per-second flux bars, compact power HUD with net grid load %, numeric HP inside health bars, a unit carried-item bar, plus the **`MDTS` version badge** and relocated `fps / ping` metrics next to the minimap.
+- **Building, Database & Camera:** Unlimited schematic size (with clean scaled previews), expanded min/max camera zoom multipliers, Core Database **Show Hidden Content** toggle with a sandbox **Environmental** category, and an option to hide non-solid decorative blocks (**Settings → Graphics**).
 
 ---
 
@@ -99,7 +112,7 @@ In heavy-base rendering (~2,600 visible blocks), MindustryS averages **~2.18 ms/
 
 ## Compatibility & Safety
 
-- **Vanilla Multiplayer & Saves:** Built on Mindustry v8 (**build 160.8**), so it joins standard v8 160.8 multiplayer servers and reads/writes standard saves.
+- **Vanilla Multiplayer & Saves:** Built on Mindustry v8 (**build 160.9**), so it joins standard v8 160.9 multiplayer servers and reads/writes standard saves.
 - **Steam Compatibility & Legality:** Steam mode uses your own locally installed Steam Mindustry libraries at runtime. **No Valve or Steamworks proprietary files are bundled or distributed** in this repository or its releases.
 - **Mod Compatibility:** MindustryS stores its mod enabled/disabled state separately from vanilla Steam settings so sharing a saves directory will not alter your vanilla mod list. Mods that replace core engine or renderer systems (such as MindustryX) are automatically disabled to prevent crashes.
 - **Pre-Release Notice:** MindustryS is currently in `v0.x` pre-release — **back up your saves** before testing new builds, and report any issues on [GitHub Issues](https://github.com/SenseMade/MindustryS/issues).

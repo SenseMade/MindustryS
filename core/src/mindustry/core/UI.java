@@ -43,6 +43,7 @@ public class UI implements ApplicationListener, Loadable{
     public HudFragment hudfrag;
     public ChatFragment chatfrag;
     public ConsoleFragment consolefrag;
+    public LeftSidebarFragment sidebarfrag;
     public MinimapFragment minimapfrag;
     public PlayerListFragment listfrag;
     public LoadingFragment loadfrag;
@@ -60,6 +61,8 @@ public class UI implements ApplicationListener, Loadable{
     public JoinDialog join;
     public HostDialog host;
     public PausedDialog paused;
+    public SnapshotsDialog snapshots;
+    public AudioBalancerDialog audioBalancer;
     public SettingsMenuDialog settings;
     public KeybindDialog controls;
     public MapEditorDialog editor;
@@ -86,13 +89,20 @@ public class UI implements ApplicationListener, Loadable{
 
     /** Maps popups to ids so that they can be removed or updated by id. */
     private final ObjectMap<String, Table> popups = new ObjectMap<>();
+    private final Seq<Table> activeInfoPopups = new Seq<>();
+    private boolean notifiedBlockedOverlayThisMatch = false;
     /** Maps labels to ids so that they can be removed or updated by id. */
     private final IntMap<WorldLabel> labels = new IntMap<>();
 
     public UI(){
         Events.on(ResetEvent.class, e -> {
             labels.clear();
+            for(int i = 0; i < activeInfoPopups.size; i++){
+                activeInfoPopups.get(i).remove();
+            }
+            activeInfoPopups.clear();
             popups.clear();
+            notifiedBlockedOverlayThisMatch = false;
         });
 
         Fonts.loadFonts();
@@ -116,6 +126,14 @@ public class UI implements ApplicationListener, Loadable{
         Fonts.outline.getData().markupEnabled = true;
         Fonts.def.getData().markupEnabled = true;
         Fonts.def.setOwnsTexture(false);
+        if(Fonts.small != null){
+            Fonts.small.getData().markupEnabled = true;
+            Fonts.small.setOwnsTexture(false);
+        }
+        if(Fonts.smallOutline != null){
+            Fonts.smallOutline.getData().markupEnabled = true;
+            Fonts.smallOutline.setOwnsTexture(false);
+        }
 
         Core.assets.getAll(Font.class, new Seq<>()).each(font -> font.setUseIntegerPositions(true));
         Core.scene = new Scene();
@@ -196,6 +214,7 @@ public class UI implements ApplicationListener, Loadable{
         listfrag = new PlayerListFragment();
         loadfrag = new LoadingFragment();
         consolefrag = new ConsoleFragment();
+        sidebarfrag = new LeftSidebarFragment();
         perffrag = new PerformanceFragment();
 
         picker = new ColorPicker();
@@ -212,6 +231,8 @@ public class UI implements ApplicationListener, Loadable{
         settings = new SettingsMenuDialog();
         host = new HostDialog();
         paused = new PausedDialog();
+        snapshots = new SnapshotsDialog();
+        audioBalancer = new AudioBalancerDialog();
         about = new AboutDialog();
         bans = new BansDialog();
         admins = new AdminsDialog();
@@ -239,6 +260,7 @@ public class UI implements ApplicationListener, Loadable{
         Core.scene.add(menuGroup);
         Core.scene.add(hudGroup);
 
+        sidebarfrag.build(hudGroup);
         hudfrag.build(hudGroup);
         menufrag.build(menuGroup);
         chatfrag.build(hudGroup);
@@ -418,28 +440,93 @@ public class UI implements ApplicationListener, Loadable{
         lastAnnouncement = table;
     }
 
+    public void clearServerOverlays(){
+        for(Table t : popups.values()){
+            if(t != null) t.remove();
+        }
+        popups.clear();
+        for(int i = 0; i < activeInfoPopups.size; i++){
+            activeInfoPopups.get(i).remove();
+        }
+        activeInfoPopups.clear();
+        if(hudfrag != null){
+            hudfrag.toggleHudText(false);
+        }
+        if(sidebarfrag != null){
+            sidebarfrag.clearServerOverlays();
+        }
+    }
+
+    public void notifyServerOverlayBlocked(String key, @Nullable String preview){
+        if(ForkQoL.isLeftSidebarActive() && sidebarfrag != null){
+            sidebarfrag.alerts.recordServerOverlayBlocked(key, preview);
+        }else if(!notifiedBlockedOverlayThisMatch){
+            notifiedBlockedOverlayThisMatch = true;
+            showInfoFade("Blocked server overlay (Settings > MindustryS)");
+        }
+    }
+
     /** Shows a label at some position on the screen. Does not fade. */
     public void showInfoPopup(@Nullable String info, @Nullable String id, float duration, int align, int top, int left, int bottom, int right){
         if(info == null){ // null info allows deletion of old popups provided they have ids
             var table = popups.remove(id);
-            if(table != null) table.remove();
+            if(table != null){
+                activeInfoPopups.remove(table, true);
+                table.remove();
+            }
+            if(sidebarfrag != null){
+                sidebarfrag.removeServerOverlay(id);
+            }
+            return;
+        }
+        if(ForkQoL.blockServerOverlays){
+            if(id != null){
+                var old = popups.remove(id);
+                if(old != null){
+                    activeInfoPopups.remove(old, true);
+                    old.remove();
+                }
+            }
+            if(sidebarfrag != null){
+                sidebarfrag.removeServerOverlay(id);
+            }
+            notifyServerOverlayBlocked(LeftSidebarFragment.serverOverlayKey(id, align, top, left, bottom, right), info);
+            return;
+        }
+        if(ForkQoL.isLeftSidebarActive() && sidebarfrag != null && LeftSidebarFragment.shouldCaptureServerOverlay(align, left)){
+            if(id != null){
+                var old = popups.remove(id);
+                if(old != null){
+                    activeInfoPopups.remove(old, true);
+                    old.remove();
+                }
+            }
+            sidebarfrag.putServerOverlay(info, id, duration, align, top, left, bottom, right);
             return;
         }
         Table table = new Table();
         if(id != null){
             Table old = popups.put(id, table);
-            if(old != null) old.remove();
+            if(old != null){
+                activeInfoPopups.remove(old, true);
+                old.remove();
+            }
         }
+        activeInfoPopups.add(table);
         table.setFillParent(true);
         table.touchable = Touchable.disabled;
         table.visible(() -> {
             if(state.isMenu()){
                 table.remove();
+                activeInfoPopups.remove(table, true);
                 if(id != null) popups.remove(id);
             }
             return ui.hudfrag.shown;
         });
-        table.actions(Actions.delay(duration), Actions.remove(), Actions.run(() -> { if(id != null) popups.remove(id); }));
+        table.actions(Actions.delay(duration), Actions.remove(), Actions.run(() -> {
+            activeInfoPopups.remove(table, true);
+            if(id != null) popups.remove(id);
+        }));
         table.align(align).table(Styles.black3, t -> t.margin(4).add(info).style(Styles.outlineLabel)).pad(top, left, bottom, right);
         Core.scene.add(table);
     }

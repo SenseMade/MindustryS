@@ -274,7 +274,9 @@ public class NetClient implements ApplicationListener{
     public static void sound(Sound sound, float volume, float pitch, float pan){
         if(sound == null || headless) return;
 
-        sound.play(Mathf.clamp(volume, 0, 8f) * Core.audio.sfxVolume, Mathf.clamp(pitch, 0f, 20f), pan, false, false);
+        float g = mindustry.audio.AudioBalancer.getRawSoundGain(sound);
+        if(g <= 0.0001f) return;
+        sound.play(Mathf.clamp(volume, 0, 8f) * Core.audio.sfxVolume * g, Mathf.clamp(pitch, 0f, 20f), pan, false, false);
     }
 
     @Remote(variants = Variant.both, unreliable = true, called = Loc.server)
@@ -702,6 +704,7 @@ public class NetClient implements ApplicationListener{
     private void finishConnecting(){
         state.set(State.playing);
         connecting = false;
+        quiet = false;
         ui.join.hide();
         net.setClientLoaded(true);
         Core.app.post(Call::connectConfirm);
@@ -737,6 +740,7 @@ public class NetClient implements ApplicationListener{
 
     /** Disconnects, causing no further changes or reset.*/
     public void disconnectNoReset(){
+        connecting = false;
         quiet = quietReset = true;
         net.disconnect();
     }

@@ -2254,10 +2254,13 @@ public class LExecutor{
             Sound sound = Sounds.getSound(id.numi());
             if(sound == null) sound = Sounds.none;
 
+            float g = mindustry.audio.AudioBalancer.getRawSoundGain(sound);
+            if(g <= 0.0001f) return;
+
             if(positional){
-                sound.at(World.unconv(x.numf()), World.unconv(y.numf()), pitch.numf(), Math.min(volume.numf(), 2f), limit.bool());
+                sound.at(World.unconv(x.numf()), World.unconv(y.numf()), pitch.numf(), Math.min(volume.numf(), 2f) * g, limit.bool());
             }else{
-                sound.play(Math.min(volume.numf() * Core.audio.sfxVolume, 2f), pitch.numf(), pan.numf(), false, limit.bool());
+                sound.play(Math.min(volume.numf() * Core.audio.sfxVolume, 2f) * g, pitch.numf(), pan.numf(), false, limit.bool());
             }
         }
     }

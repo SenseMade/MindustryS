@@ -68,6 +68,7 @@ public class PerformanceFragment{
                 for(PerfCounter counter : displayedCounters){
                     i.label(() -> counter.name() + ": " + Strings.fixed(counter.valueMs(), 1)).style(Styles.outlineLabel).color(color(counter)).with(l -> l.setFontScale(fscl)).row();
                 }
+                i.label(() -> "wait: " + Strings.fixed(waitValueMs(), 1)).style(Styles.outlineLabel).color(Color.lightGray).with(l -> l.setFontScale(fscl)).row();
 
                 i.add().height(30f).row();
 
@@ -179,6 +180,14 @@ public class PerformanceFragment{
         return index >= 0 && index < cachedTopFxLines.length ? cachedTopFxLines[index] : "-";
     }
 
+    public static float waitValueMs(){
+        float sum = 0f;
+        for(var counter : displayedCounters){
+            sum += counter.valueMs();
+        }
+        return Math.max(0f, frame.valueMs() - sum);
+    }
+
     static class PerfBar extends Element{
 
         @Override
@@ -188,7 +197,7 @@ public class PerformanceFragment{
             for(var counter : displayedCounters) sum += counter.valueMs();
             float total = Math.max(sum, frame.valueMs());
             float accumulator = 0f;
-            PerfCounter hoveredCounter = null;
+            String hoveredText = null;
 
             Draw.color(Color.darkGray);
             Fill.crect(x, y, width, height);
@@ -201,22 +210,28 @@ public class PerformanceFragment{
 
                 Fill.crect(rx, ry, rw, rh);
                 if(Rect.contains(rx, ry, rw, rh, mouse.x, mouse.y)){
-                    hoveredCounter = counter;
+                    hoveredText = Strings.insertSpaces(Strings.capitalize(counter.name())) + ": " + Strings.fixed(value, 1);
                 }
                 accumulator += value;
             }
+            if(hoveredText == null && total > sum){
+                float rx = x + accumulator / total * width;
+                float rw = width - (accumulator / total * width);
+                if(Rect.contains(rx, y, rw, height, mouse.x, mouse.y)){
+                    hoveredText = "Wait: " + Strings.fixed(Math.max(0f, total - sum), 1);
+                }
+            }
             Draw.color();
 
-            if(hoveredCounter != null){
+            if(hoveredText != null){
                 float offset = Scl.scl(30f);
-                String text = Strings.insertSpaces(Strings.capitalize(hoveredCounter.name())) + ": " + Strings.fixed(hoveredCounter.valueMs(), 1);
                 GlyphLayout layout = Pools.obtain(GlyphLayout.class, GlyphLayout::new);
-                layout.setText(Fonts.outline, text);
+                layout.setText(Fonts.outline, hoveredText);
                 Draw.color(0f, 0f, 0f, 0.5f);
                 float pad = Scl.scl(4f);
                 Fill.crect(mouse.x + offset - pad, mouse.y - offset - layout.height - pad, layout.width + pad*2f, layout.height + pad*2f);
                 Draw.color();
-                Fonts.outline.draw(text, mouse.x + offset, mouse.y - offset);
+                Fonts.outline.draw(hoveredText, mouse.x + offset, mouse.y - offset);
                 Pools.free(layout);
             }
         }

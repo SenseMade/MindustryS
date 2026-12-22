@@ -5,6 +5,7 @@ import arc.scene.ui.*;
 import arc.scene.ui.layout.*;
 import arc.util.*;
 import mindustry.*;
+import mindustry.core.*;
 import mindustry.editor.*;
 import mindustry.game.*;
 import mindustry.gen.*;
@@ -86,10 +87,15 @@ public class PausedDialog extends BaseDialog{
             cont.button("@back", Icon.left, this::hide).name("back");
             cont.button("@settings", Icon.settings, ui.settings::show).name("settings");
 
-            if(!state.isCampaign() && !state.isEditor()){
+            if(!state.isEditor()){
                 cont.row();
                 cont.button("@savegame", Icon.save, save::show);
-                cont.button("@loadgame", Icon.upload, load::show).disabled(b -> net.active());
+                cont.button("@loadgame", Icon.upload, load::show);
+                cont.row();
+                cont.button("@snapshots", SnapshotsDialog.getRewindIcon(), () -> {
+                    hide();
+                    ui.snapshots.show();
+                }).colspan(2).width(dw * 2 + 10f).disabled(b -> net.client()).visible(() -> ForkQoL.autoSnapshots);
             }
 
             cont.row();
@@ -126,17 +132,11 @@ public class PausedDialog extends BaseDialog{
 
                 cont.row();
 
-                cont.buttonRow("@load", Icon.download, () -> {
-                    if(net.active()){
-                        ui.database.show();
-                    }else{
-                        load.show();
-                    }
-                }).update(t -> {
-                    Image image = (Image)t.getChildren().first();
-                    image.setDrawable(net.active() ? Icon.book : Icon.download);
-                    t.setText(net.active() ? "@database" : "@load");
-                });
+                cont.buttonRow("@load", Icon.download, load::show);
+                cont.buttonRow("@snapshots", SnapshotsDialog.getRewindIcon(), () -> {
+                    hide();
+                    ui.snapshots.show();
+                }).disabled(b -> net.client()).visible(() -> ForkQoL.autoSnapshots);
             }else if(state.isCampaign()){
                 cont.buttonRow("@research", Icon.tree, ui.research::show);
 
@@ -146,6 +146,16 @@ public class PausedDialog extends BaseDialog{
                     hide();
                     ui.planet.show();
                 });
+
+                cont.row();
+
+                cont.buttonRow("@save", Icon.save, save::show);
+                cont.buttonRow("@load", Icon.download, load::show);
+                cont.row();
+                cont.buttonRow("@snapshots", SnapshotsDialog.getRewindIcon(), () -> {
+                    hide();
+                    ui.snapshots.show();
+                }).disabled(b -> net.client()).visible(() -> ForkQoL.autoSnapshots);
             }else{
                 cont.row();
             }

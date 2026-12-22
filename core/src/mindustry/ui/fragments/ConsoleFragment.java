@@ -12,6 +12,7 @@ import arc.scene.ui.TextField.*;
 import arc.scene.ui.layout.*;
 import arc.struct.*;
 import arc.util.*;
+import mindustry.core.*;
 import mindustry.game.EventType.*;
 import mindustry.gen.*;
 import mindustry.input.*;
@@ -40,6 +41,7 @@ public class ConsoleFragment extends Table{
         font = Fonts.def;
 
         visible(() -> {
+            if(ForkQoL.isLeftSidebarActive()) return false;
             if(input.keyTap(Binding.console) && (settings.getBool("console") || shown) && (scene.getKeyboardFocus() == chatfield || !(scene.getKeyboardFocus() instanceof TextField)) && !ui.chatfrag.shown()){
                 shown = !shown;
                 if(shown && !open && settings.getBool("console")){
@@ -61,6 +63,7 @@ public class ConsoleFragment extends Table{
         });
 
         update(() -> {
+            if(ForkQoL.isLeftSidebarActive()) return;
             if(input.keyTap(Binding.chat) && settings.getBool("console") && (scene.getKeyboardFocus() == chatfield || !(scene.getKeyboardFocus() instanceof TextField))){
                 toggle();
             }
@@ -92,6 +95,9 @@ public class ConsoleFragment extends Table{
         messages.clear();
         history.clear();
         history.insert(0, "");
+        if(ui != null && ui.sidebarfrag != null){
+            ui.sidebarfrag.onConsoleChanged();
+        }
     }
 
     private void setup(){
@@ -144,6 +150,7 @@ public class ConsoleFragment extends Table{
 
     @Override
     public void draw(){
+        if(ForkQoL.isLeftSidebarActive()) return;
         float opacity = 1f;
         float textWidth = graphics.getWidth() - offsetx*2f;
 
@@ -228,11 +235,19 @@ public class ConsoleFragment extends Table{
     }
 
     public void close(){
+        if(ForkQoL.isLeftSidebarActive() && ui != null && ui.sidebarfrag != null){
+            ui.sidebarfrag.closeConsole();
+            return;
+        }
         shown = false;
         open = false;
     }
 
     public void toggle(){
+        if(ForkQoL.isLeftSidebarActive() && ui != null && ui.sidebarfrag != null){
+            ui.sidebarfrag.toggleConsoleInput();
+            return;
+        }
 
         if(!open){
             Events.fire(Trigger.openConsole);
@@ -248,6 +263,10 @@ public class ConsoleFragment extends Table{
     }
 
     public void hide(){
+        if(ForkQoL.isLeftSidebarActive() && ui != null && ui.sidebarfrag != null){
+            ui.sidebarfrag.closeConsole();
+            return;
+        }
         scene.setKeyboardFocus(null);
         open = false;
         clearChatInput();
@@ -265,14 +284,52 @@ public class ConsoleFragment extends Table{
     }
 
     public boolean open(){
+        if(ForkQoL.isLeftSidebarActive() && ui != null && ui.sidebarfrag != null){
+            return ui.sidebarfrag.isConsoleFocused();
+        }
         return open;
     }
 
     public boolean shown(){
+        if(ForkQoL.isLeftSidebarActive() && ui != null && ui.sidebarfrag != null){
+            return ui.sidebarfrag.isConsoleOpen();
+        }
         return shown;
+    }
+
+    public Seq<String> getMessages(){
+        return messages;
+    }
+
+    public String historyPrev(String currentText){
+        if(historyPos < history.size - 1){
+            if(historyPos == 0) history.set(0, currentText == null ? "" : currentText);
+            historyPos++;
+        }
+        return history.get(historyPos);
+    }
+
+    public String historyNext(){
+        if(historyPos > 0){
+            historyPos--;
+        }
+        return history.get(historyPos);
+    }
+
+    public void resetHistoryNav(){
+        historyPos = 0;
+        history.set(0, "");
+    }
+
+    public void submitExternalCommand(String rawCmd){
+        chatfield.setText(rawCmd == null ? "" : rawCmd);
+        sendMessage();
     }
 
     public void addMessage(String message){
         messages.insert(0, message);
+        if(ui != null && ui.sidebarfrag != null){
+            ui.sidebarfrag.onConsoleChanged();
+        }
     }
 }

@@ -43,7 +43,7 @@ public class ContentInfoDialog extends BaseDialog{
         var statMap = stats.toMap();
 
         table.table(title1 -> {
-            title1.image(content.uiIcon).size(iconXLarge).scaling(Scaling.fit);
+            title1.image(content.uiIcon != null && content.uiIcon.found() ? new arc.scene.style.TextureRegionDrawable(content.uiIcon) : Icon.none).size(iconXLarge).scaling(Scaling.fit);
             title1.add("[accent]" + content.localizedName + (settings.getBool("console") ? "\n[gray]" + content.name : "")).padLeft(5);
         });
 
@@ -100,7 +100,7 @@ public class ContentInfoDialog extends BaseDialog{
         }
 
         if(content.details != null){
-            table.add("[gray]" + (content.unlocked() || !content.hideDetails ? UI.formatIcons(content.details) : Iconc.lock + " " + Core.bundle.get("unlock.incampaign"))).pad(6).padTop(20).width(400f).wrap().fillX();
+            table.add("[gray]" + (content.unlocked() || !content.hideDetails || mindustry.core.ForkQoL.showHiddenContent ? UI.formatIcons(content.details) : Iconc.lock + " " + Core.bundle.get("unlock.incampaign"))).pad(6).padTop(20).width(400f).wrap().fillX();
             table.row();
         }
 

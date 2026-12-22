@@ -12,11 +12,16 @@ import arc.struct.*;
 import arc.util.*;
 import mindustry.*;
 import mindustry.content.*;
+import mindustry.core.*;
 import mindustry.ctype.*;
 import mindustry.gen.*;
 import mindustry.graphics.*;
 import mindustry.type.*;
 import mindustry.ui.*;
+import mindustry.world.*;
+import mindustry.world.blocks.*;
+import mindustry.world.blocks.environment.*;
+import mindustry.world.meta.*;
 
 import java.util.*;
 
@@ -59,6 +64,25 @@ public class DatabaseDialog extends BaseDialog{
             s.image(Icon.zoom).padRight(8);
             search = s.field(null, text -> rebuild()).growX().get();
             search.setMessageText("@players.search");
+
+            ImageButton.ImageButtonStyle hiddenStyle = new ImageButton.ImageButtonStyle(Styles.clearNoneTogglei);
+            hiddenStyle.imageUpColor = Color.lightGray;
+            hiddenStyle.imageOverColor = Color.white;
+            hiddenStyle.imageCheckedColor = Pal.accent;
+
+            ImageButton hiddenBtn = new ImageButton(hiddenStyle);
+            hiddenBtn.clicked(() -> {
+                ForkQoL.setShowHiddenContent(!ForkQoL.showHiddenContent);
+                rebuild();
+            });
+            hiddenBtn.update(() -> {
+                boolean on = ForkQoL.showHiddenContent;
+                hiddenBtn.setChecked(on);
+                hiddenBtn.getStyle().imageUp = on ? Icon.eyeSmall : Icon.eyeOffSmall;
+            });
+            hiddenBtn.addListener(new Tooltip(t -> t.background(Tex.button).label(() ->
+                bundle.get(ForkQoL.showHiddenContent ? "database.showhidden.on" : "database.showhidden.off"))));
+            s.add(hiddenBtn).size(42f).padLeft(6f);
         }).fillX().padBottom(4).row();
 
         cont.pane(all).scrollX(false);
@@ -80,15 +104,46 @@ public class DatabaseDialog extends BaseDialog{
         }
     }
 
+    public static boolean isEnvironmentDatabaseBlock(@Nullable UnlockableContent u){
+        if(!(u instanceof Block b)) return false;
+        return ForkQoL.isEnvironmentBlock(b)
+            || (b.buildVisibility == BuildVisibility.hidden && !b.hasBuilding());
+    }
+
+    public static boolean isDatabaseSupported(@Nullable UnlockableContent u){
+        return u != null && !(u instanceof Planet) && !(u instanceof ConstructBlock);
+    }
+
+    public static String resolveDatabaseTag(UnlockableContent u){
+        if(isEnvironmentDatabaseBlock(u)){
+            return "environment";
+        }
+        return u.databaseTag == null ? "default" : u.databaseTag;
+    }
+
+    public static boolean shouldIncludeInDatabase(@Nullable UnlockableContent u, UnlockableContent activeTab, String lowerQuery, boolean showHidden){
+        if(!isDatabaseSupported(u)) return false;
+        if(!showHidden && (u.isHidden() || u.hideDatabase)) return false;
+        boolean tabMatch = activeTab == Planets.sun
+            || u.allDatabaseTabs
+            || u.databaseTabs.contains(activeTab)
+            || (showHidden && u.databaseTabs.isEmpty());
+        if(!tabMatch) return false;
+        if(lowerQuery == null || lowerQuery.isEmpty()) return true;
+        String loc = u.localizedName != null ? u.localizedName.toLowerCase(Locale.ROOT) : "";
+        String internal = u.name != null ? u.name.toLowerCase(Locale.ROOT) : "";
+        return loc.contains(lowerQuery) || internal.contains(lowerQuery);
+    }
+
     void sortContents(){
         Seq<Content>[] allContent = Vars.content.getContentMap();
         sortedContents.clear();
         for(var contents : allContent){
             for(var content : contents){
-                if(content instanceof UnlockableContent u){
+                if(content instanceof UnlockableContent u && isDatabaseSupported(u)){
                     //some mods don't initialize these properly
                     String cat = u.databaseCategory == null ? u.getContentType().name() : u.databaseCategory;
-                    String tag = u.databaseTag == null ? "default" : u.databaseTag;
+                    String tag = resolveDatabaseTag(u);
 
                     var categoryContents = sortedContents.get(cat, new OrderedMap<>());
                     var taggedContents = categoryContents.get(tag, new Seq<>());
@@ -97,6 +152,11 @@ public class DatabaseDialog extends BaseDialog{
                     sortedContents.put(cat, categoryContents);
                 }
             }
+        }
+        OrderedMap<String, Seq<UnlockableContent>> blockCat = sortedContents.get("block");
+        if(blockCat != null && blockCat.containsKey("environment")){
+            Seq<UnlockableContent> env = blockCat.remove("environment");
+            blockCat.put("environment", env);
         }
     }
 
@@ -133,9 +193,7 @@ public class DatabaseDialog extends BaseDialog{
             for(int j = 0; j < categoryContents.size; j++){
                 String tagName = categoryContents.orderedKeys().get(j);
                 Seq<UnlockableContent> array = categoryContents.get(tagName).select(u ->
-                !u.isHidden() && !u.hideDatabase &&
-                (tab == Planets.sun || u.allDatabaseTabs || u.databaseTabs.contains(tab)) &&
-                (text.isEmpty() || u.localizedName.toLowerCase(Locale.ROOT).contains(text))).as();
+                shouldIncludeInDatabase(u, tab, text, ForkQoL.showHiddenContent)).as();
                 if(array.isEmpty()) continue;
 
                 hasResult = true;
@@ -177,7 +235,8 @@ public class DatabaseDialog extends BaseDialog{
                         int count = 0;
 
                         for(var unlock : array){
-                            Image image = unlocked(unlock) ? new Image(new TextureRegionDrawable(unlock.uiIcon), mobile ? Color.white : Color.lightGray).setScaling(Scaling.fit) : new Image(Icon.lock, Pal.gray);
+                            Drawable iconDrawable = (unlock.uiIcon != null && unlock.uiIcon.found()) ? new TextureRegionDrawable(unlock.uiIcon) : Icon.none;
+                            Image image = unlocked(unlock) ? new Image(iconDrawable, mobile ? Color.white : Color.lightGray).setScaling(Scaling.fit) : new Image(Icon.lock, Pal.gray);
 
                             //banned cross and patched icon
                             list.stack(image, new Stack(){{
@@ -212,7 +271,9 @@ public class DatabaseDialog extends BaseDialog{
                                         ui.content.show(unlock);
                                     }
                                 });
-                                image.addListener(new Tooltip(t -> t.background(Tex.button).add(unlock.localizedName + (settings.getBool("console") ? "\n[gray]" + unlock.name : ""))));
+                                boolean isHiddenEntry = ForkQoL.showHiddenContent && (unlock.isHidden() || unlock.hideDatabase);
+                                String hiddenSuffix = isHiddenEntry ? "\n[lightgray]" + bundle.get("database.hidden.tag") : "";
+                                image.addListener(new Tooltip(t -> t.background(Tex.button).add(unlock.localizedName + (settings.getBool("console") ? "\n[gray]" + unlock.name : "") + hiddenSuffix)));
                             }
 
                             if((++count) % cols == 0){
@@ -241,6 +302,6 @@ public class DatabaseDialog extends BaseDialog{
     }
 
     boolean unlocked(UnlockableContent content){
-        return (!Vars.state.isCampaign() && !Vars.state.isMenu()) || content.unlocked();
+        return ForkQoL.showHiddenContent || (!Vars.state.isCampaign() && !Vars.state.isMenu()) || content.unlocked();
     }
 }

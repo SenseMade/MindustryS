@@ -6,6 +6,7 @@ import arc.graphics.*;
 import arc.graphics.g2d.*;
 import arc.input.*;
 import arc.math.*;
+import arc.math.geom.*;
 import arc.scene.*;
 import arc.scene.actions.*;
 import arc.scene.event.*;
@@ -15,6 +16,7 @@ import arc.scene.ui.ImageButton.*;
 import arc.scene.ui.layout.*;
 import arc.struct.*;
 import arc.util.*;
+import arc.util.pooling.*;
 import mindustry.*;
 import mindustry.annotations.Annotations.*;
 import mindustry.content.*;
@@ -56,6 +58,20 @@ public class HudFragment{
 
     private Seq<Block> blocksOut = new Seq<>();
     private Table hudLabel;
+    private Table wavesMainTable;
+    private Table statusBarTable;
+    private @Nullable Cell<ImageButton> skipBtnCell;
+    private float currentStatusRightWidth = -1f;
+    private float pendingSmallerRightWidth = -1f;
+    private float rightWidthShrinkTimer = 0f;
+    private float lastAppliedRightWidth = -1f;
+    private boolean lastStatusHasRightText = true;
+    private boolean lastStatusCanSkip = true;
+    private float lastHudExtWidth = 0f;
+    private boolean lastHudStraightBottom = false;
+    private @Nullable ImageButtonStyle skipBtnStyle;
+    private @Nullable Drawable squareStatusBg;
+    private @Nullable Drawable squareSkipUp, squareSkipOver, squareSkipDown, squareSkipDisabled;
     private float coreAttackTime;
 
     private static ObjectSet<String> favoriteBlocks = new ObjectSet<>();
@@ -289,7 +305,7 @@ public class HudFragment{
             t.name = "paused";
             t.top().visible(() -> state.isPaused() && shown() && !netServer.isWaitingForPlayers() && !(mobile && Core.graphics.isPortrait())).touchable = Touchable.disabled;
             t.table(Styles.black6, top -> {
-                top.label(() -> state.gameOver && state.isCampaign() ? "@sector.curlost" : "@paused")
+                top.label(() -> state.gameOver ? (state.isCampaign() ? "@sector.curlost" : "@gameover.paused") : "@paused")
                 .style(Styles.outlineLabel).pad(8f);
                 top.spacerX(() -> sidePad + Core.scene.marginLeft - Core.scene.marginRight);
             }).height(pauseHeight).growX()
@@ -332,22 +348,104 @@ public class HudFragment{
             t.table(Styles.black6, top -> top.add("@waiting.players").style(Styles.outlineLabel).pad(18f));
         });
 
-        //minimap + position
+        //minimap + position (+ fps/ping to its left)
         parent.fill(t -> {
             t.name = "minimap/position";
-            t.visible(() -> Core.settings.getBool("minimap") && shown());
+            t.touchable = Touchable.childrenOnly;
+            t.visible(() -> shown() && (Core.settings.getBool("minimap") || Core.settings.getBool("fps")));
+            t.top().right();
+
+            boolean[] lastMinimap = {Core.settings.getBool("minimap")};
+
+            //fps display (left of minimap, left-aligned, buffered width to avoid shaking)
+            final Label[] perfLabels = new Label[5];
+            final Cell<Table> fpsCell = t.table(info -> {
+                info.name = "fps/ping";
+                info.touchable = Touchable.disabled;
+                info.top().left().margin(4f, 4f, 4f, 2f).visible(() -> Core.settings.getBool("fps") && shown());
+                IntFormat fps = new IntFormat("fps");
+                IntFormat ping = new IntFormat("ping");
+                IntFormat tps = new IntFormat("tps");
+                IntFormat mem = new IntFormat("memory");
+                IntFormat memnative = new IntFormat("memory2");
+
+                perfLabels[0] = info.label(Version::mdtsLabel).left().style(Styles.outlineLabel).color(Pal.accent).name("mdts-version").get();
+                info.row();
+
+                perfLabels[1] = info.label(() -> fps.get(Core.graphics.getFramesPerSecond())).left().style(Styles.outlineLabel).name("fps").get();
+                info.row();
+
+                if(android){
+                    perfLabels[2] = info.label(() -> memnative.get((int)(Core.app.getJavaHeap() / 1024 / 1024), (int)(Core.app.getNativeHeap() / 1024 / 1024))).left().style(Styles.outlineLabel).name("memory2").get();
+                }else{
+                    perfLabels[2] = info.label(() -> mem.get((int)(Core.app.getJavaHeap() / 1024 / 1024))).left().style(Styles.outlineLabel).name("memory").get();
+                }
+                info.row();
+
+                perfLabels[3] = info.label(() -> ping.get(netClient.getPing())).visible(net::client).left().style(Styles.outlineLabel).name("ping").get();
+                info.row();
+                perfLabels[4] = info.label(() -> tps.get(state.serverTps == -1 ? 60 : state.serverTps)).visible(net::client).left().style(Styles.outlineLabel).name("tps").get();
+                info.row();
+            }).top().left().width(60f).padRight(2f);
+
+            float[] perfWidth = {0f};
+            float[] perfBufState = {-1f, 0f};
+            float[] perfCheckTimer = {1f};
+            t.update(() -> {
+                boolean m = Core.settings.getBool("minimap");
+                if(m != lastMinimap[0]){
+                    lastMinimap[0] = m;
+                    t.invalidateHierarchy();
+                }
+                if(Core.settings.getBool("fps") && shown()){
+                    perfCheckTimer[0] += Time.delta / 60f;
+                    if(perfWidth[0] > 0f && perfCheckTimer[0] < 0.15f) return;
+                    float dt = perfCheckTimer[0];
+                    perfCheckTimer[0] = 0f;
+                    float maxLblW = 0f;
+                    for(int i = 0; i < perfLabels.length; i++){
+                        Label l = perfLabels[i];
+                        if(l != null && (i < 3 || net.client())){
+                            float pw = l.getPrefWidth();
+                            if(pw > maxLblW) maxLblW = pw;
+                        }
+                    }
+                    float scl = Math.max(0.01f, Scl.scl(1f));
+                    float maxLblUnscaled = maxLblW / scl;
+                    float nextW = stepBufferedWidth(perfWidth[0], maxLblUnscaled + 6f, 8f, 0f, 2.5f, dt, perfBufState);
+                    if(Math.abs(nextW - perfWidth[0]) > 0.5f){
+                        perfWidth[0] = nextW;
+                        fpsCell.width(nextW);
+                        t.invalidateHierarchy();
+                    }
+                }
+            });
+
+            Table minimapCol = new Table(){
+                @Override
+                public float getPrefWidth(){
+                    return Core.settings.getBool("minimap") ? super.getPrefWidth() : 0f;
+                }
+
+                @Override
+                public float getPrefHeight(){
+                    return Core.settings.getBool("minimap") ? super.getPrefHeight() : 0f;
+                }
+            };
+            minimapCol.top().right();
+            minimapCol.visible(() -> Core.settings.getBool("minimap"));
             //minimap
-            t.add(new Minimap()).name("minimap");
-            t.row();
+            minimapCol.add(new Minimap()).name("minimap");
+            minimapCol.row();
             //position
-            t.label(() ->
+            minimapCol.label(() ->
                 (Core.settings.getBool("position") ? player.tileX() + "," + player.tileY() + "\n" : "") +
                 (Core.settings.getBool("mouseposition") ? "[lightgray]" + World.toTile(Core.input.mouseWorldX()) + "," + World.toTile(Core.input.mouseWorldY()) : ""))
             .visible(() -> Core.settings.getBool("position") || Core.settings.getBool("mouseposition"))
             .touchable(Touchable.disabled)
             .style(Styles.outlineLabel)
             .name("position");
-            t.top().right();
+            t.add(minimapCol).top().right();
         });
 
         ui.hints.build(parent);
@@ -367,7 +465,7 @@ public class HudFragment{
                 }).fillX().row();
 
                 //paused in portrait mode
-                cont.label(() -> state.gameOver && state.isCampaign() ? "@sector.curlost" : "@paused")
+                cont.label(() -> state.gameOver ? (state.isCampaign() ? "@sector.curlost" : "@gameover.paused") : "@paused")
                 .style(Styles.outlineLabel)
                 .labelAlign(Align.center)
                 .visible(() -> state.isPaused() && shown && !netServer.isWaitingForPlayers() && Core.graphics.isPortrait())
@@ -414,7 +512,7 @@ public class HudFragment{
                             i.setDisabled(false);
                             i.getStyle().imageUp = Icon.players;
                         }else{
-                            i.setDisabled(state.rules.pauseDisabled || (state.isCampaign() && state.afterGameOver));
+                            i.setDisabled(state.rules.pauseDisabled || ForkQoL.isForcedPauseGameOver());
                             i.getStyle().imageUp = state.isPaused() ? Icon.play : Icon.pause;
                         }
                     });
@@ -483,12 +581,14 @@ public class HudFragment{
                 }
             }).name("waves/editor");
 
+            wavesMainTable = wavesMain;
             wavesMain.visible(() -> shown() && !state.isEditor());
             wavesMain.top().left().name = "waves";
 
-            wavesMain.table(s -> {
+            statusBarTable = wavesMain.table(s -> {
+                s.left();
                 //wave info button with text
-                s.add(makeStatusTable()).grow().name("status");
+                s.add(makeStatusTable()).growY().left().name("status");
 
                 var rightStyle = new ImageButtonStyle(){{
                     over = buttonRightOver;
@@ -498,71 +598,34 @@ public class HudFragment{
                     imageDisabledColor = Color.clear;
                     imageUpColor = Color.white;
                 }};
+                skipBtnStyle = rightStyle;
+                squareStatusBg = makeSquareHudDrawable(Pal.gray, false);
+                squareSkipUp = makeSquareHudDrawable(Pal.gray, true);
+                squareSkipOver = makeSquareHudDrawable(Pal.accent, true);
+                squareSkipDown = makeSquareHudDrawable(Color.white, true);
+                squareSkipDisabled = makeSquareHudDrawable(Pal.gray, false);
 
                 //table with button to skip wave
-                s.button(Icon.play, rightStyle, 30f, () -> {
+                ImageButton skipBtn = new ImageButton(Icon.play, rightStyle){
+                    @Override public float getPrefWidth(){ return visible ? super.getPrefWidth() : 0f; }
+                    @Override public float getMinWidth(){ return visible ? super.getMinWidth() : 0f; }
+                };
+                skipBtn.resizeImage(30f);
+                skipBtn.clicked(() -> {
                     if(net.client() && player.admin){
                         Call.adminRequest(player, AdminAction.wave, null);
                     }else{
                         logic.skipWave();
                     }
-                }).growY().fillX().right().width(40f).disabled(b -> !canSkipWave()).name("skip").get().toBack();
-            }).width(dsize * 5 + 4f).name("statustable");
+                });
+                skipBtnCell = s.add(skipBtn).growY().right().width(40f).disabled(b -> !canSkipWave()).name("skip");
+                skipBtnCell.get().toBack();
+            }).left().name("statustable").get();
 
             wavesMain.row();
 
-            addInfoTable(wavesMain.table().width(dsize * 5f + 4f).left().get());
+            addInfoTable(wavesMain.table().left().get());
             wavesMain.row();
-
-            Table wavePreviewTable = new Table(Styles.black6);
-            wavePreviewTable.margin(4f, 6f, 4f, 6f).left();
-            final int[] lastPreviewWave = {-1};
-            final int[] lastPreviewCount = {-1};
-            final Object[] lastPreviewSpawns = {null};
-            wavePreviewTable.update(() -> {
-                if(!ForkQoL.wavePreview || !state.rules.waves || state.rules.spawns.isEmpty()){
-                    lastPreviewWave[0] = -1;
-                    return;
-                }
-                int w = state.wave;
-                int sSize = state.rules.spawns.size;
-                if(w == lastPreviewWave[0] && sSize == lastPreviewCount[0] && lastPreviewSpawns[0] == state.rules.spawns){
-                    return;
-                }
-                lastPreviewWave[0] = w;
-                lastPreviewCount[0] = sSize;
-                lastPreviewSpawns[0] = state.rules.spawns;
-
-                wavePreviewTable.clearChildren();
-                ForkQoL.WaveSummary sum = ForkQoL.summarizeWave(state.rules.spawns, w);
-                if(sum.totalUnits == 0){
-                    wavePreviewTable.add("Next wave: none").color(Color.lightGray).left().get().setFontScale(0.75f);
-                    return;
-                }
-
-                Table unitsRow = new Table();
-                unitsRow.left();
-                int shown = 0;
-                for(int idx = 0; idx < sum.groups.size && shown < 6; idx++){
-                    ForkQoL.UnitCount uc = sum.groups.get(idx);
-                    unitsRow.image(uc.type.uiIcon).size(16f).padRight(2f);
-                    Label cntLbl = unitsRow.add("x" + uc.count).color(Color.white).padRight(6f).get();
-                    cntLbl.setFontScale(0.75f);
-                    shown++;
-                }
-                if(sum.groups.size > 6){
-                    Label moreLbl = unitsRow.add("+" + (sum.groups.size - 6)).color(Color.lightGray).get();
-                    moreLbl.setFontScale(0.75f);
-                }
-                wavePreviewTable.add(unitsRow).left().growX().row();
-
-                String stats = "HP: " + UI.formatAmount(Math.round(sum.totalHp + sum.totalShield))
-                    + (sum.hasBoss ? " [scarlet]BOSS[]" : "");
-                Label statsLbl = wavePreviewTable.add(stats).color(Color.lightGray).left().padTop(2f).get();
-                statsLbl.setFontScale(0.72f);
-            });
-            wavesMain.collapser(wavePreviewTable, () -> ForkQoL.wavePreview && state.rules.waves && !state.rules.spawns.isEmpty())
-                .width(dsize * 5f + 4f).left().row();
 
             editorMain.name = "editor";
             editorMain.table(Tex.buttonEdge4, t -> {
@@ -598,32 +661,6 @@ public class HudFragment{
 
             editorMain.row().add().growY();
             editorMain.visible(() -> shown() && state.isEditor());
-
-            //fps display
-            cont.table(info -> {
-                info.name = "fps/ping";
-                info.touchable = Touchable.disabled;
-                info.top().left().margin(4).visible(() -> Core.settings.getBool("fps") && shown());
-                IntFormat fps = new IntFormat("fps");
-                IntFormat ping = new IntFormat("ping");
-                IntFormat tps = new IntFormat("tps");
-                IntFormat mem = new IntFormat("memory");
-                IntFormat memnative = new IntFormat("memory2");
-
-                info.label(() -> fps.get(Core.graphics.getFramesPerSecond())).left().style(Styles.outlineLabel).name("fps");
-                info.row();
-
-                if(android){
-                    info.label(() -> memnative.get((int)(Core.app.getJavaHeap() / 1024 / 1024), (int)(Core.app.getNativeHeap() / 1024 / 1024))).left().style(Styles.outlineLabel).name("memory2");
-                }else{
-                    info.label(() -> mem.get((int)(Core.app.getJavaHeap() / 1024 / 1024))).left().style(Styles.outlineLabel).name("memory");
-                }
-                info.row();
-
-                info.label(() -> ping.get(netClient.getPing())).visible(net::client).left().style(Styles.outlineLabel).name("ping").row();
-                info.label(() -> tps.get(state.serverTps == -1 ? 60 : state.serverTps)).visible(net::client).left().style(Styles.outlineLabel).name("tps").row();
-
-            }).top().left();
         });
 
         //core info
@@ -927,33 +964,529 @@ public class HudFragment{
         shown = !shown;
     }
 
-    private Table makeStatusTable(){
-        Table table = new Table(Tex.wavepane);
+    private int cachedWaveNum = -1, cachedSpawnSize = -1, cachedGroundSpawns = -1, cachedFlyerSpawns = -1;
+    private float cachedSpawnMult = -1f;
+    private Object cachedSpawnsRef;
+    private ForkQoL.WaveSummary cachedNextWave = new ForkQoL.WaveSummary();
+    private boolean waveUnitsHudMode = true;
+    private ForkQoL.WaveBoardSummary cachedWaveBoard = new ForkQoL.WaveBoardSummary();
+    private float lastWaveBoardTick = -100f;
+    private int lastWaveBoardWave = -1, lastWaveBoardEnemies = -1;
 
-        StringBuilder ibuild = new StringBuilder();
+    private ForkQoL.WaveSummary nextWaveSummary(){
+        if(!state.rules.waves || state.rules.spawns.isEmpty() || (state.rules.winWave > 0 && state.wave >= state.rules.winWave)){
+            cachedWaveNum = -1;
+            cachedNextWave = new ForkQoL.WaveSummary();
+            return cachedNextWave;
+        }
+        int w = Math.max(0, state.wave - 1);
+        int sSize = state.rules.spawns.size;
+        int ground = Math.max(1, spawner.countGroundSpawns());
+        int flyer = Math.max(1, spawner.countFlyerSpawns());
+        float mult = state.isCampaign() ? state.getPlanet().campaignRules.difficulty.enemySpawnMultiplier : 1f;
+        if(w == cachedWaveNum && sSize == cachedSpawnSize && cachedSpawnsRef == state.rules.spawns
+        && ground == cachedGroundSpawns && flyer == cachedFlyerSpawns && mult == cachedSpawnMult){
+            return cachedNextWave;
+        }
+        cachedWaveNum = w;
+        cachedSpawnSize = sSize;
+        cachedSpawnsRef = state.rules.spawns;
+        cachedGroundSpawns = ground;
+        cachedFlyerSpawns = flyer;
+        cachedSpawnMult = mult;
+        cachedNextWave = ForkQoL.summarizeWave(state.rules.spawns, w, ground, flyer, mult);
+        return cachedNextWave;
+    }
 
-        IntFormat
-        wavef = new IntFormat("wave"),
-        wavefc = new IntFormat("wave.cap"),
-        enemyf = new IntFormat("wave.enemy"),
-        enemiesf = new IntFormat("wave.enemies"),
-        enemycf = new IntFormat("wave.enemycore"),
-        enemycsf = new IntFormat("wave.enemycores"),
+    private ForkQoL.WaveBoardSummary currentWaveBoard(){
+        if(!state.rules.waves){
+            if(!cachedWaveBoard.entries.isEmpty()){
+                cachedWaveBoard = new ForkQoL.WaveBoardSummary();
+            }
+            return cachedWaveBoard;
+        }
+        ForkQoL.WaveSummary next = nextWaveSummary();
+        if(state.wave != lastWaveBoardWave || state.enemies != lastWaveBoardEnemies || Math.abs(Time.time - lastWaveBoardTick) >= 6f){
+            lastWaveBoardWave = state.wave;
+            lastWaveBoardEnemies = state.enemies;
+            lastWaveBoardTick = Time.time;
+            Seq<Unit> active = state.rules.waveTeam != null ? state.rules.waveTeam.data().units : null;
+            cachedWaveBoard = ForkQoL.buildWaveBoard(active, next);
+        }
+        return cachedWaveBoard;
+    }
 
-        waitingf = new IntFormat("wave.waiting", i -> {
-            ibuild.setLength(0);
-            int m = i/60;
-            int s = i % 60;
-            if(m > 0){
-                ibuild.append(m);
-                ibuild.append(":");
-                if(s < 10){
-                    ibuild.append("0");
+    private static final Color waveIconOutlineColor = Color.valueOf("ff3f3f");
+
+    private Element createSingleUnitIcon(ForkQoL.WaveUnitEntry entry, float iconSize){
+        return new Element(){
+            @Override
+            public void draw(){
+                TextureRegion reg = entry.type.uiIcon;
+                if(reg != null && reg.found()){
+                    float sz = Scl.scl(iconSize);
+                    float ow = Scl.scl(1f);
+                    float od = ow * 0.7071f;
+                    float aspect = (float)reg.width / Math.max(1, reg.height);
+                    float dw = aspect >= 1f ? sz : sz * aspect;
+                    float dh = aspect >= 1f ? sz / aspect : sz;
+                    float cx = x + width / 2f;
+                    float cy = y + height / 2f;
+
+                    Draw.color(1f, 1f, 1f, parentAlpha);
+                    Draw.mixcol(waveIconOutlineColor, 1f);
+                    Draw.rect(reg, cx - ow, cy, dw, dh);
+                    Draw.rect(reg, cx + ow, cy, dw, dh);
+                    Draw.rect(reg, cx, cy - ow, dw, dh);
+                    Draw.rect(reg, cx, cy + ow, dw, dh);
+                    Draw.rect(reg, cx - od, cy - od, dw, dh);
+                    Draw.rect(reg, cx + od, cy - od, dw, dh);
+                    Draw.rect(reg, cx - od, cy + od, dw, dh);
+                    Draw.rect(reg, cx + od, cy + od, dw, dh);
+                    Draw.mixcol();
+
+                    Draw.color(1f, 1f, 1f, parentAlpha);
+                    Draw.rect(reg, cx, cy, dw, dh);
+                }
+                if(entry.isBoss()){
+                    Draw.color(Pal.health, parentAlpha);
+                    Fill.circle(x + width - Scl.scl(2f), y + height - Scl.scl(2f), Scl.scl(2.3f));
+                }
+                Draw.mixcol();
+                Draw.reset();
+            }
+        };
+    }
+
+    private String formatUnitHoverHp(ForkQoL.WaveUnitEntry entry){
+        boolean hasActive = entry.activeCount > 0 && entry.activeHp > 0.5f;
+        boolean hasNext = entry.nextCount > 0 && entry.nextHp > 0.5f;
+        if(hasActive && hasNext){
+            return "[lightgray]([white]" + ForkQoL.formatCompactHp(entry.activeHp) + "[] +" + ForkQoL.formatCompactHp(entry.nextHp) + ")[]";
+        }
+        if(hasActive){
+            return "[lightgray]([white]" + ForkQoL.formatCompactHp(entry.activeHp) + "[])[]";
+        }
+        if(hasNext){
+            return "[lightgray](+" + ForkQoL.formatCompactHp(entry.nextHp) + ")[]";
+        }
+        return "";
+    }
+
+    private void populateWaveHoverOverlay(Table card, String header, boolean hasBoss, Seq<ForkQoL.WaveUnitEntry> units, boolean showTierTags){
+        card.clearChildren();
+        if(units == null || units.isEmpty()) return;
+
+        card.margin(3f, 6f, 3f, 6f).top().left();
+        float baseScale = waveUnitFontScale();
+        float hdrScale = baseScale;
+        boolean twoCols = units.size > 3;
+        float rowScale = (twoCols ? (showTierTags ? 0.88f : 0.92f) : 1f) * baseScale;
+
+        Label hdr = card.label(() -> "[accent]" + header + "[]" + (hasBoss ? " [scarlet]BOSS[]" : "")).style(Styles.smallLabel).left().get();
+        hdr.setFontScale(hdrScale);
+        card.row();
+        card.image().color(Pal.gray).height(1f).growX().padTop(1f).padBottom(2f).row();
+
+        int limit = twoCols ? (units.size > 6 ? 5 : units.size) : units.size;
+        float iconSz = twoCols ? 14f : 17f;
+
+        card.table(grid -> {
+            grid.left().top();
+            for(int i = 0; i < limit; i++){
+                ForkQoL.WaveUnitEntry entry = units.get(i);
+                grid.table(cell -> {
+                    cell.left();
+                    if(showTierTags){
+                        Label tLbl = cell.add("[accent]T" + ForkQoL.unitTier(entry.type) + "[]", Styles.smallLabel).padRight(2f).get();
+                        tLbl.setFontScale(rowScale);
+                    }
+                    cell.add(createSingleUnitIcon(entry, iconSz)).size(iconSz, iconSz).padRight(twoCols ? 3f : 4f);
+                    String text = ForkQoL.formatWaveUnitCounts(entry.activeCount, entry.nextCount);
+                    if(!twoCols){
+                        String hp = formatUnitHoverHp(entry);
+                        if(!hp.isEmpty()) text += " " + hp;
+                    }
+                    Label lbl = cell.add(text, Styles.smallLabel).left().get();
+                    lbl.setFontScale(rowScale);
+                }).left().padRight(twoCols && i % 2 == 0 ? 6f : 0f).padBottom(1f);
+
+                if(!twoCols || i % 2 == 1){
+                    grid.row();
                 }
             }
-            ibuild.append(s);
-            return ibuild.toString();
+            if(twoCols && units.size > 6){
+                Label moreLbl = grid.add("[lightgray]+" + (units.size - 5) + "[]", Styles.smallLabel).left().padLeft(2f).get();
+                moreLbl.setFontScale(rowScale);
+            }
+        }).left();
+    }
+
+    private Element createTierGroupIcon(ForkQoL.WaveTierGroup group, float iconSize){
+        int showCount = Math.min(group.units.size, 3);
+        return new Element(){
+            @Override
+            public void draw(){
+                float sz = Scl.scl(iconSize);
+                float step = Scl.scl(6f);
+                float ow = Scl.scl(1f);
+                float od = ow * 0.7071f;
+                for(int i = showCount - 1; i >= 0; i--){
+                    TextureRegion reg = group.units.get(i).type.uiIcon;
+                    if(reg == null || !reg.found()) continue;
+                    float aspect = (float)reg.width / Math.max(1, reg.height);
+                    float dw = aspect >= 1f ? sz : sz * aspect;
+                    float dh = aspect >= 1f ? sz / aspect : sz;
+                    float cx = x + i * step + sz / 2f;
+                    float cy = y + height / 2f;
+
+                    Draw.color(1f, 1f, 1f, parentAlpha);
+                    Draw.mixcol(waveIconOutlineColor, 1f);
+                    Draw.rect(reg, cx - ow, cy, dw, dh);
+                    Draw.rect(reg, cx + ow, cy, dw, dh);
+                    Draw.rect(reg, cx, cy - ow, dw, dh);
+                    Draw.rect(reg, cx, cy + ow, dw, dh);
+                    Draw.rect(reg, cx - od, cy - od, dw, dh);
+                    Draw.rect(reg, cx + od, cy - od, dw, dh);
+                    Draw.rect(reg, cx - od, cy + od, dw, dh);
+                    Draw.rect(reg, cx + od, cy + od, dw, dh);
+                    Draw.mixcol();
+
+                    float bright = i > 0 ? Math.max(0.45f, 1f - i * 0.25f) : 1f;
+                    Draw.color(bright, bright, bright, parentAlpha);
+                    Draw.rect(reg, cx, cy, dw, dh);
+                }
+                if(group.hasBoss){
+                    Draw.color(Pal.health, parentAlpha);
+                    Fill.circle(x + width - Scl.scl(2f), y + height - Scl.scl(2f), Scl.scl(2.5f));
+                }
+                Draw.mixcol();
+                Draw.reset();
+            }
+        };
+    }
+
+    private float waveInfoRowHeight(){
+        return Fonts.def != null ? Fonts.def.getLineHeight() / Scl.scl(1f) : 26f;
+    }
+
+    private float waveUnitFontScale(){
+        return mobile ? 0.72f : 1f;
+    }
+
+    private float waveUnitCountWidth(float fontScale){
+        float fallback = 88f * fontScale;
+        if(Fonts.def == null) return fallback;
+        GlyphLayout lay = Pools.obtain(GlyphLayout.class, GlyphLayout::new);
+        try{
+            lay.setText(Fonts.def, "999+999");
+            float measured = (lay.width / Math.max(0.01f, Scl.scl(1f))) * fontScale;
+            return Math.max(24f, (float)Math.ceil(measured) + 4f);
+        }finally{
+            Pools.free(lay);
+        }
+    }
+
+    private final FloatSeq waveUiVerts = new FloatSeq();
+
+    private void buildRoundedRectVerts(float x, float y, float w, float h, float r){
+        waveUiVerts.clear();
+        float cr = Math.min(r, Math.min(w, h) * 0.5f);
+        int segs = 4;
+        // Bottom-right: -90 -> 0
+        for(int i = 0; i <= segs; i++){
+            float ang = -90f + 90f * i / segs;
+            waveUiVerts.add(x + w - cr + Mathf.cosDeg(ang) * cr, y + cr + Mathf.sinDeg(ang) * cr);
+        }
+        // Top-right: 0 -> 90
+        for(int i = 0; i <= segs; i++){
+            float ang = 90f * i / segs;
+            waveUiVerts.add(x + w - cr + Mathf.cosDeg(ang) * cr, y + h - cr + Mathf.sinDeg(ang) * cr);
+        }
+        // Top-left: 90 -> 180
+        for(int i = 0; i <= segs; i++){
+            float ang = 90f + 90f * i / segs;
+            waveUiVerts.add(x + cr + Mathf.cosDeg(ang) * cr, y + h - cr + Mathf.sinDeg(ang) * cr);
+        }
+        // Bottom-left: 180 -> 270
+        for(int i = 0; i <= segs; i++){
+            float ang = 180f + 90f * i / segs;
+            waveUiVerts.add(x + cr + Mathf.cosDeg(ang) * cr, y + cr + Mathf.sinDeg(ang) * cr);
+        }
+    }
+
+    private void fillRoundedRect(float x, float y, float w, float h, float r){
+        buildRoundedRectVerts(x, y, w, h, r);
+        int count = waveUiVerts.size / 2;
+        float cx = x + w * 0.5f;
+        float cy = y + h * 0.5f;
+        float[] items = waveUiVerts.items;
+        for(int i = 0; i < count; i += 2){
+            int i0 = i % count;
+            int i1 = (i + 1) % count;
+            int i2 = (i + 2) % count;
+            Fill.quad(
+                cx, cy,
+                items[i0 * 2], items[i0 * 2 + 1],
+                items[i1 * 2], items[i1 * 2 + 1],
+                items[i2 * 2], items[i2 * 2 + 1]
+            );
+        }
+    }
+
+    private void strokeRoundedRect(float x, float y, float w, float h, float r, float stroke){
+        Lines.stroke(stroke);
+        buildRoundedRectVerts(x + stroke * 0.5f, y + stroke * 0.5f, w - stroke, h - stroke, Math.max(0f, r - stroke * 0.5f));
+        Lines.polyline(waveUiVerts, true);
+    }
+
+    private float waveUnitChipWidth(){
+        return 34f + 4f + waveUnitCountWidth(waveUnitFontScale());
+    }
+
+    private float waveLeftSectionWidth(){
+        return waveUnitChipWidth() * 2f + 8f;
+    }
+
+    private float waveSwapButtonHeight(){
+        return Math.max(28f, waveInfoRowHeight() + 6f);
+    }
+
+    private float waveSwapButtonWidth(){
+        return Math.round(waveSwapButtonHeight() * 1.2f);
+    }
+
+    private float waveLeftSectionMinHeight(){
+        // 3 top rows + top wrap pad (4) + divider clearance (2) + swap button height + bottom pad (1)
+        return waveInfoRowHeight() * 3f + waveSwapButtonHeight() + 7f;
+    }
+
+    private void addEmptyTierSlot(Table row, float chipW, float rowH, int tier){
+        Table slot = new Table();
+        slot.center();
+        Label lbl = slot.label(() -> tier > 0 ? "T" + tier : "\u2014").center().get();
+        lbl.setFontScale(waveUnitFontScale() * 0.9f);
+        lbl.setColor(1f, 1f, 1f, 0.22f);
+        row.add(slot).minWidth(chipW).growX().uniformX().height(rowH).pad(0f, 2f, 0f, 2f);
+    }
+
+    private Table createWaveSwapButton(Boolp visible, Runnable onClick){
+        boolean[] pressed = {false};
+        float[] hoverAnim = {0f};
+        float[] pressAnim = {0f};
+        Table btn = new Table(){
+            @Override
+            protected void drawBackground(float x, float y){
+                float r = Scl.scl(4f);
+                Draw.color(0f, 0f, 0f, Mathf.lerp(0.35f, 0.22f, hoverAnim[0]) * parentAlpha);
+                fillRoundedRect(x, y, width, height, r);
+                float sheen = 0.16f * hoverAnim[0] + 0.16f * pressAnim[0];
+                if(sheen > 0.005f){
+                    Draw.color(1f, 1f, 1f, sheen * parentAlpha);
+                    fillRoundedRect(x, y, width, height, r);
+                }
+                float borderAlpha = Mathf.clamp(Mathf.lerp(0.18f, 0.72f, hoverAnim[0]) + 0.20f * pressAnim[0], 0f, 0.92f);
+                Draw.color(1f, 1f, 1f, borderAlpha * parentAlpha);
+                strokeRoundedRect(x, y, width, height, r, Scl.scl(1f));
+                Draw.reset();
+            }
+        };
+        btn.touchable = Touchable.enabled;
+        btn.add(new Element(){
+            @Override
+            public void draw(){
+                if(width <= 0f || height <= 0f) return;
+                float size = Math.min(width, height) * 0.58f;
+                float s = size / 16f;
+                float ox = x + (width - size) * 0.5f;
+                float oy = y + (height - size) * 0.5f;
+                float stroke = 1.6f * s;
+                float capR = stroke * 0.5f;
+                float bright = Mathf.lerp(0.84f, 1.0f, Math.max(hoverAnim[0], pressAnim[0]));
+                Draw.color(bright, bright, bright, parentAlpha);
+                Lines.stroke(stroke);
+
+                // Top harpoon: (2,5) -> (13,5) -> (10,2) in 16x16 Y-down SVG space
+                float t0x = ox + 2f * s, t0y = oy + (16f - 5f) * s;
+                float t1x = ox + 13f * s, t1y = oy + (16f - 5f) * s;
+                float t2x = ox + 10f * s, t2y = oy + (16f - 2f) * s;
+                Lines.line(t0x, t0y, t1x, t1y, false);
+                Lines.line(t1x, t1y, t2x, t2y, false);
+                Fill.circle(t0x, t0y, capR);
+                Fill.circle(t1x, t1y, capR);
+                Fill.circle(t2x, t2y, capR);
+
+                // Bottom harpoon: (14,11) -> (3,11) -> (6,14) in 16x16 Y-down SVG space
+                float b0x = ox + 14f * s, b0y = oy + (16f - 11f) * s;
+                float b1x = ox + 3f * s, b1y = oy + (16f - 11f) * s;
+                float b2x = ox + 6f * s, b2y = oy + (16f - 14f) * s;
+                Lines.line(b0x, b0y, b1x, b1y, false);
+                Lines.line(b1x, b1y, b2x, b2y, false);
+                Fill.circle(b0x, b0y, capR);
+                Fill.circle(b1x, b1y, capR);
+                Fill.circle(b2x, b2y, capR);
+
+                Draw.reset();
+            }
+        }).grow();
+        btn.addListener(new InputListener(){
+            @Override
+            public boolean touchDown(InputEvent event, float x, float y, int pointer, KeyCode button){
+                if(button == KeyCode.mouseLeft && pointer == 0 && visible.get()){
+                    pressed[0] = true;
+                }
+                return false;
+            }
         });
+        btn.update(() -> {
+            boolean over = false;
+            if(visible.get() && !Core.scene.hasDialog()){
+                float mx = Core.input.mouseX(), my = Core.input.mouseY();
+                if(mx >= 0f && my >= 0f && mx <= Core.graphics.getWidth() && my <= Core.graphics.getHeight()){
+                    Vec2 local = btn.stageToLocalCoordinates(Tmp.v2.set(mx, my));
+                    over = local.x >= 0f && local.y >= 0f && local.x <= btn.getWidth() && local.y <= btn.getHeight();
+                }
+            }
+            if(!over || !Core.input.isTouched()){
+                pressed[0] = false;
+            }
+            hoverAnim[0] = Mathf.lerpDelta(hoverAnim[0], over ? 1f : 0f, 0.28f);
+            pressAnim[0] = Mathf.lerpDelta(pressAnim[0], pressed[0] ? 1f : 0f, 0.45f);
+        });
+        btn.clicked(() -> {
+            if(visible.get()){
+                onClick.run();
+            }
+        });
+        btn.visible(visible);
+        return btn;
+    }
+
+    private void addTierGroupChip(Table row, String slotKey, ForkQoL.WaveTierGroup group, float rowH, Cons<String> onEnter, Cons<String> onExit){
+        float chipW = waveUnitChipWidth();
+        int showCount = Math.min(group.units.size, 3);
+        float iconW = 22f + Math.max(0, showCount - 1) * 6f;
+        Table chip = new Table();
+        chip.left();
+        chip.touchable = Touchable.enabled;
+        chip.add(createTierGroupIcon(group, 22f)).size(iconW, 22f).padRight(4f);
+        Label cntLbl = chip.label(() -> ForkQoL.formatWaveUnitCounts(group.activeCount, group.nextCount))
+            .minWidth(chipW - iconW - 4f)
+            .growX()
+            .left()
+            .get();
+        cntLbl.setFontScale(waveUnitFontScale());
+        cntLbl.setAlignment(Align.left);
+        chip.addListener(new InputListener(){
+            @Override
+            public void enter(InputEvent event, float x, float y, int pointer, Element fromActor){
+                if(pointer == -1) onEnter.get(slotKey);
+            }
+
+            @Override
+            public void exit(InputEvent event, float x, float y, int pointer, Element toActor){
+                if(pointer == -1) onExit.get(slotKey);
+            }
+        });
+        row.add(chip).minWidth(chipW).growX().uniformX().height(rowH).left().pad(0f, 2f, 0f, 2f);
+    }
+
+    private static String normalizeDigitsForWidth(CharSequence text){
+        StringBuilder out = new StringBuilder(text.length());
+        boolean inBracket = false;
+        for(int i = 0; i < text.length(); i++){
+            char c = text.charAt(i);
+            if(c == '['){
+                inBracket = true;
+                out.append(c);
+            }else if(c == ']' && inBracket){
+                inBracket = false;
+                out.append(c);
+            }else if(!inBracket && c >= '0' && c <= '9'){
+                out.append('0');
+            }else{
+                out.append(c);
+            }
+        }
+        return out.toString();
+    }
+
+    private static final java.util.regex.Pattern TRAILING_TIMER_PATTERN =
+        java.util.regex.Pattern.compile("(?<!\\n)[ \\t]+((?:\\[[#a-zA-Z0-9_-]*\\])*\\d+(?::\\d{2})?(?:\\[\\])?)$");
+
+    public static String ensureTimerOnOwnRow(String text){
+        if(text == null || text.isEmpty()) return text;
+        return TRAILING_TIMER_PATTERN.matcher(text).replaceFirst("\n$1");
+    }
+
+    public static float stepBufferedWidth(float currentWidth, float targetWidth, float pad, float minWidth, float holdSeconds, float deltaSeconds, float[] state){
+        float desired = Math.max(minWidth, targetWidth + pad);
+        if(currentWidth <= 0f){
+            state[0] = -1f;
+            state[1] = 0f;
+            return desired;
+        }
+        if(desired > currentWidth){
+            state[0] = -1f;
+            state[1] = 0f;
+            return desired;
+        }
+        if(desired < currentWidth - pad){
+            if(state[0] > 0f && Math.abs(desired - state[0]) <= pad){
+                state[1] += deltaSeconds;
+            }else{
+                state[0] = desired;
+                state[1] = 0f;
+            }
+            if(state[1] >= holdSeconds){
+                state[0] = -1f;
+                state[1] = 0f;
+                return desired;
+            }
+        }else{
+            state[0] = -1f;
+            state[1] = 0f;
+        }
+        return currentWidth;
+    }
+
+    private final StringBuilder lastBriefWaveText = new StringBuilder();
+    private float lastMeasuredBriefWaveWidth = 0f;
+
+    private static boolean sameChars(CharSequence a, CharSequence b){
+        int len = a.length();
+        if(len != b.length()) return false;
+        for(int i = 0; i < len; i++){
+            if(a.charAt(i) != b.charAt(i)) return false;
+        }
+        return true;
+    }
+
+    private float measureBriefWaveWidth(CharSequence text){
+        if(text == null || text.length() == 0 || Fonts.def == null) return 0f;
+        GlyphLayout layout = Pools.obtain(GlyphLayout.class, GlyphLayout::new);
+        try{
+            boolean markup = Fonts.def.getData().markupEnabled;
+            Fonts.def.getData().markupEnabled = true;
+            float maxW = (mobile ? 145f : 185f) * Scl.scl(1f);
+            layout.setText(Fonts.def, normalizeDigitsForWidth(text), Color.white, maxW, Align.left, true);
+            Fonts.def.getData().markupEnabled = markup;
+            float raw = layout.width / Scl.scl(1f);
+            if(raw <= 0.5f) return 0f;
+            float quantized = (float)Math.ceil((raw + 4f) / 4f) * 4f;
+            return Mathf.clamp(quantized, 32f, mobile ? 145f : 185f);
+        }finally{
+            Pools.free(layout);
+        }
+    }
+
+    private Table makeStatusTable(){
+        Table table = new Table(Tex.wavepane);
+        table.left();
+
+        IntFormat
+        enemycf = new IntFormat("wave.enemycore"),
+        enemycsf = new IntFormat("wave.enemycores");
 
         table.touchable = Touchable.enabled;
 
@@ -961,189 +1494,440 @@ public class HudFragment{
 
         table.name = "waves";
 
-        table.marginTop(0).marginBottom(4).marginLeft(4);
+        table.margin(4f, 6f, 10f, 6f).left();
 
-        class SideBar extends Element{
-            public Floatp amount;
-            public boolean flip, drawBack;
-            public Boolp flash;
+        Bits statuses = new Bits();
+        Boolp playerHasPayloads = () -> !player.dead() && player.unit() instanceof Payloadc pay && !pay.payloads().isEmpty();
 
-            float last, blink, value;
+        Table playerView = new Table();
+        playerView.center().left();
 
-            public SideBar(Floatp amount, Boolp flash, boolean flip, boolean drawBack, Color color){
-                this.amount = amount;
-                this.flip = flip;
-                this.flash = flash;
-                this.drawBack = drawBack;
+        Table statusRow = new Table();
+        statusRow.left();
+        boolean[] hasVisibleStatuses = {false};
 
-                setColor(color);
-            }
-
-            public SideBar(Floatp amount, Boolp flash, boolean flip){
-                this(amount, flash, flip, true, Pal.health);
-            }
-
-            @Override
-            public void draw(){
-                float next = amount.get();
-
-                if(Float.isNaN(next) || Float.isInfinite(next)) next = 1f;
-
-                if(next < last && flash.get()){
-                    blink = 1f;
+        playerView.update(() -> {
+            Bits applied = player.dead() ? null : player.unit().statusBits();
+            if(applied == null){
+                if(!statuses.isEmpty()){
+                    statusRow.clearChildren();
+                    statuses.clear();
                 }
-
-                blink = Mathf.lerpDelta(blink, 0f, 0.2f);
-                value = Mathf.lerpDelta(value, next, 0.15f);
-                last = next;
-
-                if(Float.isNaN(value) || Float.isInfinite(value)) value = 1f;
-
-                if(drawBack) drawInner(Pal.darkishGray, 1f);
-                drawInner(Tmp.c1.set(color).lerp(Color.white, blink), value);
-            }
-
-            void drawInner(Color color, float fract){
-                if(fract < 0) return;
-
-                fract = Mathf.clamp(fract);
-                if(flip){
-                    x += width;
-                    width = -width;
-                }
-
-                float stroke = width * 0.35f;
-                float bh = height/2f;
-                Draw.color(color, parentAlpha);
-
-                float f1 = Math.min(fract * 2f, 1f), f2 = (fract - 0.5f) * 2f;
-
-                float bo = -(1f - f1) * (width - stroke);
-
-                Fill.quad(
-                x, y,
-                x + stroke, y,
-                x + width + bo, y + bh * f1,
-                x + width - stroke + bo, y + bh * f1
-                );
-
-                if(f2 > 0){
-                    float bx = x + (width - stroke) * (1f - f2);
-                    Fill.quad(
-                    x + width, y + bh,
-                    x + width - stroke, y + bh,
-                    bx, y + height * fract,
-                    bx + stroke, y + height * fract
-                    );
-                }
-
-                Draw.reset();
-
-                if(flip){
-                    width = -width;
-                    x -= width;
-                }
-            }
-        }
-
-        table.stack(
-        new Element(){
-            @Override
-            public void draw(){
-                Draw.color(Pal.darkerGray, parentAlpha);
-                Fill.poly(x + width/2f, y + height/2f, 6, height / Mathf.sqrt3);
-                Draw.reset();
-                Drawf.shadow(x + width/2f, y + height/2f, height * 1.13f, parentAlpha);
-            }
-        },
-        new Table(t -> {
-            float bw = 40f;
-            float pad = -20;
-            t.margin(0);
-            t.clicked(() -> {
-                if(!player.dead() && mobile){
-                    Call.unitClear(player);
-                    control.input.recentRespawnTimer = 1f;
-                    control.input.controlledType = null;
-                    control.input.droppingItem = false;
-                }
-            });
-
-            float[] shieldFrac = {0};
-            Boolp playerHasPayloads = () -> player.unit() instanceof Payloadc pay && !pay.payloads().isEmpty();
-            Floatp playerPayloadCapacityUsed = () -> player.unit() instanceof Payloadc pay ? pay.payloadUsed() / player.unit().type().payloadCapacity : 0f;
-
-            t.stack(
-            //health
-            new SideBar(() -> player.dead() ? 0f : player.unit().healthf(), () -> true, true),
-            //shields
-            new SideBar(() -> player.dead() ? 0 : shieldFrac[0], () -> true, true, false, Pal.accent){{
-                visible(() -> {
-                    if(player.dead()) return false;
-                    drawBack = !playerHasPayloads.get();
-
-                    var ab = Structs.find(player.unit().abilities, a -> a instanceof ForceFieldAbility || a instanceof ShieldArcAbility);
-                    if(ab instanceof ForceFieldAbility ff){
-                        shieldFrac[0] = player.unit().shield / ff.max;
-                        return ff.max > 0;
-                    }else if(ab instanceof ShieldArcAbility sa){
-                        shieldFrac[0] = sa.data / sa.max;
-                        return sa.max > 0;
-                    }else{
-                        return false;
+                hasVisibleStatuses[0] = false;
+            }else if(!statuses.equals(applied)){
+                statusRow.clearChildren();
+                int shown = 0;
+                int perRow = Math.max(4, (int)((waveLeftSectionWidth() - (waveSwapButtonWidth() + 8f)) / 20f));
+                for(StatusEffect effect : content.statusEffects()){
+                    if(applied.get(effect.id) && effect.uiIcon.found()){
+                        if(shown > 0 && shown % perRow == 0) statusRow.row();
+                        statusRow.image(effect.uiIcon).scaling(Scaling.fit).size(18f).pad(1f).get()
+                        .addListener(new Tooltip(l -> l.label(() ->
+                            player.dead() ? "" : effect.localizedName + " [lightgray]" + ConsumeBars.formatUnitStatusDuration(effect, player.unit().getDuration(effect))).style(Styles.outlineLabel)));
+                        shown++;
                     }
-                });
-            }}).width(bw).growY().padRight(pad);
+                }
+                statuses.set(applied);
+                hasVisibleStatuses[0] = shown > 0;
+            }
+        });
 
-            t.image(() -> player.icon()).scaling(Scaling.bounded).grow().maxWidth(54f);
+        playerView.table(topRow -> {
+            topRow.left();
+            topRow.stack(
+                new Element(){
+                    @Override
+                    public void draw(){
+                        float b = Scl.scl(10f);
+                        float t = Scl.scl(2f);
+                        Draw.color(player != null && player.team() != null ? player.team().color : Pal.accent, parentAlpha);
+                        // Top-left
+                        Fill.crect(x, y + height - t, b, t);
+                        Fill.crect(x, y + height - b, t, b);
+                        // Top-right
+                        Fill.crect(x + width - b, y + height - t, b, t);
+                        Fill.crect(x + width - t, y + height - b, t, b);
+                        // Bottom-left
+                        Fill.crect(x, y, b, t);
+                        Fill.crect(x, y, t, b);
+                        // Bottom-right
+                        Fill.crect(x + width - b, y, b, t);
+                        Fill.crect(x + width - t, y, t, b);
+                        Draw.reset();
+                    }
+                },
+                new Table(img -> {
+                    img.image(() -> player.icon()).scaling(Scaling.bounded).grow().pad(4f);
+                    img.addListener(new ClickListener(){
+                        @Override
+                        public void clicked(InputEvent event, float x, float y){
+                            if(!player.dead() && mobile){
+                                event.stop();
+                                Call.unitClear(player);
+                                control.input.recentRespawnTimer = 1f;
+                                control.input.controlledType = null;
+                                control.input.droppingItem = false;
+                            }
+                        }
+                    });
+                })
+            ).size(54f).padRight(6f);
 
-            t.add(new SideBar(
-            () ->
-                player.dead() ? 0f :
-                player.displayAmmo() ? player.unit().ammof() :
-                playerHasPayloads.get() ? playerPayloadCapacityUsed.get() :
-                player.unit().healthf(),
-            () -> !(player.displayAmmo() || playerHasPayloads.get()), false)).width(bw).growY().padLeft(pad).update(b -> {
+            topRow.table(barsCol -> {
+                barsCol.center().left();
 
-                b.color.set(player.displayAmmo() ? Pal.ammo : playerHasPayloads.get() ? Pal.items : Pal.health);
-            });
+                // Health bar (matching info-menu Bar visual, thinner + current value only)
+                barsCol.add(new Bar(
+                    new Prov<>(){
+                        long lastCur = Long.MIN_VALUE;
+                        String cached = "";
 
-            t.getChildren().get(1).toFront();
-        })).size(120f, 80).padRight(4);
+                        @Override
+                        public CharSequence get(){
+                            if(player.dead()){
+                                return "0";
+                            }
+                            float cur = player.unit().health;
+                            long curKey = Float.isNaN(cur) || cur <= 0f ? 0L : (long)Math.ceil(cur);
+                            if(curKey != lastCur || cached.isEmpty()){
+                                lastCur = curKey;
+                                cached = ConsumeBars.formatHealthValue(cur);
+                            }
+                            return cached;
+                        }
+                    },
+                    () -> Pal.health,
+                    () -> player.dead() ? 0f : player.unit().healthf()
+                ).fontScale(0.78f).blink(Color.white)).height(14f).growX().row();
+
+                // Shield bar (matching info-menu Bar visual, thinner + current value only, 0px height when hidden)
+                barsCol.collapser(t -> {
+                    t.add(new Bar(
+                        () -> {
+                            if(player.dead()) return "";
+                            float val = player.unit().shield;
+                            var ab = Structs.find(player.unit().abilities, a -> a instanceof ShieldArcAbility);
+                            if(ab instanceof ShieldArcAbility sa){
+                                val = sa.data;
+                            }
+                            return ConsumeBars.formatHealthValue(val);
+                        },
+                        () -> Pal.accent,
+                        () -> {
+                            if(player.dead()) return 0f;
+                            float val = player.unit().shield;
+                            var ab = Structs.find(player.unit().abilities, a -> a instanceof ForceFieldAbility || a instanceof ShieldArcAbility);
+                            if(ab instanceof ForceFieldAbility ff && ff.max > 0f){
+                                return Mathf.clamp(val / ff.max);
+                            }else if(ab instanceof ShieldArcAbility sa && sa.max > 0f){
+                                return Mathf.clamp(sa.data / sa.scaledMax(player.unit()));
+                            }
+                            return val > 0.1f ? 1f : 0f;
+                        }
+                    ).fontScale(0.78f).blink(Color.white)).height(14f).growX().padTop(3f);
+                }, () -> {
+                    if(player.dead()) return false;
+                    if(player.unit().shield > 0.1f) return true;
+                    var ab = Structs.find(player.unit().abilities, a -> a instanceof ShieldArcAbility);
+                    return ab instanceof ShieldArcAbility sa && sa.data > 0.1f;
+                }).growX().row();
+
+                // Ammo / Payload / Item bar (matching info-menu Bar visual, thinner + current value only, 0px height when hidden)
+                barsCol.collapser(t -> {
+                    final Item[] lastItem = {null};
+                    final Color cachedItemColor = new Color(Pal.items);
+                    t.add(new Bar(
+                        () -> {
+                            if(player.dead()) return "";
+                            if(player.displayAmmo()){
+                                return Math.round(player.unit().ammof() * 100f) + "%";
+                            }
+                            if(player.unit() instanceof Payloadc pay && !pay.payloads().isEmpty()){
+                                return ConsumeBars.formatCompact(Math.round(pay.payloadUsed()));
+                            }
+                            if(player.unit().hasItem()){
+                                return ConsumeBars.formatCompact(player.unit().stack.amount);
+                            }
+                            return "";
+                        },
+                        () -> {
+                            if(player.dead()) return Pal.ammo;
+                            if(player.displayAmmo()) return Pal.ammo;
+                            if(playerHasPayloads.get()) return Pal.items;
+                            if(player.unit().hasItem()){
+                                Item item = player.unit().stack.item;
+                                if(item != lastItem[0]){
+                                    lastItem[0] = item;
+                                    cachedItemColor.set(ConsumeBars.barColor(item != null ? item.color : null));
+                                }
+                                return cachedItemColor;
+                            }
+                            return Pal.items;
+                        },
+                        () -> {
+                            if(player.dead()) return 0f;
+                            if(player.displayAmmo()) return player.unit().ammof();
+                            if(player.unit() instanceof Payloadc pay && !pay.payloads().isEmpty()){
+                                return player.unit().type().payloadCapacity > 0f ? pay.payloadUsed() / player.unit().type().payloadCapacity : 0f;
+                            }
+                            if(player.unit().hasItem()){
+                                return ConsumeBars.fraction(player.unit().stack.amount, player.unit().itemCapacity());
+                            }
+                            return 0f;
+                        }
+                    ).icon(() -> !player.dead() && !player.displayAmmo() && !playerHasPayloads.get() && player.unit().hasItem() && player.unit().stack.item != null
+                        ? player.unit().stack.item.uiIcon : null
+                    ).fontScale(0.78f).blink(Color.white)).height(14f).growX().padTop(3f);
+                }, () -> !player.dead() && (player.displayAmmo() || playerHasPayloads.get() || player.unit().hasItem())).growX().row();
+            }).center().growX();
+        }).growX().row();
+
+        // Collapsible status icon row below the icon + bars
+        playerView.collapser(stWrap -> stWrap.left().add(statusRow).left().padTop(4f), () -> hasVisibleStatuses[0]).growX().left().row();
+
+        Table waveUnitsView = new Table();
+        waveUnitsView.top().left();
+        Table waveGrid = new Table(){
+            @Override
+            protected void drawBackground(float x, float y){
+                if(width <= 0f || height <= 0f) return;
+                float rH = height / 4f;
+                float t = Scl.scl(1f);
+                float inset = Scl.scl(2f);
+                Draw.color(1f, 1f, 1f, 0.08f * parentAlpha);
+                // Horizontal hairlines between Row 1/2, Row 2/3, and Row 3/4
+                Fill.crect(x + inset, y + rH * 3f - t * 0.5f, width - inset * 2f, t);
+                Fill.crect(x + inset, y + rH * 2f - t * 0.5f, width - inset * 2f, t);
+                Fill.crect(x + inset, y + rH - t * 0.5f, width - inset * 2f, t);
+                // Vertical hairline between Col 1 and Col 2 across Rows 1-3 only
+                Fill.crect(x + width * 0.5f - t * 0.5f, y + rH, t, height - rH - inset);
+                Draw.reset();
+            }
+        };
+        waveGrid.top().left();
+
+        String[] hoveredSlotKey = {null};
+        String[] renderedHoverKey = {null};
+        ForkQoL.WaveDomainRows[] latestRows = {null};
+
+        Table hoverCard = new Table(){
+            @Override
+            protected void drawBackground(float x, float y){
+                float padOut = Scl.scl(2f);
+                Draw.color(0f, 0f, 0f, 0.45f * parentAlpha);
+                Fill.crect(x - padOut, y - padOut, width + padOut * 2f, height + padOut * 2f);
+                Draw.color(0.08f, 0.07f, 0.07f, 0.94f * parentAlpha);
+                Fill.crect(x, y, width, height);
+                Draw.color(Pal.accent, 0.55f * parentAlpha);
+                Lines.stroke(Scl.scl(1.5f));
+                Lines.rect(x, y, width, height);
+                Draw.reset();
+            }
+        };
+        hoverCard.touchable = Touchable.disabled;
+
+        Table hoverOverlayWrap = new Table(){
+            @Override public float getPrefWidth(){ return 0f; }
+            @Override public float getPrefHeight(){ return 0f; }
+            @Override public float getMinWidth(){ return 0f; }
+            @Override public float getMinHeight(){ return 0f; }
+        };
+        hoverOverlayWrap.touchable = Touchable.disabled;
+        hoverOverlayWrap.center();
+        hoverOverlayWrap.add(hoverCard).pad(6f, 10f, 6f, 10f);
+        hoverOverlayWrap.visible(() -> hoveredSlotKey[0] != null && !hoverCard.getChildren().isEmpty());
+
+        waveUnitsView.stack(new Table(wrap -> {
+            wrap.top().left();
+            wrap.add(waveGrid).growX().top().left().padTop(4f).padBottom(4f);
+        }), hoverOverlayWrap).grow().top().left();
+
+        Cons<String> onHoverEnter = key -> hoveredSlotKey[0] = key;
+        Cons<String> onHoverExit = key -> {
+            if(key.equals(hoveredSlotKey[0])) hoveredSlotKey[0] = null;
+        };
+
+        StringBuilder waveSigBuilder = new StringBuilder();
+        StringBuilder lastWaveSigBuf = new StringBuilder();
+        waveUnitsView.update(() -> {
+            ForkQoL.WaveBoardSummary board = currentWaveBoard();
+            waveSigBuilder.setLength(0);
+            for(int i = 0; i < board.entries.size; i++){
+                ForkQoL.WaveUnitEntry e = board.entries.get(i);
+                waveSigBuilder.append(e.type.id).append(':').append(e.activeCount).append(':').append(e.nextCount).append(':').append(e.isBoss() ? 1 : 0).append(';');
+            }
+            if(!sameChars(waveSigBuilder, lastWaveSigBuf)){
+                lastWaveSigBuf.setLength(0);
+                lastWaveSigBuf.append(waveSigBuilder);
+
+                waveGrid.clearChildren();
+                float rowH = waveInfoRowHeight();
+                float chipW = waveUnitChipWidth();
+                ForkQoL.WaveDomainRows rows = ForkQoL.groupWaveBoardByDomain(board);
+                latestRows[0] = rows;
+                renderedHoverKey[0] = "__dirty__";
+
+                int col1Tier = rows.maxTier;
+                int col2Tier = rows.maxTier >= 2 ? rows.maxTier - 1 : 0;
+
+                for(int r = 0; r < rows.topRows.size; r++){
+                    ForkQoL.WaveDomainRow dRow = rows.topRows.get(r);
+                    waveGrid.table(row -> {
+                        row.left();
+                        if(dRow.col1 != null){
+                            addTierGroupChip(row, dRow.name + ":1", dRow.col1, rowH, onHoverEnter, onHoverExit);
+                        }else{
+                            addEmptyTierSlot(row, chipW, rowH, col1Tier);
+                        }
+                        if(dRow.col2 != null){
+                            addTierGroupChip(row, dRow.name + ":2", dRow.col2, rowH, onHoverEnter, onHoverExit);
+                        }else{
+                            addEmptyTierSlot(row, chipW, rowH, col2Tier);
+                        }
+                    }).height(rowH).left().growX().row();
+                }
+
+                for(int padRow = rows.topRows.size; padRow < 3; padRow++){
+                    waveGrid.table(row -> {
+                        row.left();
+                        addEmptyTierSlot(row, chipW, rowH, col1Tier);
+                        addEmptyTierSlot(row, chipW, rowH, col2Tier);
+                    }).height(rowH).left().growX().row();
+                }
+
+                if(!rows.lowTiers.isEmpty()){
+                    waveGrid.table(row -> {
+                        row.left();
+                        row.touchable = Touchable.enabled;
+                        Label lowLbl = row.label(() -> ForkQoL.formatLowTierRow(rows.lowTiers))
+                            .padLeft(2f)
+                            .padRight(waveSwapButtonWidth() + 6f)
+                            .left()
+                            .get();
+                        lowLbl.setFontScale(waveUnitFontScale());
+                        row.addListener(new InputListener(){
+                            @Override
+                            public void enter(InputEvent event, float x, float y, int pointer, Element fromActor){
+                                if(pointer == -1) onHoverEnter.get("low");
+                            }
+
+                            @Override
+                            public void exit(InputEvent event, float x, float y, int pointer, Element toActor){
+                                if(pointer == -1) onHoverExit.get("low");
+                            }
+                        });
+                    }).height(rowH).left().growX().row();
+                }else{
+                    waveGrid.add().height(rowH).growX().row();
+                }
+            }
+
+            String curHover = hoveredSlotKey[0];
+            if(!java.util.Objects.equals(curHover, renderedHoverKey[0])){
+                renderedHoverKey[0] = curHover;
+                ForkQoL.WaveDomainRows rows = latestRows[0];
+                if(curHover == null || rows == null){
+                    hoverCard.clearChildren();
+                }else if("low".equals(curHover)){
+                    if(rows.lowTiers.isEmpty()){
+                        hoveredSlotKey[0] = null;
+                        hoverCard.clearChildren();
+                    }else{
+                        populateWaveHoverOverlay(hoverCard, rows.lowTiers.tierRangeLabel() + " Others", rows.lowTiers.hasBoss, rows.lowTiers.units, true);
+                    }
+                }else{
+                    ForkQoL.WaveTierGroup found = null;
+                    String foundHeader = null;
+                    for(int i = 0; i < rows.topRows.size; i++){
+                        ForkQoL.WaveDomainRow dRow = rows.topRows.get(i);
+                        if((dRow.name + ":1").equals(curHover) && dRow.col1 != null){
+                            found = dRow.col1;
+                            foundHeader = dRow.name + " T" + dRow.col1.tier;
+                            break;
+                        }
+                        if((dRow.name + ":2").equals(curHover) && dRow.col2 != null){
+                            found = dRow.col2;
+                            foundHeader = dRow.name + " T" + dRow.col2.tier;
+                            break;
+                        }
+                    }
+                    if(found == null){
+                        hoveredSlotKey[0] = null;
+                        hoverCard.clearChildren();
+                    }else{
+                        populateWaveHoverOverlay(hoverCard, foundHeader, found.hasBoss, found.units, false);
+                    }
+                }
+            }
+        });
+
+        Boolp canShowWaveUnits = () -> state.rules.waves && !currentWaveBoard().entries.isEmpty();
+        Boolp showingWaveUnits = () -> waveUnitsHudMode && canShowWaveUnits.get();
+
+        Table leftContent = new Table();
+        leftContent.top().left();
+
+        boolean[] lastShowWave = {showingWaveUnits.get()};
+        leftContent.add(lastShowWave[0] ? waveUnitsView : playerView).grow().left();
+        leftContent.update(() -> {
+            boolean showWave = showingWaveUnits.get();
+            if(showWave != lastShowWave[0]){
+                lastShowWave[0] = showWave;
+                if(!showWave) hoveredSlotKey[0] = null;
+                leftContent.clearChildren();
+                leftContent.add(showWave ? waveUnitsView : playerView).grow().left();
+            }
+        });
+
+        Table swapLayer = new Table(){
+            @Override public float getPrefWidth(){ return 0f; }
+            @Override public float getPrefHeight(){ return 0f; }
+            @Override public float getMinWidth(){ return 0f; }
+            @Override public float getMinHeight(){ return 0f; }
+        };
+        swapLayer.bottom().right();
+        swapLayer.add(createWaveSwapButton(canShowWaveUnits, () -> {
+            waveUnitsHudMode = !waveUnitsHudMode;
+        })).size(waveSwapButtonWidth(), waveSwapButtonHeight()).padBottom(1f).padRight(2f);
+
+        Stack leftHost = new Stack(leftContent, swapLayer);
+
+        float leftWidth = waveLeftSectionWidth();
+        Cell<Stack> leftHostCell = table.add(leftHost).width(leftWidth).minHeight(waveLeftSectionMinHeight()).growY().fill().padBottom(-5f);
+
+        Image dividerImg = new Image(){
+            @Override public float getPrefWidth(){ return visible ? super.getPrefWidth() : 0f; }
+            @Override public float getMinWidth(){ return visible ? super.getMinWidth() : 0f; }
+        };
+        dividerImg.setColor(Pal.gray);
+        Cell<Image> dividerCell = table.add(dividerImg).width(2f).growY().padLeft(6f).padRight(6f);
 
         Cell[] lcell = {null};
-        boolean[] couldSkip = {true};
+        currentStatusRightWidth = -1f;
+        pendingSmallerRightWidth = -1f;
+        rightWidthShrinkTimer = 0f;
+        lastAppliedRightWidth = -1f;
+        lastStatusHasRightText = true;
+        lastStatusCanSkip = true;
+        lastHudExtWidth = 0f;
+        lastHudStraightBottom = false;
 
         lcell[0] = table.labelWrap(() -> {
-
-            //update padding depend on whether the button to the right is there
-            boolean can = canSkipWave();
-            if(can != couldSkip[0]){
-                if(canSkipWave()){
-                    lcell[0].padRight(8f);
-                }else{
-                    lcell[0].padRight(-42f);
-                }
-                table.invalidateHierarchy();
-                couldSkip[0] = can;
-            }
-
             builder.setLength(0);
 
             //mission overrides everything
             if(state.rules.mission != null && state.rules.mission.length() > 0){
                 builder.append(state.rules.mission);
-                return builder;
-            }
-
-            //objectives override mission?
-            if(state.rules.objectives.any()){
+            }else if(state.rules.objectives.any()){
                 boolean first = true;
                 for(var obj : state.rules.objectives){
                     if(!obj.qualified() || obj.hidden) continue;
 
                     String text = obj.text();
                     if(text != null && !text.isEmpty()){
+                        if(obj instanceof MapObjectives.TimerObjective){
+                            text = ensureTimerOnOwnRow(text);
+                        }
                         if(!first) builder.append("\n\n[white]");
                         builder.append(UI.formatIcons(text));
 
@@ -1151,59 +1935,158 @@ public class HudFragment{
                     }
                 }
 
-                //TODO: display standard status when empty objective?
-                if(builder.length() > 0){
-                    return builder;
+                if(builder.length() == 0){
+                    if(!player.team().activateUnitFactories()){
+                        builder.append("[lightgray]").append(Core.bundle.format("rules.unitfactoryactivation.objective", "[accent]" + UI.formatTime((float)Math.max(state.rules.unitActivationDelay(player.team()) - state.tick, 0f)))).append("[white]\n");
+                    }
+
+                    if(!state.rules.waves && state.rules.attackMode){
+                        int sum = Math.max(state.teams.present.sum(t -> t.team != player.team() ? t.cores.size : 0), 1);
+                        builder.append(sum > 1 ? enemycsf.get(sum) : enemycf.get(sum));
+                    }else if(!(state.afterGameOver && state.isCampaign())){
+                        if(!state.rules.waves && state.isCampaign()){
+                            builder.append("[lightgray]").append(Core.bundle.get("sector.curcapture"));
+                        }else if(state.rules.waves){
+                            ForkQoL.WaveBoardSummary board = currentWaveBoard();
+                            builder.append("[accent]Wave ").append(state.wave);
+                            if(state.rules.winWave > 1 && state.rules.winWave >= state.wave){
+                                builder.append("/").append(state.rules.winWave);
+                            }
+                            builder.append("[]");
+                            if(board.hasBoss){
+                                builder.append(" [scarlet]BOSS[]");
+                            }
+
+                            if(state.rules.waveTimer){
+                                builder.append("\n[lightgray]").append(logic.isWaitingWave() ? Core.bundle.get("wave.waveInProgress") : ForkQoL.formatCompactWaveTimer(state.wavetime)).append("[]");
+                            }else if(state.enemies == 0){
+                                builder.append("\n[lightgray]Waiting[]");
+                            }
+
+                            String hpLine = ForkQoL.formatWaveHpSummary(board.activeHp, board.nextHp);
+                            if(!hpLine.isEmpty()){
+                                builder.append("\n").append(hpLine);
+                            }
+                        }
+                    }
                 }
-            }
-
-            if(!player.team().activateUnitFactories()){
-                builder.append("[lightgray]").append(Core.bundle.format("rules.unitfactoryactivation.objective", "[accent]" + UI.formatTime((float)Math.max(state.rules.unitActivationDelay(player.team()) - state.tick, 0f)))).append("[white]\n");
-            }
-
-            if(!state.rules.waves && state.rules.attackMode){
-                int sum = Math.max(state.teams.present.sum(t -> t.team != player.team() ? t.cores.size : 0), 1);
-                builder.append(sum > 1 ? enemycsf.get(sum) : enemycf.get(sum));
-                return builder;
-            }
-
-            //do not show status after game over
-            if(state.afterGameOver && state.isCampaign()){
-                return builder;
-            }
-
-            if(!state.rules.waves && state.isCampaign()){
-                builder.append("[lightgray]").append(Core.bundle.get("sector.curcapture"));
-            }
-
-            if(!state.rules.waves){
-                return builder;
-            }
-
-            if(state.rules.winWave > 1 && state.rules.winWave >= state.wave){
-                builder.append(wavefc.get(state.wave, state.rules.winWave));
             }else{
-                builder.append(wavef.get(state.wave));
-            }
-            builder.append("\n");
-
-            if(state.enemies > 0){
-                if(state.enemies == 1){
-                    builder.append(enemyf.get(state.enemies));
-                }else{
-                    builder.append(enemiesf.get(state.enemies));
+                if(!player.team().activateUnitFactories()){
+                    builder.append("[lightgray]").append(Core.bundle.format("rules.unitfactoryactivation.objective", "[accent]" + UI.formatTime((float)Math.max(state.rules.unitActivationDelay(player.team()) - state.tick, 0f)))).append("[white]\n");
                 }
-                builder.append("\n");
+
+                if(!state.rules.waves && state.rules.attackMode){
+                    int sum = Math.max(state.teams.present.sum(t -> t.team != player.team() ? t.cores.size : 0), 1);
+                    builder.append(sum > 1 ? enemycsf.get(sum) : enemycf.get(sum));
+                }else if(!(state.afterGameOver && state.isCampaign())){
+                    if(!state.rules.waves && state.isCampaign()){
+                        builder.append("[lightgray]").append(Core.bundle.get("sector.curcapture"));
+                    }else if(state.rules.waves){
+                        ForkQoL.WaveBoardSummary board = currentWaveBoard();
+                        builder.append("[accent]Wave ").append(state.wave);
+                        if(state.rules.winWave > 1 && state.rules.winWave >= state.wave){
+                            builder.append("/").append(state.rules.winWave);
+                        }
+                        builder.append("[]");
+                        if(board.hasBoss){
+                            builder.append(" [scarlet]BOSS[]");
+                        }
+
+                        if(state.rules.waveTimer){
+                            builder.append("\n[lightgray]").append(logic.isWaitingWave() ? Core.bundle.get("wave.waveInProgress") : ForkQoL.formatCompactWaveTimer(state.wavetime)).append("[]");
+                        }else if(state.enemies == 0){
+                            builder.append("\n[lightgray]Waiting[]");
+                        }
+
+                        String hpLine = ForkQoL.formatWaveHpSummary(board.activeHp, board.nextHp);
+                        if(!hpLine.isEmpty()){
+                            builder.append("\n").append(hpLine);
+                        }
+                    }
+                }
             }
 
-            if(state.rules.waveTimer){
-                builder.append((logic.isWaitingWave() ? Core.bundle.get("wave.waveInProgress") : (waitingf.get((int)(state.wavetime/60)))));
-            }else if(state.enemies == 0){
-                builder.append(Core.bundle.get("waiting"));
+            if(!sameChars(builder, lastBriefWaveText)){
+                lastBriefWaveText.setLength(0);
+                lastBriefWaveText.append(builder);
+                lastMeasuredBriefWaveWidth = measureBriefWaveWidth(builder);
+            }
+            float targetRight = lastMeasuredBriefWaveWidth;
+            boolean hasRight = targetRight > 0.5f;
+            boolean canSkip = canSkipWave();
+
+            if(currentStatusRightWidth < 0f || hasRight != lastStatusHasRightText){
+                currentStatusRightWidth = targetRight;
+                pendingSmallerRightWidth = -1f;
+                rightWidthShrinkTimer = 0f;
+            }else if(targetRight > currentStatusRightWidth){
+                currentStatusRightWidth = targetRight;
+                pendingSmallerRightWidth = -1f;
+                rightWidthShrinkTimer = 0f;
+            }else if(targetRight < currentStatusRightWidth){
+                if(Math.abs(targetRight - pendingSmallerRightWidth) < 0.5f){
+                    rightWidthShrinkTimer += Time.delta / 60f;
+                }else{
+                    pendingSmallerRightWidth = targetRight;
+                    rightWidthShrinkTimer = 0f;
+                }
+                if(rightWidthShrinkTimer >= 1.5f){
+                    currentStatusRightWidth = targetRight;
+                    rightWidthShrinkTimer = 0f;
+                }
+            }else{
+                pendingSmallerRightWidth = -1f;
+                rightWidthShrinkTimer = 0f;
+            }
+
+            float naturalStatusW = 6f + (canSkip ? 6f : 12f) + leftWidth + (hasRight ? 12f + currentStatusRightWidth + 4f : 0f);
+            float naturalTotalW = naturalStatusW + (canSkip ? 40f : 0f);
+            float sidebarW = (ui != null && ui.sidebarfrag != null && ForkQoL.isLeftSidebarActive())
+                ? ui.sidebarfrag.getCurrentVisibleWidth()
+                : 0f;
+            float targetExt = Math.max(0f, sidebarW - naturalTotalW);
+            boolean straightBottom = sidebarW > 1f && sidebarW > naturalTotalW - 12f;
+
+            if(lastAppliedRightWidth != currentStatusRightWidth || hasRight != lastStatusHasRightText || canSkip != lastStatusCanSkip
+                || Math.abs(targetExt - lastHudExtWidth) > 0.05f || straightBottom != lastHudStraightBottom){
+                lastAppliedRightWidth = currentStatusRightWidth;
+                lastStatusHasRightText = hasRight;
+                lastStatusCanSkip = canSkip;
+                lastHudExtWidth = targetExt;
+                lastHudStraightBottom = straightBottom;
+
+                leftHostCell.width(leftWidth + targetExt);
+
+                if(hasRight){
+                    dividerCell.width(2f).padLeft(6f).padRight(4f);
+                    dividerCell.get().visible = true;
+                    lcell[0].width(currentStatusRightWidth).pad(4f, 2f, 4f, 2f);
+                }else{
+                    dividerCell.width(0f).padLeft(0f).padRight(0f);
+                    dividerCell.get().visible = false;
+                    lcell[0].width(0f).pad(0f);
+                }
+
+                table.background(canSkip ? Tex.wavepane : (straightBottom && squareStatusBg != null ? squareStatusBg : Tex.buttonEdge4));
+                table.margin(4f, 6f, 10f, canSkip ? 6f : 12f);
+                if(skipBtnCell != null){
+                    skipBtnCell.width(canSkip ? 40f : 0f);
+                    skipBtnCell.get().visible = canSkip;
+                }
+                if(skipBtnStyle != null && squareSkipUp != null){
+                    skipBtnStyle.up = straightBottom ? squareSkipUp : buttonRight;
+                    skipBtnStyle.over = straightBottom ? squareSkipOver : buttonRightOver;
+                    skipBtnStyle.down = straightBottom ? squareSkipDown : buttonRightDown;
+                    skipBtnStyle.disabled = straightBottom ? squareSkipDisabled : buttonRightDisabled;
+                }
+                table.invalidateHierarchy();
+                if(wavesMainTable != null){
+                    wavesMainTable.invalidateHierarchy();
+                }
             }
 
             return builder;
-        }).growX().pad(8f);
+        }).top().left().width(0f).pad(0f);
 
         table.row();
 
@@ -1255,35 +2138,49 @@ public class HudFragment{
             if(!result) count[0] = -1f;
             return result;
         }).colspan(2);
-        table.row();
+    }
 
-        Bits statuses = new Bits();
-
-        table.table().update(t -> {
-            t.left();
-            Bits applied = player.dead() ? null : player.unit().statusBits();
-            if(!statuses.equals(applied)){
-                t.clear();
-
-                if(applied != null){
-                    for(StatusEffect effect : content.statusEffects()){
-                        if(applied.get(effect.id) && effect.uiIcon.found()){
-                            t.image(effect.uiIcon).scaling(Scaling.fit).size(iconMed).get()
-                            .addListener(new Tooltip(l -> l.label(() ->
-                                player.dead() ? "" : effect.localizedName + " [lightgray]" + (player.unit().getDuration(effect) >= Float.MAX_VALUE ? "∞" : UI.formatTime(player.unit().getDuration(effect)))).style(Styles.outlineLabel)));
-                        }
-                    }
-
-                    statuses.set(applied);
-                }else{
-                    statuses.clear();
+    private static Drawable makeSquareHudDrawable(Color borderColor, boolean leftBorder){
+        return new BaseDrawable(){
+            @Override
+            public void draw(float x, float y, float width, float height){
+                float border = Scl.scl(4f);
+                Draw.color(0f, 0f, 0f, 0.6f);
+                Fill.crect(x, y, width, height);
+                Draw.color(borderColor);
+                // Bottom & right square borders matching vanilla wavepane/buttonEdge4
+                Fill.crect(x, y, width, border);
+                Fill.crect(x + width - border, y, border, height);
+                if(leftBorder){
+                    Fill.crect(x, y, border, height);
                 }
+                Draw.reset();
             }
-        }).left();
+        };
+    }
+
+    public float leftHudBottomInset(){
+        if(wavesMainTable == null || !wavesMainTable.visible) return 120f;
+        float h = wavesMainTable.getPrefHeight() / Math.max(0.01f, Scl.scl(1f));
+        return Math.max(0f, h);
+    }
+
+    public float leftHudWidth(){
+        if(wavesMainTable == null || !wavesMainTable.visible || statusBarTable == null) return 0f;
+        return Math.max(0f, statusBarTable.getPrefWidth() / Math.max(0.01f, Scl.scl(1f)));
     }
 
     private boolean canSkipWave(){
-        return state.rules.waves && state.rules.waveSending && ((net.server() || player.admin) || !net.active()) && state.enemies == 0 && !spawner.isSpawning();
+        return ForkQoL.canSkipWave(
+            state.rules.waves,
+            state.rules.waveSending,
+            (net.server() || player.admin) || !net.active(),
+            state.enemies,
+            spawner.isSpawning(),
+            state.wave,
+            state.rules.winWave,
+            ForkQoL.multiWaveSkip
+        );
     }
 
     public boolean shown() {

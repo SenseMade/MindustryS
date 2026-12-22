@@ -6,6 +6,7 @@ import arc.assets.loaders.*;
 import arc.files.*;
 import arc.func.*;
 import arc.graphics.*;
+import arc.graphics.Texture.*;
 import arc.struct.IntSet.*;
 import arc.struct.*;
 import arc.util.*;
@@ -28,6 +29,7 @@ import java.io.*;
 import static mindustry.Vars.*;
 
 public class Maps{
+    private static final int previewCacheVersion = 1;
     /** All generation filter types. */
     public static Prov<GenerateFilter>[] allFilterTypes = new Prov[]{
     NoiseFilter::new, ScatterFilter::new, TerrainFilter::new, DistortFilter::new,
@@ -251,7 +253,8 @@ public class Maps{
                 Pixmap pix = MapIO.generatePreview(world.tiles);
                 writeCache(map);
 
-                map.texture = new Texture(pix);
+                map.texture = new Texture(pix, true);
+                map.texture.setFilter(TextureFilter.mipMapLinearLinear, TextureFilter.nearest);
                 mainExecutor.submit(() -> {
                     map.previewFile().writePng(pix);
                     pix.dispose();
@@ -273,7 +276,7 @@ public class Maps{
         file.copyTo(dest);
 
         Map map = loadMap(dest, true);
-        Exception[] error = {null};
+        Throwable[] error = {null};
 
         createNewPreview(map, e -> {
             maps.remove(map);
@@ -387,13 +390,11 @@ public class Maps{
         for(Map map : maps){
             //try to load preview
             if(map.previewFile().exists()){
-                //this may fail, but calls queueNewPreview
-                Core.assets.load(new AssetDescriptor<>(map.previewFile().path() + "." + mapExtension, Texture.class, new MapPreviewParameter(map))).loaded = t -> map.texture = t;
-
                 try{
                     readCache(map);
+                    //this may fail, but calls queueNewPreview
+                    Core.assets.load(new AssetDescriptor<>(map.previewFile().path() + "." + mapExtension, Texture.class, new MapPreviewParameter(map))).loaded = t -> map.texture = t;
                 }catch(Exception e){
-                    e.printStackTrace();
                     queueNewPreview(map);
                 }
             }else{
@@ -415,12 +416,13 @@ public class Maps{
         Core.app.post(() -> previewList.add(map));
     }
 
-    private void createNewPreview(Map map, Cons<Exception> failed){
+    private void createNewPreview(Map map, Cons<Throwable> failed){
         try{
             //if it's here, then the preview failed to load or doesn't exist, make it
             //this has to be done synchronously!
             Pixmap pix = MapIO.generatePreview(map);
-            map.texture = new Texture(pix);
+            map.texture = new Texture(pix, true);
+            map.texture.setFilter(TextureFilter.mipMapLinearLinear, TextureFilter.nearest);
             mainExecutor.submit(() -> {
                 try{
                     map.previewFile().writePng(pix);
@@ -431,7 +433,8 @@ public class Maps{
                     pix.dispose();
                 }
             });
-        }catch(Exception e){
+        }catch(Throwable e){
+            //includes running out of memory
             failed.get(e);
             Log.err("Failed to generate preview!", e);
         }
@@ -439,7 +442,7 @@ public class Maps{
 
     private void writeCache(Map map) throws IOException{
         try(DataOutputStream stream = new DataOutputStream(map.cacheFile().write(false, Streams.defaultBufferSize))){
-            stream.write(0);
+            stream.write(previewCacheVersion);
             stream.writeInt(map.spawns);
             stream.write(map.teams.size);
             IntSetIterator iter = map.teams.iterator();
@@ -451,7 +454,10 @@ public class Maps{
 
     private void readCache(Map map) throws IOException{
         try(DataInputStream stream = new DataInputStream(map.cacheFile().read(Streams.defaultBufferSize))){
-            stream.read(); //version
+            int version = stream.read(); //version
+            if(version != previewCacheVersion){
+                throw new IOException("Outdated map preview cache version: " + version);
+            }
             map.spawns = stream.readInt();
             int teamsize = stream.readByte();
             for(int i = 0; i < teamsize; i++){

@@ -34,22 +34,30 @@ public final class LauncherConfig{
     }
 
     public static Path defaultDataDir(){
+        return resolveDataDir("MindustryMultiCore");
+    }
+
+    public static Path localTestDataDir(){
+        return resolveDataDir("MindustryLocalTest");
+    }
+
+    private static Path resolveDataDir(String folderName){
         String os = System.getProperty("os.name", "").toLowerCase(Locale.ROOT);
         if(os.contains("win")){
             String localAppData = System.getenv("LOCALAPPDATA");
             if(localAppData != null && !localAppData.trim().isEmpty()){
-                return Paths.get(localAppData, "MindustryMultiCore");
+                return Paths.get(localAppData, folderName);
             }
-            return Paths.get(System.getProperty("user.home", "."), "AppData", "Local", "MindustryMultiCore");
+            return Paths.get(System.getProperty("user.home", "."), "AppData", "Local", folderName);
         }
         if(os.contains("mac")){
-            return Paths.get(System.getProperty("user.home", "."), "Library", "Application Support", "MindustryMultiCore");
+            return Paths.get(System.getProperty("user.home", "."), "Library", "Application Support", folderName);
         }
         String xdg = System.getenv("XDG_DATA_HOME");
         if(xdg != null && !xdg.trim().isEmpty()){
-            return Paths.get(xdg, "MindustryMultiCore");
+            return Paths.get(xdg, folderName);
         }
-        return Paths.get(System.getProperty("user.home", "."), ".local", "share", "MindustryMultiCore");
+        return Paths.get(System.getProperty("user.home", "."), ".local", "share", folderName);
     }
 
     public static LauncherConfig load(Path file){

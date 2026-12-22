@@ -109,7 +109,18 @@ public class Binding{
     performanceMetrics = KeyBind.add("performance_metrics", KeyCode.unset),
 
     lockInfo = KeyBind.add("lock_info", KeyCode.altLeft, "fork_qol"),
-    quickLockInfo = KeyBind.add("quick_lock_info", KeyCode.mouseRight)
+    quickLockInfo = KeyBind.add("quick_lock_info", KeyCode.mouseRight),
+    quickSnapshot = KeyBind.add("quick_snapshot", KeyCode.f7),
+    sidebarTool01 = KeyBind.add("sidebar_tool_01", KeyCode.num1),
+    sidebarTool02 = KeyBind.add("sidebar_tool_02", KeyCode.num2),
+    sidebarTool03 = KeyBind.add("sidebar_tool_03", KeyCode.num3),
+    sidebarTool04 = KeyBind.add("sidebar_tool_04", KeyCode.num4),
+    sidebarTool05 = KeyBind.add("sidebar_tool_05", KeyCode.num5),
+    sidebarTool06 = KeyBind.add("sidebar_tool_06", KeyCode.num6),
+    sidebarTool07 = KeyBind.add("sidebar_tool_07", KeyCode.num7),
+    sidebarTool08 = KeyBind.add("sidebar_tool_08", KeyCode.num8),
+    sidebarTool09 = KeyBind.add("sidebar_tool_09", KeyCode.num9),
+    sidebarTool10 = KeyBind.add("sidebar_tool_10", KeyCode.num0)
     ;
 
     //dummy static class initializer
