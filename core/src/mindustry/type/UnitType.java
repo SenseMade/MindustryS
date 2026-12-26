@@ -820,21 +820,68 @@ public class UnitType extends UnlockableContent implements Senseable{
         table.row();
         table.add(statusHolder).growX().left();
 
-        if(unit.controller() instanceof LogicAI ai){
-            table.row();
-            PlacementFragment.addProcessorControlRow(table, () -> unit.controller() instanceof LogicAI l ? l.controller : null);
-            table.row();
-            table.label(() -> Iconc.settings + " " + (long)unit.flag + "").color(Color.lightGray).growX().wrap().left();
-            if(net.active() && ai.controller != null && ai.controller.lastAccessed != null){
-                table.row();
-                table.add(Core.bundle.format("lastaccessed", ai.controller.lastAccessed)).width(260f).wrap().left();
-            }
-        }else if(net.active() && unit.lastCommanded != null){
-            table.row();
-            table.add(Core.bundle.format("lastcommanded", unit.lastCommanded)).width(260f).wrap().left();
-        }
+        table.row();
+        table.add(buildProcessorControlSection(unit)).growX().left();
 
         table.row();
+    }
+
+    /**
+     * Builds the reactive processor-control / last-commanded section for a unit card or sticker.
+     * Dynamically updates as {@link #activeProcessorController(Unit)} changes (e.g., processor destroyed).
+     */
+    public static Table buildProcessorControlSection(Unit unit){
+        return buildProcessorControlSection(unit, (holder, ctrl) -> {
+            PlacementFragment.addProcessorControlRow(holder, () -> activeProcessorController(unit));
+            holder.row();
+            holder.label(() -> Iconc.settings + " " + (long)unit.flag + "").color(Color.lightGray).growX().wrap().left();
+            if(net != null && net.active() && ctrl.lastAccessed != null){
+                holder.row();
+                holder.add(Core.bundle.format("lastaccessed", ctrl.lastAccessed)).width(260f).wrap().left();
+            }
+        }, (holder, cmd) -> {
+            holder.add(Core.bundle.format("lastcommanded", cmd)).width(260f).wrap().left();
+        });
+    }
+
+    public static Table buildProcessorControlSection(Unit unit, Cons2<Table, Building> buildControlled, Cons2<Table, String> buildLastCommanded){
+        Table controlHolder = new Table();
+        controlHolder.left();
+        Building[] lastCtrl = {null};
+        String[] lastAccessed = {null};
+        String[] lastCommanded = {null};
+        boolean[] initializedControl = {false};
+        Runnable syncControl = () -> {
+            if(initializedControl[0] && unit.dead()) return;
+            Building ctrl = activeProcessorController(unit);
+            String acc = (ctrl != null && net != null && net.active()) ? ctrl.lastAccessed : null;
+            String cmd = (ctrl == null && net != null && net.active()) ? unit.lastCommanded : null;
+            if(initializedControl[0]
+                && ctrl == lastCtrl[0]
+                && java.util.Objects.equals(acc, lastAccessed[0])
+                && java.util.Objects.equals(cmd, lastCommanded[0])){
+                return;
+            }
+            initializedControl[0] = true;
+            lastCtrl[0] = ctrl;
+            lastAccessed[0] = acc;
+            lastCommanded[0] = cmd;
+            controlHolder.clearChildren();
+            if(ctrl != null){
+                buildControlled.get(controlHolder, ctrl);
+            }else if(cmd != null){
+                buildLastCommanded.get(controlHolder, cmd);
+            }
+        };
+        syncControl.run();
+        controlHolder.update(syncControl);
+        return controlHolder;
+    }
+
+    /** Returns the live, valid processor currently controlling {@code unit}, or {@code null} if dead or uncontrolled. */
+    public static @Nullable Building activeProcessorController(@Nullable Unit unit){
+        if(unit == null || !(unit.controller() instanceof LogicAI ai)) return null;
+        return (ai.controller != null && ai.controller.isValid()) ? ai.controller : null;
     }
 
     /** @return whether this block supports a specific environment. */

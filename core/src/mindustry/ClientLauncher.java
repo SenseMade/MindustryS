@@ -31,12 +31,30 @@ import static mindustry.Vars.*;
 
 public abstract class ClientLauncher extends ApplicationCore implements Platform{
     private static final int loadingFPS = 20;
+    public static final int menuUnlimitedCapFps = 120;
+    public static final int backgroundCapFps = 30;
 
     private long nextFrame;
     private long beginTime;
     private long lastTargetFps = -1;
     private boolean finished = false;
     private LoadRenderer loader;
+
+    /**
+     * Resolves the effective desktop FPS cap (0 = unlimited).
+     * Prevents uncapped GPU spin (100% utilization) when unfocused/minimized or sitting on the main menu
+     * while preserving full unlimited FPS during active focused gameplay.
+     */
+    public static int resolveEffectiveFpsCap(int configuredFpsCap, boolean inMenu, boolean inBackground){
+        int target = (configuredFpsCap > 0 && configuredFpsCap <= 240) ? configuredFpsCap : 0;
+        if(inMenu && target == 0){
+            target = menuUnlimitedCapFps;
+        }
+        if(inBackground){
+            target = target == 0 ? backgroundCapFps : Math.min(target, backgroundCapFps);
+        }
+        return target;
+    }
 
     @Override
     public void setup(){
@@ -218,16 +236,29 @@ public abstract class ClientLauncher extends ApplicationCore implements Platform
     public void update(){
         PerfCounter.update.begin();
 
-        int targetfps = ios ? 0 : Core.settings.getInt("fpscap", 120);
-        boolean changed = lastTargetFps != targetfps && lastTargetFps != -1;
+        int configuredFps = ios ? 0 : Core.settings.getInt("fpscap", 120);
+        boolean inMenu = finished && state != null && state.isMenu();
+        boolean inBackground = finished && !mobile && isWindowInBackground();
+        int targetfps = ios ? 0 : resolveEffectiveFpsCap(configuredFps, inMenu, inBackground);
+        boolean changed = lastTargetFps != targetfps;
         boolean limitFps = targetfps > 0 && targetfps <= 240;
 
         lastTargetFps = targetfps;
 
-        if(limitFps && !changed){
-            nextFrame += (1000 * 1000000) / targetfps;
+        long frameStartNs = Time.nanos();
+        if(limitFps){
+            long frameNs = 1_000_000_000L / targetfps;
+            if(changed){
+                nextFrame = frameStartNs + frameNs;
+            }else{
+                nextFrame += frameNs;
+                // Prevent uncapped catch-up bursts after loading stalls, pauses, or alt-tabbing
+                if(nextFrame < frameStartNs - frameNs){
+                    nextFrame = frameStartNs + frameNs;
+                }
+            }
         }else{
-            nextFrame = Time.nanos();
+            nextFrame = frameStartNs;
         }
 
         if(!finished){
@@ -242,7 +273,7 @@ public abstract class ClientLauncher extends ApplicationCore implements Platform
                     listener.init();
                 }
                 mods.eachClass(Mod::init);
-                EffectSizeProber.probeAll();
+                EffectSizeProber.beginStartupSession();
                 finished = true;
                 Events.fire(new ClientLoadEvent());
                 Log.info("Total time to load: @ms", Time.timeSinceMillis(beginTime));
@@ -256,6 +287,10 @@ public abstract class ClientLauncher extends ApplicationCore implements Platform
                 }))));
             }
         }else{
+            if(EffectSizeProber.hasPendingSessionWork()){
+                EffectSizeProber.stepFrameSlice(EffectSizeProber.DEFAULT_SLICE_BUDGET_MS);
+            }
+
             asyncCore.begin();
 
             super.update();

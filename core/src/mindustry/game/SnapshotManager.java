@@ -284,7 +284,7 @@ public class SnapshotManager{
         if(activeGroup == null && canTakeSnapshot()){
             bindCurrentGame(false);
         }
-        if(!canTakeSnapshot() || !state.isPlaying()){
+        if(!canTakeSnapshot() || state == null || state.isPaused() || !state.isPlaying()){
             return;
         }
         if(Core.scene != null && Core.scene.hasDialog()){

@@ -24,11 +24,12 @@ public final class InstancedSpriteBucket{
     public static final int defaultInitialCapacity = 4096;
     public static final int maxInstances = 65536;
 
+    private final int initialCap;
     private final int maxCap;
     private final boolean ordered;
-    private int[] staging;
-    private ByteBuffer buffer;
-    private IntBuffer intView;
+    private @Nullable int[] staging;
+    private @Nullable ByteBuffer buffer;
+    private @Nullable IntBuffer intView;
     private boolean synced = true;
     private int capacity;
     private int count;
@@ -55,8 +56,14 @@ public final class InstancedSpriteBucket{
 
     public InstancedSpriteBucket(int initialCapacity, int maxCapacity, boolean ordered){
         this.ordered = ordered;
-        this.capacity = Math.max(16, initialCapacity);
-        this.maxCap = Math.max(this.capacity, maxCapacity);
+        this.initialCap = Math.max(16, initialCapacity);
+        this.capacity = 0;
+        this.maxCap = Math.max(this.initialCap, maxCapacity);
+    }
+
+    private void ensureAllocated(){
+        if(staging != null) return;
+        this.capacity = this.initialCap;
         this.staging = new int[this.capacity * strideInts];
         this.buffer = Buffers.newByteBuffer(this.capacity * strideBytes);
         this.buffer.order(ByteOrder.nativeOrder());
@@ -68,12 +75,16 @@ public final class InstancedSpriteBucket{
         }
     }
 
+    public boolean isAllocated(){
+        return staging != null;
+    }
+
     public int count(){
         return count;
     }
 
     public int capacity(){
-        return capacity;
+        return capacity > 0 ? capacity : initialCap;
     }
 
     public boolean canAccept(Texture tex, int slots){
@@ -100,18 +111,20 @@ public final class InstancedSpriteBucket{
     }
 
     public ByteBuffer rawBuffer(){
+        ensureAllocated();
         syncToNativeBuffer();
         return buffer;
     }
 
     private void syncToNativeBuffer(){
-        if(synced) return;
+        if(synced || staging == null || intView == null) return;
         intView.clear();
         intView.put(staging, 0, count * strideInts);
         synced = true;
     }
 
     public void clear(){
+        if(count == 0 && boundTexture == null && runNum == 0) return;
         count = 0;
         boundTexture = null;
         if(ordered && runTextures != null && runNum > 0){
@@ -119,7 +132,7 @@ public final class InstancedSpriteBucket{
         }
         runNum = 0;
         synced = true;
-        buffer.clear();
+        if(buffer != null) buffer.clear();
     }
 
     public boolean tryAdd(TextureRegion region, float x, float y, float width, float height, float rotationDeg){
@@ -157,7 +170,9 @@ public final class InstancedSpriteBucket{
             return false;
         }
 
-        if(count >= capacity){
+        if(staging == null){
+            ensureAllocated();
+        }else if(count >= capacity){
             if(!grow()) return false;
         }
 
@@ -248,6 +263,31 @@ public final class InstancedSpriteBucket{
         }
 
         Draw.flush();
+        shader.bind();
+        shader.setUniformMatrix4("u_projTrans", projection);
+        Core.gl20.glEnable(Gl.blend);
+        blending.apply();
+
+        int calls = flushBound(quadVbo, locQuadPos, locPosSize, locUv, locRot, locColor, locMixColor);
+
+        if(blending != Blending.normal){
+            Blending.normal.apply();
+        }
+        return calls;
+    }
+
+    /**
+     * Flushes this bucket assuming the caller has already flushed SpriteBatch, bound the instanced shader
+     * + projection uniform, enabled blending, and applied the desired blend mode.
+     */
+    public int flushBound(
+        int quadVbo,
+        int locQuadPos, int locPosSize, int locUv, int locRot, int locColor, int locMixColor
+    ){
+        if(count == 0 || boundTexture == null){
+            clear();
+            return 0;
+        }
 
         int slot = ringIndex;
         ringIndex = (ringIndex + 1) % RING_SIZE;
@@ -289,13 +329,6 @@ public final class InstancedSpriteBucket{
             Core.gl30.glBindVertexArray(0);
             Core.gl20.glBindBuffer(Gl.arrayBuffer, 0);
         }
-
-        shader.bind();
-        shader.setUniformMatrix4("u_projTrans", projection);
-        shader.setUniformi("u_texture", 0);
-
-        Core.gl20.glEnable(Gl.blend);
-        blending.apply();
 
         Core.gl30.glBindVertexArray(vaos[slot]);
         Core.gl20.glBindBuffer(Gl.arrayBuffer, instanceVbos[slot]);
@@ -342,9 +375,6 @@ public final class InstancedSpriteBucket{
 
         Core.gl30.glBindVertexArray(0);
         Core.gl20.glBindBuffer(Gl.arrayBuffer, 0);
-        if(blending != Blending.normal){
-            Blending.normal.apply();
-        }
 
         clear();
         return drawCalls;

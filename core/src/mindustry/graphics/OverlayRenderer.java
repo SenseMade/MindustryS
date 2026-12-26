@@ -190,11 +190,12 @@ public class OverlayRenderer{
         unitOutlineInitAttempted = false;
     }
 
-    public void drawStickerSpectatedHighlight(){
+    public boolean drawStickerSpectatedHighlight(){
         Displayable target = ui != null && ui.hudfrag != null && ui.hudfrag.blockfrag != null
             ? ui.hudfrag.blockfrag.stickerSpectatedTarget() : null;
-        if(!mindustry.ui.fragments.PlacementFragment.shouldHighlightSpectated(target)) return;
+        if(!mindustry.ui.fragments.PlacementFragment.shouldHighlightSpectated(target)) return false;
 
+        Draw.proj(Core.camera);
         float pulse = 0.5f + 0.5f * Mathf.sin(Time.globalTime * 0.25f);
         Draw.reset();
 
@@ -260,6 +261,7 @@ public class OverlayRenderer{
                 Draw.reset();
             }
         }
+        return true;
     }
 
     private static void drawOutwardHalo(float x0, float y0, float x1, float y1, float spread, float innerAlpha){

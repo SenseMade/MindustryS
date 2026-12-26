@@ -111,6 +111,7 @@ public class Binding{
     lockInfo = KeyBind.add("lock_info", KeyCode.altLeft, "fork_qol"),
     quickLockInfo = KeyBind.add("quick_lock_info", KeyCode.mouseRight),
     quickSnapshot = KeyBind.add("quick_snapshot", KeyCode.f7),
+    rangeViewer = KeyBind.add("range_viewer", KeyCode.f4),
     sidebarTool01 = KeyBind.add("sidebar_tool_01", KeyCode.num1),
     sidebarTool02 = KeyBind.add("sidebar_tool_02", KeyCode.num2),
     sidebarTool03 = KeyBind.add("sidebar_tool_03", KeyCode.num3),

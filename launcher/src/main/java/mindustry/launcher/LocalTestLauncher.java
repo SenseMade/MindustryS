@@ -33,17 +33,29 @@ public final class LocalTestLauncher{
             }
         }
 
+        System.setProperty("sun.java2d.uiScale.enabled", "true");
+        System.setProperty("awt.useSystemAAFontSettings", "lcd");
+        System.setProperty("swing.aatext", "true");
+
+        Path dataDir = LauncherConfig.localTestDataDir();
+        Path configFile = dataDir.resolve("launcher.properties");
+        LauncherConfig earlyCfg = LauncherConfig.load(configFile);
+        Path earlySteam = (earlyCfg.steamDir != null && !earlyCfg.steamDir.trim().isEmpty())
+            ? Paths.get(earlyCfg.steamDir.trim())
+            : SteamLocator.detectSteamMindustryDir().orElse(null);
+        if(GameProcessLauncher.tryRelaunchOnModernJava(LocalTestLauncher.class, earlySteam, args)){
+            return;
+        }
+
         try{
             UIManager.setLookAndFeel(UIManager.getCrossPlatformLookAndFeelClassName());
         }catch(Exception ignored){
         }
 
-        Path dataDir = LauncherConfig.localTestDataDir();
         SteamHandoffManager.recoverPendingHandoff(dataDir);
-        Path configFile = dataDir.resolve("launcher.properties");
         Path launcherDir = resolveLauncherDir();
 
-        LauncherConfig config = LauncherConfig.load(configFile);
+        LauncherConfig config = earlyCfg;
         config.githubRepo = "";
         if(modeOverride != null){
             config.mode = modeOverride;
@@ -102,7 +114,7 @@ public final class LocalTestLauncher{
             if(!finalShowSettings){
                 frame.startAutoLaunchSequence();
             }else{
-                frame.setStatus("Review local test settings and click Launch Local Build.");
+                frame.setStatus("Ready \u2014 select mode or click Launch Local Build.");
             }
         });
     }

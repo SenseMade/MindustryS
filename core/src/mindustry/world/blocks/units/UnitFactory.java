@@ -384,22 +384,39 @@ public class UnitFactory extends UnitBlock{
 
         @Override
         public void draw(){
-            Draw.rect(region, x, y);
-            Draw.rect(outRegion, x, y, rotdeg());
+            boolean instanced = false;
+            if(getClass() == UnitFactoryBuild.class && minfo.mod == null && renderer != null && renderer.instanced.isBlockLayerActive(Layer.block)
+                && region != null && region.texture != null
+                && outRegion != null && outRegion.texture != null
+                && topRegion != null && topRegion.texture != null
+                && renderer.instanced.canAcceptBlockBase(2)
+                && renderer.instanced.canAcceptBlockOverTop(1)){
+                renderer.instanced.addBlockBase(region, x, y);
+                renderer.instanced.addBlockBase(outRegion, x, y, rotdeg());
+                renderer.instanced.addBlockOverTop(topRegion, x, y, 0f);
+                instanced = true;
+            }
+
+            if(!instanced){
+                Draw.rect(region, x, y);
+                Draw.rect(outRegion, x, y, rotdeg());
+            }
 
             if(currentPlan != -1){
                 UnitPlan plan = plans.get(currentPlan);
                 Draw.draw(Layer.blockOver, () -> Drawf.construct(this, plan.unit, rotdeg() - 90f, progress / plan.time, speedScl, time));
             }
 
-            Draw.z(Layer.blockOver);
-
             payRotation = rotdeg();
-            drawPayload();
+            if(payload != null){
+                Draw.z(Layer.blockOver);
+                drawPayload();
+            }
 
-            Draw.z(Layer.blockOver + 0.1f);
-
-            Draw.rect(topRegion, x, y);
+            if(!instanced){
+                Draw.z(Layer.blockOver + 0.1f);
+                Draw.rect(topRegion, x, y);
+            }
         }
 
         @Override

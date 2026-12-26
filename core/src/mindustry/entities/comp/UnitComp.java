@@ -36,7 +36,6 @@ import static mindustry.logic.GlobalVars.*;
 
 @Component(base = true)
 abstract class UnitComp implements Healthc, Physicsc, Hitboxc, Statusc, Teamc, Itemsc, Rotc, Unitc, Weaponsc, Drawc, Syncc, Shieldc, Displayable, Ranged, Minerc, Builderc, Senseable, Settable{
-    private static final Vec2 tmp1 = new Vec2(), tmp2 = new Vec2();
     static final float warpDst = 8f;
 
     @Import boolean dead, disarmed;
@@ -99,9 +98,18 @@ abstract class UnitComp implements Healthc, Physicsc, Hitboxc, Statusc, Teamc, I
     }
 
     public void moveAt(Vec2 vector, float acceleration){
-        Vec2 t = tmp1.set(vector); //target vector
-        tmp2.set(t).sub(vel).limit(acceleration * vector.len() * Time.delta); //delta vector
-        vel.add(tmp2);
+        float dx = vector.x - vel.x;
+        float dy = vector.y - vel.y;
+        float limit = acceleration * vector.len() * Time.delta;
+        float limit2 = limit * limit;
+        float len2 = dx * dx + dy * dy;
+        if(len2 > limit2){
+            float scl = (float)Math.sqrt(limit2 / len2);
+            dx *= scl;
+            dy *= scl;
+        }
+        vel.x += dx;
+        vel.y += dy;
     }
 
     public float floorSpeedMultiplier(){
@@ -760,15 +768,13 @@ abstract class UnitComp implements Healthc, Physicsc, Hitboxc, Statusc, Teamc, I
             ParallelContext.defer(this::kill);
         }
 
-        if(!headless){
-            ParallelContext.defer(() -> {
-                control.sound.loop(type.loopSound, this, type.loopSoundVolume);
-                if(type.moveSound != Sounds.none){
-                    float progress = Mathf.clamp(vel.len() / type.speed);
-                    float pitch = Mathf.lerp(type.moveSoundPitchMin,  type.moveSoundPitchMax, progress);
-                    control.sound.loop(type.moveSound, this, type.moveSoundVolume * progress, pitch);
-                }
-            });
+        if(!headless && !ParallelContext.isInParallelPass()){
+            control.sound.loop(type.loopSound, this, type.loopSoundVolume);
+            if(type.moveSound != Sounds.none){
+                float progress = Mathf.clamp(vel.len() / type.speed);
+                float pitch = Mathf.lerp(type.moveSoundPitchMin,  type.moveSoundPitchMax, progress);
+                control.sound.loop(type.moveSound, this, type.moveSoundVolume * progress, pitch);
+            }
         }
 
         //check if environment is unsupported
@@ -779,17 +785,9 @@ abstract class UnitComp implements Healthc, Physicsc, Hitboxc, Statusc, Teamc, I
             });
         }
 
-        if(abilities.length > 0){
-            if(ParallelContext.isInParallelPass()){
-                ParallelContext.defer(() -> {
-                    for(Ability a : abilities){
-                        a.update(self());
-                    }
-                });
-            }else{
-                for(Ability a : abilities){
-                    a.update(self());
-                }
+        if(abilities.length > 0 && !ParallelContext.isInParallelPass()){
+            for(Ability a : abilities){
+                a.update(self());
             }
         }
 

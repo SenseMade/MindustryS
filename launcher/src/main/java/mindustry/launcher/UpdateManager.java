@@ -38,8 +38,74 @@ public final class UpdateManager{
         }
     }
 
+    public static final class UpdateCheckResult{
+        public enum State{
+            UPDATE_AVAILABLE,
+            UP_TO_DATE,
+            NO_REPO,
+            OFFLINE_OR_NONE
+        }
+
+        private final State state;
+        private final String latestTag;
+        private final String assetName;
+        private final String detail;
+
+        public UpdateCheckResult(State state, String latestTag, String assetName, String detail){
+            this.state = state;
+            this.latestTag = latestTag == null ? "" : latestTag;
+            this.assetName = assetName == null ? "" : assetName;
+            this.detail = detail == null ? "" : detail;
+        }
+
+        public State state(){ return state; }
+        public String latestTag(){ return latestTag; }
+        public String assetName(){ return assetName; }
+        public String detail(){ return detail; }
+    }
+
     public interface ProgressListener{
         void onProgress(String status, long bytesRead, long totalBytes);
+    }
+
+    static UpdateCheckResult evaluateUpdateCheck(LauncherConfig config, Path dataDir, ReleaseInfo release){
+        if(release == null){
+            return new UpdateCheckResult(UpdateCheckResult.State.OFFLINE_OR_NONE, "", "", "No release information available.");
+        }
+        String desiredAsset = config.targetAssetName();
+        String assetName = release.assets().containsKey(desiredAsset) ? desiredAsset
+            : (release.assets().containsKey("Mindustry.jar") ? "Mindustry.jar" : null);
+        if(assetName == null){
+            return new UpdateCheckResult(UpdateCheckResult.State.OFFLINE_OR_NONE, release.tagName(), "", "Latest release has no JAR asset.");
+        }
+        Path cachedJar = dataDir != null ? dataDir.resolve(assetName) : null;
+        String latestTag = release.tagName() == null ? "" : release.tagName().trim();
+        boolean upToDate = !latestTag.isEmpty()
+            && latestTag.equals(config.installedTag)
+            && cachedJar != null
+            && Files.isRegularFile(cachedJar);
+        if(upToDate){
+            return new UpdateCheckResult(UpdateCheckResult.State.UP_TO_DATE, latestTag, assetName, "Up to date (" + latestTag + ")");
+        }
+        return new UpdateCheckResult(UpdateCheckResult.State.UPDATE_AVAILABLE, latestTag, assetName,
+            latestTag.isEmpty() ? "Update available" : "Update available: " + latestTag);
+    }
+
+    /**
+     * Performs a lightweight read-only check against GitHub Releases without downloading the JAR.
+     */
+    public static UpdateCheckResult checkForUpdate(LauncherConfig config, Path dataDir){
+        String repo = (config == null || config.githubRepo == null) ? "" : config.githubRepo.trim();
+        if(repo.isEmpty()){
+            return new UpdateCheckResult(UpdateCheckResult.State.NO_REPO, "", "", "GitHub repo not configured.");
+        }
+        try{
+            ReleaseInfo release = fetchLatestRelease(repo);
+            return evaluateUpdateCheck(config, dataDir, release);
+        }catch(IOException e){
+            return new UpdateCheckResult(UpdateCheckResult.State.OFFLINE_OR_NONE, "", "",
+                "Update check unavailable (" + e.getMessage() + ")");
+        }
     }
 
     public static Path resolveOrUpdateJar(

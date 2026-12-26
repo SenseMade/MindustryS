@@ -290,19 +290,43 @@ public class Reconstructor extends UnitBlock{
 
         @Override
         public void draw(){
-            Draw.rect(region, x, y);
-
-            //draw input
-            boolean fallback = true;
-            for(int i = 0; i < 4; i++){
-                if(blends(i) && i != rotation){
-                    Draw.rect(inRegion, x, y, (i * 90) - 180);
-                    fallback = false;
+            boolean instanced = false;
+            if(getClass() == ReconstructorBuild.class && minfo.mod == null && renderer != null && renderer.instanced.isBlockLayerActive(Layer.block)
+                && region != null && region.texture != null
+                && inRegion != null && inRegion.texture != null
+                && outRegion != null && outRegion.texture != null
+                && topRegion != null && topRegion.texture != null
+                && renderer.instanced.canAcceptBlockBase(6)
+                && renderer.instanced.canAcceptBlockOverTop(1)){
+                renderer.instanced.addBlockBase(region, x, y);
+                boolean fallback = true;
+                for(int i = 0; i < 4; i++){
+                    if(blends(i) && i != rotation){
+                        renderer.instanced.addBlockBase(inRegion, x, y, (i * 90) - 180);
+                        fallback = false;
+                    }
                 }
+                if(fallback) renderer.instanced.addBlockBase(inRegion, x, y, rotation * 90);
+                renderer.instanced.addBlockBase(outRegion, x, y, rotdeg());
+                renderer.instanced.addBlockOverTop(topRegion, x, y, 0f);
+                instanced = true;
             }
-            if(fallback) Draw.rect(inRegion, x, y, rotation * 90);
 
-            Draw.rect(outRegion, x, y, rotdeg());
+            if(!instanced){
+                Draw.rect(region, x, y);
+
+                //draw input
+                boolean fallback = true;
+                for(int i = 0; i < 4; i++){
+                    if(blends(i) && i != rotation){
+                        Draw.rect(inRegion, x, y, (i * 90) - 180);
+                        fallback = false;
+                    }
+                }
+                if(fallback) Draw.rect(inRegion, x, y, rotation * 90);
+
+                Draw.rect(outRegion, x, y, rotdeg());
+            }
 
             if(constructing() && hasArrived()){
                 Draw.draw(Layer.blockOver, () -> {
@@ -311,14 +335,15 @@ public class Reconstructor extends UnitBlock{
                     Draw.reset();
                     Drawf.construct(this, upgrade(payload.unit.type), payload.rotation() - 90f, progress / constructTime, speedScl, time);
                 });
-            }else{
+            }else if(payload != null){
                 Draw.z(Layer.blockOver);
-
                 drawPayload();
             }
 
-            Draw.z(Layer.blockOver + 0.1f);
-            Draw.rect(topRegion, x, y);
+            if(!instanced){
+                Draw.z(Layer.blockOver + 0.1f);
+                Draw.rect(topRegion, x, y);
+            }
         }
 
         @Override

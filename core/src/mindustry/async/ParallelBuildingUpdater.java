@@ -27,12 +27,20 @@ import java.util.*;
  */
 public final class ParallelBuildingUpdater implements EntityGroup.GroupListener<Building>{
     private static final int chunkSize = 26;
-    private static final int BUCKET_NONE = -1, BUCKET_PASS2 = -2, BUCKET_TAIL = -3;
+    private static final int BUCKET_NONE = -1, BUCKET_TURRET_PASS = -2, BUCKET_TAIL = -3;
+
+    public static final byte GROUP_UNCLASSIFIED = -1;
+    public static final byte GROUP_LOCAL = 0;
+    public static final byte GROUP_TURRET = 1;
+    public static final byte GROUP_TAIL = 2;
+    public static final byte GROUP_UNLOADER = 3;
+    public static final byte GROUP_PROJECTOR = 4;
 
     private int chunkW, chunkH;
     private Seq<Building>[] chunks = new Seq[0];
     private int[] chunkColorIndex = new int[0];
     private final IntSeq[] activeColors = {new IntSeq(), new IntSeq(), new IntSeq(), new IntSeq()};
+    private final int[] colorBuildingCounts = new int[4];
     private final Seq<Building> turrets = new Seq<>(false, 128, Building.class);
     private final Seq<Building> tail = new Seq<>(false, 128, Building.class);
     private final Seq<Building> seqSnapshot = new Seq<>(false, 128, Building.class);
@@ -161,7 +169,7 @@ public final class ParallelBuildingUpdater implements EntityGroup.GroupListener<
                     if(chunkCount == 0) continue;
 
                     int[] chunkIds = colorChunks.items;
-                    if(chunkCount <= 2){
+                    if(chunkCount <= 2 || colorBuildingCounts[color] < MultiCoreConfig.minColorBuildingsForParallel){
                         for(int i = 0; i < chunkCount && i < colorChunks.size; i++){
                             updateSequentialSafe(chunks[chunkIds[i]]);
                         }
@@ -272,11 +280,11 @@ public final class ParallelBuildingUpdater implements EntityGroup.GroupListener<
         if(b.parallelBucket != BUCKET_NONE) return;
 
         byte groupType = b.block.parallelGroup;
-        if(groupType == -1){
+        if(groupType == GROUP_UNCLASSIFIED){
             groupType = b.block.parallelGroup = classify(b);
         }
 
-        if(groupType == 0 || (groupType == 3 && !hasCoreLinkedNeighbor(b))){
+        if(groupType == GROUP_LOCAL || (groupType == GROUP_UNLOADER && !hasCoreLinkedNeighbor(b))){
             int cx = Math.max(0, Math.min(chunkW - 1, b.tile.x / chunkSize));
             int cy = Math.max(0, Math.min(chunkH - 1, b.tile.y / chunkSize));
             int idx = cx + cy * chunkW;
@@ -293,9 +301,10 @@ public final class ParallelBuildingUpdater implements EntityGroup.GroupListener<
             b.parallelBucket = idx;
             b.parallelIndex = bucket.size;
             bucket.add(b);
+            colorBuildingCounts[color]++;
             localCount++;
-        }else if(groupType == 1 || groupType == 4){
-            b.parallelBucket = BUCKET_PASS2;
+        }else if(groupType == GROUP_TURRET || groupType == GROUP_PROJECTOR){
+            b.parallelBucket = BUCKET_TURRET_PASS;
             b.parallelIndex = turrets.size;
             turrets.add(b);
         }else{
@@ -310,7 +319,7 @@ public final class ParallelBuildingUpdater implements EntityGroup.GroupListener<
         if(bucketId == BUCKET_NONE) return;
 
         int pos = b.parallelIndex;
-        Seq<Building> list = bucketId >= 0 ? chunks[bucketId] : (bucketId == BUCKET_PASS2 ? turrets : tail);
+        Seq<Building> list = bucketId >= 0 ? chunks[bucketId] : (bucketId == BUCKET_TURRET_PASS ? turrets : tail);
         if(list == null || pos < 0 || pos >= list.size || list.items[pos] != b){
             resetBuckets();
             return;
@@ -333,6 +342,7 @@ public final class ParallelBuildingUpdater implements EntityGroup.GroupListener<
             int cx = bucketId % chunkW;
             int cy = bucketId / chunkW;
             int color = (cx & 1) | ((cy & 1) << 1);
+            colorBuildingCounts[color]--;
             colorOrderDirtyMask |= (1 << color);
             if(last == 0){
                 IntSeq active = activeColors[color];
@@ -389,6 +399,7 @@ public final class ParallelBuildingUpdater implements EntityGroup.GroupListener<
                 chunkColorIndex[activeIds[i]] = -1;
             }
             active.clear();
+            colorBuildingCounts[color] = 0;
         }
         clearBucketList(turrets);
         clearBucketList(tail);
@@ -468,9 +479,9 @@ public final class ParallelBuildingUpdater implements EntityGroup.GroupListener<
     }
 
     private static byte classify(Building b){
-        if(isLocalSafe(b)) return 0;
-        if(b instanceof Turret.TurretBuild) return 1;
-        if(b instanceof Unloader.UnloaderBuild || b instanceof DirectionalUnloader.DirectionalUnloaderBuild) return 3;
+        if(isLocalSafe(b)) return GROUP_LOCAL;
+        if(b instanceof Turret.TurretBuild) return GROUP_TURRET;
+        if(b instanceof Unloader.UnloaderBuild || b instanceof DirectionalUnloader.DirectionalUnloaderBuild) return GROUP_UNLOADER;
         if(b instanceof MendProjector.MendBuild ||
            b instanceof OverdriveProjector.OverdriveBuild ||
            b instanceof ForceProjector.ForceBuild ||
@@ -478,8 +489,8 @@ public final class ParallelBuildingUpdater implements EntityGroup.GroupListener<
            b instanceof TractorBeamTurret.TractorBeamBuild ||
            b instanceof ShockwaveTower.ShockwaveTowerBuild ||
            b instanceof RepairTurret.RepairPointBuild ||
-           b instanceof RepairTower.RepairTowerBuild) return 4;
-        return 2;
+           b instanceof RepairTower.RepairTowerBuild) return GROUP_PROJECTOR;
+        return GROUP_TAIL;
     }
 
     private static boolean isLocalSafe(Building b){
@@ -512,8 +523,10 @@ public final class ParallelBuildingUpdater implements EntityGroup.GroupListener<
             b instanceof ThermalGenerator.ThermalGeneratorBuild ||
             b instanceof SolarGenerator.SolarGeneratorBuild ||
             b instanceof ConsumeGenerator.ConsumeGeneratorBuild ||
+            b instanceof Battery.BatteryBuild ||
             b instanceof LightBlock.LightBuild ||
             b instanceof ItemSource.ItemSourceBuild ||
+            b instanceof ItemVoid.ItemVoidBuild ||
             b instanceof LiquidSource.LiquidSourceBuild ||
             b instanceof LiquidVoid.LiquidVoidBuild ||
             b instanceof Wall.WallBuild ||

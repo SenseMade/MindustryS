@@ -53,6 +53,26 @@ public final class InstancedRenderer implements Disposable{
 
     private static final int MAX_EXTRA_PAGES = 15;
 
+    /**
+     * Groups contiguous {@link LayerBucket}s that have no intervening SpriteBatch z-layers so they flush
+     * under a single {@code Draw.flush()} + {@code shader.bind()} + {@code u_projTrans} upload.
+     */
+    private final class FlushGroup{
+        final float layer;
+        final LayerBucket[] buckets;
+        final Runnable flusher;
+        boolean activeThisFrame = false;
+
+        FlushGroup(LayerBucket... buckets){
+            this.layer = buckets[0].layer;
+            this.buckets = buckets;
+            for(LayerBucket b : buckets){
+                b.group = this;
+            }
+            this.flusher = () -> flushGroup(this);
+        }
+    }
+
     private final class LayerBucket{
         final float layer;
         final Blending blending;
@@ -61,6 +81,8 @@ public final class InstancedRenderer implements Disposable{
         final int secondaryInitialCapacity;
         @Nullable InstancedSpriteBucket[] extras;
         final Runnable flusher;
+        @Nullable FlushGroup group;
+        boolean activeThisFrame = false;
 
         LayerBucket(float layer, int initialCapacity){
             this(layer, initialCapacity, Blending.normal, false);
@@ -120,28 +142,51 @@ public final class InstancedRenderer implements Disposable{
             return total;
         }
 
+        void markActive(){
+            if(!activeThisFrame){
+                activeThisFrame = true;
+                activeBuckets[activeBucketCount++] = this;
+                if(group != null && !group.activeThisFrame){
+                    group.activeThisFrame = true;
+                    activeGroups[activeGroupCount++] = group;
+                }
+            }
+        }
+
         boolean tryAdd(TextureRegion region, float x, float y, float width, float height, float rotationDeg){
-            if(primary.tryAdd(region, x, y, width, height, rotationDeg)) return true;
+            if(primary.tryAdd(region, x, y, width, height, rotationDeg)){
+                markActive();
+                return true;
+            }
             if(ordered || region == null || region.texture == null) return false;
             if(extras == null) extras = new InstancedSpriteBucket[MAX_EXTRA_PAGES];
             for(int i = 0; i < extras.length; i++){
                 if(extras[i] == null){
                     extras[i] = new InstancedSpriteBucket(secondaryInitialCapacity, InstancedSpriteBucket.maxInstances);
                 }
-                if(extras[i].tryAdd(region, x, y, width, height, rotationDeg)) return true;
+                if(extras[i].tryAdd(region, x, y, width, height, rotationDeg)){
+                    markActive();
+                    return true;
+                }
             }
             return false;
         }
 
         boolean tryAdd(TextureRegion region, float x, float y, float width, float height, float rotationDeg, Color color, @Nullable Color mixColor){
-            if(primary.tryAdd(region, x, y, width, height, rotationDeg, color, mixColor)) return true;
+            if(primary.tryAdd(region, x, y, width, height, rotationDeg, color, mixColor)){
+                markActive();
+                return true;
+            }
             if(ordered || region == null || region.texture == null) return false;
             if(extras == null) extras = new InstancedSpriteBucket[MAX_EXTRA_PAGES];
             for(int i = 0; i < extras.length; i++){
                 if(extras[i] == null){
                     extras[i] = new InstancedSpriteBucket(secondaryInitialCapacity, InstancedSpriteBucket.maxInstances);
                 }
-                if(extras[i].tryAdd(region, x, y, width, height, rotationDeg, color, mixColor)) return true;
+                if(extras[i].tryAdd(region, x, y, width, height, rotationDeg, color, mixColor)){
+                    markActive();
+                    return true;
+                }
             }
             return false;
         }
@@ -152,28 +197,40 @@ public final class InstancedRenderer implements Disposable{
             float r, float g, float b, float a,
             float mr, float mg, float mb, float ma
         ){
-            if(primary.tryAdd(region, x, y, width, height, rotationDeg, r, g, b, a, mr, mg, mb, ma)) return true;
+            if(primary.tryAdd(region, x, y, width, height, rotationDeg, r, g, b, a, mr, mg, mb, ma)){
+                markActive();
+                return true;
+            }
             if(ordered || region == null || region.texture == null) return false;
             if(extras == null) extras = new InstancedSpriteBucket[MAX_EXTRA_PAGES];
             for(int i = 0; i < extras.length; i++){
                 if(extras[i] == null){
                     extras[i] = new InstancedSpriteBucket(secondaryInitialCapacity, InstancedSpriteBucket.maxInstances);
                 }
-                if(extras[i].tryAdd(region, x, y, width, height, rotationDeg, r, g, b, a, mr, mg, mb, ma)) return true;
+                if(extras[i].tryAdd(region, x, y, width, height, rotationDeg, r, g, b, a, mr, mg, mb, ma)){
+                    markActive();
+                    return true;
+                }
             }
             return false;
         }
 
         @Nullable InstancedSpriteBucket targetBucket(Texture tex, int slots){
             if(tex == null) return null;
-            if(primary.canAccept(tex, slots)) return primary;
+            if(primary.canAccept(tex, slots)){
+                markActive();
+                return primary;
+            }
             if(ordered) return null;
             if(extras == null) extras = new InstancedSpriteBucket[MAX_EXTRA_PAGES];
             for(int i = 0; i < extras.length; i++){
                 if(extras[i] == null){
                     extras[i] = new InstancedSpriteBucket(secondaryInitialCapacity, InstancedSpriteBucket.maxInstances);
                 }
-                if(extras[i].canAccept(tex, slots)) return extras[i];
+                if(extras[i].canAccept(tex, slots)){
+                    markActive();
+                    return extras[i];
+                }
             }
             return null;
         }
@@ -188,14 +245,17 @@ public final class InstancedRenderer implements Disposable{
     private final LayerBucket stackConveyorBases = new LayerBucket(Layer.block - 0.105f, 1024);
     private final LayerBucket conveyorItems = new LayerBucket(Layer.block - 0.1f, 4096);
     private final LayerBucket blockBases = new LayerBucket(Layer.block - 0.0005f, 2048, true);
+    private final LayerBucket blockBaseAdditive = new LayerBucket(Layer.block - 0.0003f, 512, Blending.additive);
     private final LayerBucket conduitTops = new LayerBucket(Layer.block + 0.001f, 2048);
     private final LayerBucket blockOverlays = new LayerBucket(Layer.block + 0.005f, 2048, true);
     private final LayerBucket blockCracks = new LayerBucket(Layer.blockCracks, 1024);
+    private final LayerBucket blockAfterCracksAdditive = new LayerBucket(Layer.blockAfterCracks + 0.002f, 1024, Blending.additive);
     private final LayerBucket blockAfterCracks = new LayerBucket(Layer.blockAfterCracks + 0.005f, 2048, true);
     private final LayerBucket blockAdditive = new LayerBucket(Layer.blockAdditive, 2048, Blending.additive);
     private final LayerBucket surgeStackBases = new LayerBucket(Layer.blockAdditive + 0.01f, 1024);
     private final LayerBucket surgeStackItems = new LayerBucket(Layer.blockAdditive + 0.015f, 1024);
     private final LayerBucket blockOver = new LayerBucket(Layer.blockOver, 1024, true);
+    private final LayerBucket blockOverTop = new LayerBucket(Layer.blockOver + 0.1f, 1024);
     private final LayerBucket turretShadows = new LayerBucket(Layer.turret - 0.5f, 2048);
     private final LayerBucket turretOutlines = new LayerBucket(Layer.turret - 0.01f, 1024);
     private final LayerBucket turretPartsUnder = new LayerBucket(Layer.turret - 0.006f, 2048, true);
@@ -231,14 +291,17 @@ public final class InstancedRenderer implements Disposable{
         stackConveyorBases,
         conveyorItems,
         blockBases,
+        blockBaseAdditive,
         conduitTops,
         blockOverlays,
         blockCracks,
+        blockAfterCracksAdditive,
         blockAfterCracks,
         blockAdditive,
         surgeStackBases,
         surgeStackItems,
         blockOver,
+        blockOverTop,
         turretShadows,
         turretOutlines,
         turretPartsUnder,
@@ -284,11 +347,29 @@ public final class InstancedRenderer implements Disposable{
         flyingBand.weaponCells
     };
 
+    private final LayerBucket[] activeBuckets = new LayerBucket[allBuckets.length];
+    private int activeBucketCount = 0;
+
+    // Contiguous z-layer groups guaranteed to have zero intervening SpriteBatch layers
+    private final FlushGroup[] coalescedGroups = {
+        new FlushGroup(blockBases, blockBaseAdditive),
+        new FlushGroup(blockAfterCracksAdditive, blockAfterCracks),
+        new FlushGroup(turretOutlines, turretPartsUnder, turretBodies, turretLiquids, turretTops, turretPartsOver),
+        new FlushGroup(groundBand.bodies, groundBand.cells, groundBand.weaponOutlines, groundBand.weapons, groundBand.weaponCells),
+        new FlushGroup(legBand.bodies, legBand.cells, legBand.weaponOutlines, legBand.weapons, legBand.weaponCells),
+        new FlushGroup(flyingLowBand.bodies, flyingLowBand.cells, flyingLowBand.weaponOutlines, flyingLowBand.weapons, flyingLowBand.weaponCells),
+        new FlushGroup(bulletBack, bulletFront),
+        new FlushGroup(flyingBand.bodies, flyingBand.cells, flyingBand.weaponOutlines, flyingBand.weapons, flyingBand.weaponCells)
+    };
+    private final FlushGroup[] activeGroups = new FlushGroup[coalescedGroups.length];
+    private int activeGroupCount = 0;
+
     private boolean checkedAvailability = false;
     private boolean available = false;
     private boolean inWorldDraw = false;
     private int suppressDepth = 0;
     private @Nullable TextureRegion teamBorderRegion;
+    private @Nullable TextureRegion circleShadowRegion;
 
     private int frameInstances = 0, frameDrawCalls = 0;
     private int lastFrameInstances = 0, lastFrameDrawCalls = 0;
@@ -329,8 +410,28 @@ public final class InstancedRenderer implements Disposable{
         return slots >= 0 && blockBases.primary.count() + slots <= InstancedSpriteBucket.maxInstances;
     }
 
+    public boolean canAcceptBlockOverlays(int slots){
+        return slots >= 0 && blockOverlays.primary.count() + slots <= InstancedSpriteBucket.maxInstances;
+    }
+
+    public boolean canAcceptBlockBaseAdditive(int slots){
+        return slots >= 0 && blockBaseAdditive.primary.count() + slots <= InstancedSpriteBucket.maxInstances;
+    }
+
+    public boolean canAcceptBlockAfterCracksAdditive(int slots){
+        return slots >= 0 && blockAfterCracksAdditive.primary.count() + slots <= InstancedSpriteBucket.maxInstances;
+    }
+
     public boolean canAcceptBlockAfterCracks(int slots){
         return slots >= 0 && blockAfterCracks.primary.count() + slots <= InstancedSpriteBucket.maxInstances;
+    }
+
+    public boolean canAcceptBlockAdditive(int slots){
+        return slots >= 0 && blockAdditive.primary.count() + slots <= InstancedSpriteBucket.maxInstances;
+    }
+
+    public boolean canAcceptBlockOverTop(int slots){
+        return slots >= 0 && blockOverTop.primary.count() + slots <= InstancedSpriteBucket.maxInstances;
     }
 
     public int blockBaseCount(){
@@ -355,17 +456,31 @@ public final class InstancedRenderer implements Disposable{
         frameInstances = 0;
         frameDrawCalls = 0;
         suppressDepth = 0;
-        for(LayerBucket lb : allBuckets){
+        for(int i = 0; i < activeBucketCount; i++){
+            LayerBucket lb = activeBuckets[i];
             lb.clear();
+            lb.activeThisFrame = false;
+            activeBuckets[i] = null;
         }
+        activeBucketCount = 0;
+        for(int i = 0; i < activeGroupCount; i++){
+            activeGroups[i].activeThisFrame = false;
+            activeGroups[i] = null;
+        }
+        activeGroupCount = 0;
 
         inWorldDraw = MultiCoreConfig.useGpuInstancing() && isAvailable() && Core.batch instanceof TrackedSpriteBatch;
     }
 
     public void endFrame(){
         if(inWorldDraw){
-            for(LayerBucket lb : allBuckets){
-                if(lb.count() > 0){
+            for(int i = 0; i < activeGroupCount; i++){
+                FlushGroup fg = activeGroups[i];
+                Draw.draw(fg.layer, fg.flusher);
+            }
+            for(int i = 0; i < activeBucketCount; i++){
+                LayerBucket lb = activeBuckets[i];
+                if(lb.group == null && lb.count() > 0){
                     Draw.draw(lb.layer, lb.flusher);
                 }
             }
@@ -467,12 +582,34 @@ public final class InstancedRenderer implements Disposable{
         return blockBases.tryAdd(region, x, y, width, height, rotationDeg, r, g, b, a, 1f, 1f, 1f, 0f);
     }
 
+    public boolean addBlockBaseAdditiveRect(TextureRegion region, float x, float y, float width, float height, float rotationDeg, float r, float g, float b, float a){
+        return blockBaseAdditive.tryAdd(region, x, y, width, height, rotationDeg, r, g, b, a, 1f, 1f, 1f, 0f);
+    }
+
     public boolean addConduitTop(TextureRegion region, float x, float y, float xscl, float yscl, float rotationDeg){
         return addRegion(conduitTops, region, x, y, xscl, yscl, rotationDeg);
     }
 
     public boolean addBlockOverlay(TextureRegion region, float x, float y, float rotationDeg, float r, float g, float b, float a){
         return addRegion(blockOverlays, region, x, y, 1f, 1f, rotationDeg, r, g, b, a);
+    }
+
+    public boolean addBlockOverlay(TextureRegion region, float x, float y, float rotationDeg, float r, float g, float b, float a, float mr, float mg, float mb, float ma){
+        if(region == null) return false;
+        float scl = region.scl();
+        return blockOverlays.tryAdd(region, x, y, region.width * scl, region.height * scl, rotationDeg, r, g, b, a, mr, mg, mb, ma);
+    }
+
+    public boolean addBlockOverlayRect(TextureRegion region, float x, float y, float width, float height, float rotationDeg, float r, float g, float b, float a){
+        return blockOverlays.tryAdd(region, x, y, width, height, rotationDeg, r, g, b, a, 1f, 1f, 1f, 0f);
+    }
+
+    public boolean addBlockOverlayCircleShadow(float x, float y, float rad, float alpha){
+        if(circleShadowRegion == null && Core.atlas != null){
+            circleShadowRegion = Core.atlas.find("circle-shadow");
+        }
+        if(circleShadowRegion == null || !circleShadowRegion.found()) return false;
+        return blockOverlays.tryAdd(circleShadowRegion, x, y, rad, rad, 0f, 0f, 0f, 0f, 0.4f * alpha, 1f, 1f, 1f, 0f);
     }
 
     public boolean addBlockOverlaySquare(TextureRegion white, float x, float y, float rad, float stroke, float r, float g, float b, float a){
@@ -505,6 +642,10 @@ public final class InstancedRenderer implements Disposable{
         return addSpin(blockOverlays, region, x, y, rotationDeg, r, g, b, a);
     }
 
+    public boolean addBlockAfterCracksAdditive(TextureRegion region, float x, float y, float rotationDeg, float r, float g, float b, float a){
+        return addRegion(blockAfterCracksAdditive, region, x, y, 1f, 1f, rotationDeg, r, g, b, a);
+    }
+
     public boolean addBlockAfterCracks(TextureRegion region, float x, float y, float rotationDeg, float r, float g, float b, float a){
         return addRegion(blockAfterCracks, region, x, y, 1f, 1f, rotationDeg, r, g, b, a);
     }
@@ -531,6 +672,10 @@ public final class InstancedRenderer implements Disposable{
 
     public boolean addBlockOverSpin(TextureRegion region, float x, float y, float rotationDeg, float r, float g, float b, float a){
         return addSpin(blockOver, region, x, y, rotationDeg, r, g, b, a);
+    }
+
+    public boolean addBlockOverTop(TextureRegion region, float x, float y, float rotationDeg){
+        return addRegion(blockOverTop, region, x, y, 1f, 1f, rotationDeg);
     }
 
     public boolean addTurretShadow(TextureRegion region, float x, float y, float rotationDeg, Color color){
@@ -720,6 +865,52 @@ public final class InstancedRenderer implements Disposable{
         return blockBases.primary.runTexture(index);
     }
 
+    private void flushGroup(FlushGroup fg){
+        if(shader == null || quadVbo == -1) return;
+        boolean prof = MultiCoreConfig.profileRender;
+        long t0 = prof ? System.nanoTime() : 0L;
+
+        boolean bound = false;
+        Blending activeBlend = null;
+        LayerBucket[] buckets = fg.buckets;
+        for(int i = 0, len = buckets.length; i < len; i++){
+            LayerBucket lb = buckets[i];
+            if(!lb.activeThisFrame) continue;
+            if(!bound){
+                Draw.flush();
+                shader.bind();
+                shader.setUniformMatrix4("u_projTrans", Draw.proj());
+                Core.gl20.glEnable(Gl.blend);
+                bound = true;
+            }
+            if(activeBlend != lb.blending){
+                lb.blending.apply();
+                activeBlend = lb.blending;
+            }
+            flushBoundSingle(lb.primary);
+            if(lb.extras != null){
+                for(int e = 0; e < lb.extras.length; e++){
+                    if(lb.extras[e] != null){
+                        flushBoundSingle(lb.extras[e]);
+                    }
+                }
+            }
+        }
+        if(bound && activeBlend != Blending.normal){
+            Blending.normal.apply();
+        }
+        if(prof && bound){
+            RenderProfiler.add(RenderProfiler.S_INST, System.nanoTime() - t0);
+        }
+    }
+
+    private void flushBoundSingle(InstancedSpriteBucket bucket){
+        int n = bucket.count();
+        if(n == 0) return;
+        frameInstances += n;
+        frameDrawCalls += bucket.flushBound(quadVbo, locQuadPos, locPosSize, locUv, locRot, locColor, locMixColor);
+    }
+
     private void flushBucket(InstancedSpriteBucket bucket, Blending blending){
         int n = bucket.count();
         if(shader == null || quadVbo == -1 || n == 0) return;
@@ -786,6 +977,10 @@ public final class InstancedRenderer implements Disposable{
                 dispose();
                 return false;
             }
+
+            // Sampler unit 0 persists on the shader program object; no need to re-upload every bucket flush
+            shader.bind();
+            shader.setUniformi("u_texture", 0);
 
             quadVbo = Core.gl20.glGenBuffer();
             FloatBuffer quadVerts = Buffers.newFloatBuffer(8);

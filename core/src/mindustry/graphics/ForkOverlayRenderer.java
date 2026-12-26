@@ -38,6 +38,53 @@ public final class ForkOverlayRenderer{
     private static boolean curShowAllUnitBars;
     private static boolean curUseFog;
 
+    // Deferred status timer text queue to avoid atlas <-> font SpriteBatch texture flushes per unit
+    private static String[] statusLabelText = new String[128];
+    private static float[] statusLabelX = new float[128];
+    private static float[] statusLabelY = new float[128];
+    private static int statusLabelCount = 0;
+
+    private static void queueStatusLabel(String text, float x, float y){
+        if(statusLabelCount >= statusLabelText.length){
+            int next = statusLabelText.length * 2;
+            statusLabelText = java.util.Arrays.copyOf(statusLabelText, next);
+            statusLabelX = java.util.Arrays.copyOf(statusLabelX, next);
+            statusLabelY = java.util.Arrays.copyOf(statusLabelY, next);
+        }
+        statusLabelText[statusLabelCount] = text;
+        statusLabelX[statusLabelCount] = x;
+        statusLabelY[statusLabelCount] = y;
+        statusLabelCount++;
+    }
+
+    private static void flushStatusLabels(){
+        if(statusLabelCount == 0) return;
+        Font font = Fonts.outline;
+        if(font != null){
+            Font.FontData data = font.getData();
+            boolean prevInt = font.usesIntegerPositions();
+            float prevScaleX = data.scaleX;
+            float prevScaleY = data.scaleY;
+
+            font.setUseIntegerPositions(false);
+            data.setScale(0.16f);
+            font.setColor(Pal.lightishGray);
+            for(int i = 0; i < statusLabelCount; i++){
+                font.draw(statusLabelText[i], statusLabelX[i], statusLabelY[i], 0f, Align.center, false);
+                statusLabelText[i] = null;
+            }
+
+            data.setScale(prevScaleX, prevScaleY);
+            font.setUseIntegerPositions(prevInt);
+            font.setColor(Color.white);
+        }else{
+            for(int i = 0; i < statusLabelCount; i++){
+                statusLabelText[i] = null;
+            }
+        }
+        statusLabelCount = 0;
+    }
+
     private static final Cons<Unit> unitOverlayDrawer = u -> {
         if(u == null || !u.isValid()) return;
         float pad = Math.max(8f, u.hitSize);
@@ -87,7 +134,7 @@ public final class ForkOverlayRenderer{
                     if(dur < 360000f && Fonts.outline != null){
                         int sec = Mathf.ceil(dur / 60f);
                         String label = (sec >= 0 && sec < SEC_STRINGS.length) ? SEC_STRINGS[sec] : sec + "s";
-                        drawTinyText(label, curX, baseY - 3.5f, Pal.lightishGray, 0.16f);
+                        queueStatusLabel(label, curX, baseY - 3.5f);
                     }
                     curX += 8.5f;
                     shown++;
@@ -101,8 +148,12 @@ public final class ForkOverlayRenderer{
         float range = tb.range();
         if(range <= 0f || !Tmp.r1.overlaps(tb.x - range, tb.y - range, range * 2f, range * 2f)) return;
         if(curUseFog && tb.inFogTo(curPlayerTeam)) return;
-        Draw.color(tb.team.color, 0.35f);
+        float op = ForkQoL.rangeOpacity;
+        Lines.stroke(2.4f);
+        Draw.color(Pal.gray, 0.24f * op);
+        Lines.dashCircle(tb.x, tb.y, range);
         Lines.stroke(1.1f);
+        Draw.color(tb.team.color, 0.55f * op);
         Lines.dashCircle(tb.x, tb.y, range);
     };
 
@@ -144,7 +195,9 @@ public final class ForkOverlayRenderer{
         boolean showBuildProgress = ForkQoL.buildProgress && Vars.renderer != null && Vars.renderer.camerascale >= 2.0f;
 
         if(ForkQoL.unitBars || ForkQoL.unitStatusTimers){
+            statusLabelCount = 0;
             Units.nearby(Tmp.r1.x - 48f, Tmp.r1.y - 48f, Tmp.r1.width + 96f, Tmp.r1.height + 96f, unitOverlayDrawer);
+            flushStatusLabels();
         }
 
         if(ForkQoL.turretRanges || ForkQoL.enemyTurretRanges || showBuildProgress){
@@ -153,6 +206,10 @@ public final class ForkOverlayRenderer{
 
         if(ForkQoL.logicLinks){
             drawHoveredLogicLinks(playerTeam);
+        }
+
+        if(RangeViewerOverlay.isActive()){
+            RangeViewerOverlay.draw(playerTeam, curUseFog);
         }
 
         Draw.reset();
@@ -170,7 +227,8 @@ public final class ForkOverlayRenderer{
 
             if(wantTurret){
                 if(td.turretTree != null){
-                    td.turretTree.intersect(Tmp.r1.x, Tmp.r1.y, Tmp.r1.width, Tmp.r1.height, turretOverlayDrawer);
+                    float pad = RangeViewerOverlay.maxKnownTurretRange();
+                    td.turretTree.intersect(Tmp.r1.x - pad, Tmp.r1.y - pad, Tmp.r1.width + pad * 2f, Tmp.r1.height + pad * 2f, turretOverlayDrawer);
                 }else{
                     var builds = td.buildings;
                     for(int i = 0; i < builds.size; i++){

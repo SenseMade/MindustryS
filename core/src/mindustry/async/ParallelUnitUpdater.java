@@ -1,9 +1,12 @@
 package mindustry.async;
 
+import arc.math.*;
 import arc.struct.*;
 import mindustry.*;
 import mindustry.entities.*;
+import mindustry.entities.abilities.*;
 import mindustry.gen.*;
+import mindustry.type.*;
 
 /**
  * Runs {@code Groups.unit.update()} across worker threads with thread-local query/scratch state
@@ -41,17 +44,40 @@ public final class ParallelUnitUpdater{
         }
 
         if(snapshot.size > 0){
+            int count = snapshot.size;
             Unit[] items = snapshot.items;
             // Target ~200 units per worker thread to keep synchronization overhead far below compute savings
-            ParallelContext.forEachRange(snapshot.size, 200, true, (slice, start, end) -> {
+            ParallelContext.forEachRange(count, 200, true, (slice, start, end) -> {
                 for(int i = start; i < end; i++){
                     Unit u = items[i];
                     if(u != null){
                         u.update();
-                        items[i] = null;
                     }
                 }
             });
+
+            // Deterministic zero-allocation sequential post-pass for unit loop sounds and abilities
+            boolean runSounds = !Vars.headless;
+            for(int i = 0; i < count; i++){
+                Unit u = items[i];
+                items[i] = null;
+                if(u == null || Float.isNaN(u.x) || Float.isNaN(u.y)) continue;
+                if(runSounds){
+                    UnitType type = u.type;
+                    Vars.control.sound.loop(type.loopSound, u, type.loopSoundVolume);
+                    if(type.moveSound != Sounds.none){
+                        float progress = Mathf.clamp(u.vel.len() / type.speed);
+                        float pitch = Mathf.lerp(type.moveSoundPitchMin, type.moveSoundPitchMax, progress);
+                        Vars.control.sound.loop(type.moveSound, u, type.moveSoundVolume * progress, pitch);
+                    }
+                }
+                Ability[] abilities = u.abilities;
+                if(abilities != null && abilities.length > 0){
+                    for(int j = 0, an = abilities.length; j < an; j++){
+                        abilities[j].update(u);
+                    }
+                }
+            }
             snapshot.size = 0;
         }
 

@@ -1,8 +1,10 @@
 package mindustry.graphics;
 
+import arc.*;
 import arc.graphics.*;
 import arc.graphics.g2d.*;
 import arc.math.*;
+import arc.math.geom.*;
 import arc.util.*;
 import mindustry.*;
 import mindustry.core.*;
@@ -31,6 +33,7 @@ public final class DamagePopupRenderer{
 
     private static final PopupEntry[] active = new PopupEntry[MAX_ACTIVE];
     private static int activeCount = 0;
+    private static final Rect viewBounds = new Rect();
 
     static{
         for(int i = 0; i < RING_CAPACITY; i++){
@@ -57,9 +60,17 @@ public final class DamagePopupRenderer{
     public static void record(float x, float y, float amount, boolean heal, @Nullable Team team){
         if(Vars.headless || !ForkQoL.damagePopup || amount < ForkQoL.damagePopupMin) return;
 
-        int seq = writeSeq.getAndIncrement();
-        if(seq - readSeq >= RING_CAPACITY){
-            return;
+        // Reserve sequence via CAS only when space is available so a full ring never skips a
+        // sequence number and permanently stalls drainPending().
+        int seq;
+        while(true){
+            seq = writeSeq.get();
+            if(seq - readSeq >= RING_CAPACITY){
+                return;
+            }
+            if(writeSeq.compareAndSet(seq, seq + 1)){
+                break;
+            }
         }
 
         PendingHit slot = ring[seq & RING_MASK];
@@ -94,6 +105,7 @@ public final class DamagePopupRenderer{
             if(e.heal == heal && e.age <= MERGE_WINDOW_TICKS && Mathf.dst2(e.x, e.y, x, y) <= MERGE_RADIUS2){
                 e.amount += amount;
                 e.age = 0f;
+                e.refreshText();
                 return;
             }
         }
@@ -119,6 +131,7 @@ public final class DamagePopupRenderer{
         target.heal = heal;
         target.team = team;
         target.age = 0f;
+        target.refreshText();
     }
 
     public static void draw(){
@@ -127,6 +140,10 @@ public final class DamagePopupRenderer{
         if(activeCount == 0) return;
 
         boolean paused = Vars.state == null || Vars.state.isPaused();
+        boolean hasCamera = Core.camera != null;
+        if(hasCamera){
+            Core.camera.bounds(viewBounds).grow(32f);
+        }
         Font font = Fonts.outline;
         float prevScaleX = 1f, prevScaleY = 1f;
         boolean prevInt = false;
@@ -150,20 +167,25 @@ public final class DamagePopupRenderer{
                     active[last] = tmp;
                 }
                 active[last].team = null;
+                active[last].cachedText = null;
                 activeCount = last;
                 continue;
             }
 
             if(font != null){
-                float frac = e.age / LIFETIME_TICKS;
-                float alpha = frac < 0.7f ? 1f : Mathf.clamp(1f - (frac - 0.7f) / 0.3f);
                 float rise = e.age * 0.35f;
-                float scale = 0.24f + Math.min(0.14f, e.amount / 2500f);
+                float drawY = e.y + 8f + rise;
+                if(!hasCamera || viewBounds.contains(e.x, drawY)){
+                    float frac = e.age / LIFETIME_TICKS;
+                    float alpha = frac < 0.7f ? 1f : Mathf.clamp(1f - (frac - 0.7f) / 0.3f);
+                    float scale = 0.24f + Math.min(0.14f, e.amount / 2500f);
 
-                Color c = e.heal ? Pal.heal : (e.amount >= 500f ? Pal.accent : Color.scarlet);
-                font.getData().setScale(scale);
-                font.setColor(c.r, c.g, c.b, alpha);
-                font.draw(formatPopup(e.amount, e.heal), e.x, e.y + 8f + rise, 0f, Align.center, false);
+                    Color c = e.heal ? Pal.heal : (e.amount >= 500f ? Pal.accent : Color.scarlet);
+                    font.getData().setScale(scale);
+                    font.setColor(c.r, c.g, c.b, alpha);
+                    String txt = e.cachedText != null ? e.cachedText : formatPopup(e.amount, e.heal);
+                    font.draw(txt, e.x, drawY, 0f, Align.center, false);
+                }
             }
 
             i++;
@@ -187,6 +209,7 @@ public final class DamagePopupRenderer{
         }
         for(int i = 0; i < MAX_ACTIVE; i++){
             active[i].team = null;
+            active[i].cachedText = null;
         }
     }
 
@@ -200,6 +223,10 @@ public final class DamagePopupRenderer{
 
     public static boolean activeIsHeal(int index){
         return active[index].heal;
+    }
+
+    public static @Nullable String activeText(int index){
+        return active[index].cachedText;
     }
 
     private static String formatPopup(float amount, boolean heal){
@@ -221,5 +248,10 @@ public final class DamagePopupRenderer{
         float x, y, amount, age;
         boolean heal;
         @Nullable Team team;
+        @Nullable String cachedText;
+
+        void refreshText(){
+            cachedText = formatPopup(amount, heal);
+        }
     }
 }

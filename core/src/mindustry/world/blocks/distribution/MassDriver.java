@@ -234,16 +234,33 @@ public class MassDriver extends Block{
 
         @Override
         public void draw(){
+            float ox = Angles.trnsx(rotation + 180f, reloadCounter * knockback);
+            float oy = Angles.trnsy(rotation + 180f, reloadCounter * knockback);
+            float rot = rotation - 90f;
+
+            if(getClass() == MassDriverBuild.class && minfo.mod == null && renderer != null && renderer.instanced.isBlockLayerActive(Layer.block)
+                && baseRegion != null && baseRegion.texture != null
+                && region != null && region.texture != null
+                && renderer.instanced.canAcceptBlockBase(1)){
+                if(renderer.instanced.addBlockBase(baseRegion, x, y)){
+                    if(renderer.instanced.addTurretShadow(region, x + ox - (size / 2), y + oy - (size / 2), rot, Pal.shadow)
+                        && renderer.instanced.addTurretBody(region, x + ox, y + oy, rot)){
+                        return;
+                    }
+                    // Fallback only for turret part if turret buckets overflowed
+                    Draw.z(Layer.turret);
+                    Drawf.shadow(region, x + ox - (size / 2), y + oy - (size / 2), rot);
+                    Draw.rect(region, x + ox, y + oy, rot);
+                    return;
+                }
+            }
+
             Draw.rect(baseRegion, x, y);
 
             Draw.z(Layer.turret);
 
-            Drawf.shadow(region,
-            x + Angles.trnsx(rotation + 180f, reloadCounter * knockback) - (size / 2),
-            y + Angles.trnsy(rotation + 180f, reloadCounter * knockback) - (size / 2), rotation - 90);
-            Draw.rect(region,
-            x + Angles.trnsx(rotation + 180f, reloadCounter * knockback),
-            y + Angles.trnsy(rotation + 180f, reloadCounter * knockback), rotation - 90);
+            Drawf.shadow(region, x + ox - (size / 2), y + oy - (size / 2), rot);
+            Draw.rect(region, x + ox, y + oy, rot);
         }
 
         @Override

@@ -49,9 +49,38 @@ public class BlockRenderer{
     //TODO I don't like this system
     private Seq<UpdateRenderState> updateFloors = new Seq<>(UpdateRenderState.class);
 
+    public static final int VIEW_OVERSCAN_TILES = 4;
+
     private boolean hadMapLimit;
-    private int lastCamX, lastCamY, lastRangeX, lastRangeY;
+    private boolean viewCacheValid = false;
+    private float cachedMinX, cachedMinY, cachedMaxX, cachedMaxY;
     private Team lastTeam;
+
+    /** Returns true if the required camera world bounds are completely contained within the cached overscan bounds. */
+    public static boolean isCoveredByOverscan(
+        float reqMinX, float reqMinY, float reqMaxX, float reqMaxY,
+        float cacheMinX, float cacheMinY, float cacheMaxX, float cacheMaxY
+    ){
+        if(reqMinX < cacheMinX || reqMinY < cacheMinY || reqMaxX > cacheMaxX || reqMaxY > cacheMaxY){
+            return false;
+        }
+        // Rebuild if the user zoomed in far enough that the old overscan covers >2x the viewport width/height
+        float reqW = reqMaxX - reqMinX;
+        float reqH = reqMaxY - reqMinY;
+        float cacheW = cacheMaxX - cacheMinX;
+        float cacheH = cacheMaxY - cacheMinY;
+        return cacheW <= reqW * 2.0f + tilesize * 16f && cacheH <= reqH * 2.0f + tilesize * 16f;
+    }
+
+    private void invalidateViewCacheIfNear(Tile tile){
+        if(!viewCacheValid) return;
+        float wx = tile.x * tilesize;
+        float wy = tile.y * tilesize;
+        float pad = tilesize * 3f;
+        if(wx >= cachedMinX - pad && wx <= cachedMaxX + pad && wy >= cachedMinY - pad && wy <= cachedMaxY + pad){
+            viewCacheValid = false;
+        }
+    }
     private float brokenFade = 0f;
     private FrameBuffer shadows = new FrameBuffer();
     private FrameBuffer dark = new FrameBuffer();
@@ -134,14 +163,7 @@ public class BlockRenderer{
                 shadowEvents.add(event.tile);
             }
 
-            int avgx = (int)(camera.position.x / tilesize);
-            int avgy = (int)(camera.position.y / tilesize);
-            int rangex = (int)(camera.width / tilesize / 2) + 2;
-            int rangey = (int)(camera.height / tilesize / 2) + 2;
-
-            if(Math.abs(avgx - event.tile.x) <= rangex && Math.abs(avgy - event.tile.y) <= rangey){
-                lastCamY = lastCamX = -99; //invalidate camera position so blocks get updated
-            }
+            invalidateViewCacheIfNear(event.tile);
 
             invalidateTile(event.tile);
             recordIndex(event.tile);
@@ -251,7 +273,7 @@ public class BlockRenderer{
 
         shadowEvents.clear();
         updateFloors.clear();
-        lastCamY = lastCamX = -99; //invalidate camera position so blocks get updated
+        viewCacheValid = false; //invalidate cached view bounds so blocks get updated
         hadMapLimit = state.rules.limitMapArea;
 
         shadows.getTexture().setFilter(TextureFilter.linear, TextureFilter.linear);
@@ -343,14 +365,7 @@ public class BlockRenderer{
     }
 
     public void invalidateTile(Tile tile){
-        int avgx = (int)(camera.position.x / tilesize);
-        int avgy = (int)(camera.position.y / tilesize);
-        int rangex = (int)(camera.width / tilesize / 2) + 3;
-        int rangey = (int)(camera.height / tilesize / 2) + 3;
-
-        if(Math.abs(avgx - tile.x) <= rangex && Math.abs(avgy - tile.y) <= rangey){
-            lastCamY = lastCamX = -99; //invalidate camera position so blocks get updated
-        }
+        invalidateViewCacheIfNear(tile);
     }
 
     public FrameBuffer getShadowBuffer(){
@@ -459,13 +474,19 @@ public class BlockRenderer{
         }
 
         if(brokenFade > 0.001f){
+            Rect cam = camera.bounds(Tmp.r1).grow(tilesize * 2f);
+            float alpha = 0.33f * brokenFade;
+            float mix = 0.2f + Mathf.absin(Time.globalTime, 6f, 0.2f);
+            Draw.alpha(alpha);
+            Draw.mixcol(Color.white, mix);
             for(BlockPlan plan : player.team().data().plans){
                 Block b = plan.block;
-                if(!camera.bounds(Tmp.r1).grow(tilesize * 2f).overlaps(Tmp.r2.setSize(b.size * tilesize).setCenter(plan.x * tilesize + b.offset, plan.y * tilesize + b.offset))) continue;
+                float px = plan.x * tilesize + b.offset;
+                float py = plan.y * tilesize + b.offset;
+                float half = b.size * tilesize * 0.5f;
+                if(px + half < cam.x || px - half > cam.x + cam.width || py + half < cam.y || py - half > cam.y + cam.height) continue;
 
-                Draw.alpha(0.33f * brokenFade);
-                Draw.mixcol(Color.white, 0.2f + Mathf.absin(Time.globalTime, 6f, 0.2f));
-                Draw.rect(b.fullIcon, plan.x * tilesize + b.offset, plan.y * tilesize + b.offset, b.rotate ? plan.rotation * 90 + plan.block.visualRotationOffset : 0f);
+                Draw.rect(b.fullIcon, px, py, b.rotate ? plan.rotation * 90 + b.visualRotationOffset : 0f);
             }
             Draw.reset();
         }
@@ -528,16 +549,24 @@ public class BlockRenderer{
         int rangey = (int)(camera.height / tilesize / 2);
 
         if(!state.isPaused()){
+            int minTx = avgx - rangex - 3;
+            int maxTx = avgx + rangex + 3;
+            int minTy = avgy - rangey - 3;
+            int maxTy = avgy + rangey + 3;
             int updates = updateFloors.size;
             var uitems = updateFloors.items;
             for(int i = 0; i < updates; i++){
-                var tile = uitems[i];
-                tile.floor.renderUpdate(tile);
+                var stateTile = uitems[i];
+                Tile t = stateTile.tile;
+                if(t.x >= minTx && t.x <= maxTx && t.y >= minTy && t.y <= maxTy){
+                    stateTile.floor.renderUpdate(stateTile);
+                }
             }
         }
 
-
-        if(avgx == lastCamX && avgy == lastCamY && lastRangeX == rangex && lastRangeY == rangey && lastTeam == player.team()){
+        Rect req = camera.bounds(Tmp.r3).grow(tilesize * 2f);
+        if(viewCacheValid && lastTeam == player.team()
+            && isCoveredByOverscan(req.x, req.y, req.x + req.width, req.y + req.height, cachedMinX, cachedMinY, cachedMaxX, cachedMaxY)){
             if(prof) RenderProfiler.add(RenderProfiler.S_PROC, System.nanoTime() - t0);
             return;
         }
@@ -553,7 +582,12 @@ public class BlockRenderer{
         procLights.clear();
         dirtyChunks.clear();
 
-        var bounds = camera.bounds(Tmp.r3).grow(tilesize * 2f);
+        var bounds = req.grow(tilesize * VIEW_OVERSCAN_TILES);
+        cachedMinX = bounds.x;
+        cachedMinY = bounds.y;
+        cachedMaxX = bounds.x + bounds.width;
+        cachedMaxY = bounds.y + bounds.height;
+        viewCacheValid = true;
 
         //draw floor lights
         floorTree.intersect(bounds, lightview::add);
@@ -641,10 +675,6 @@ public class BlockRenderer{
             }
         });
 
-        lastCamX = avgx;
-        lastCamY = avgy;
-        lastRangeX = rangex;
-        lastRangeY = rangey;
         if(prof){
             RenderProfiler.add(RenderProfiler.S_PROC, System.nanoTime() - t0);
             RenderProfiler.count(RenderProfiler.C_REBUILDS, 1);

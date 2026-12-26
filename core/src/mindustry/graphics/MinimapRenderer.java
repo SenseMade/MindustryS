@@ -23,7 +23,8 @@ import mindustry.world.*;
 import static mindustry.Vars.*;
 
 public class MinimapRenderer{
-    private static final float baseSize = 16f, updateInterval = 2f, mipmapInterval = 12f;
+    private static final float baseSize = 16f, updateInterval = 2f, mipmapInterval = 30f;
+    public static final int DIRTY_CHUNK_TILES = 16;
     private static final Color BLOCK_COLORS_UNIT_FILL = new Color(0.28f, 0.305f, 0.355f, 1f);
     private static final float[][] UNIT_OUTLINE_DIRS = {
         {0.78f, 0.78f}, {-0.78f, 0.78f},
@@ -56,11 +57,38 @@ public class MinimapRenderer{
     private float zoom = 4;
 
     private IntSet updates = new IntSet();
+    private final Bits dirtyChunks = new Bits();
+    private @Nullable Pixmap chunkScratch;
+    private int chunksX = 0, chunksY = 0;
     private float updateCounter = 0f;
     private boolean mipmapDirty = false;
     private float mipmapTimer = 0f;
     private int currentQuality = -1;
     private int pxPerTile = 1;
+
+    /** Maps a tile coordinate to its dirty-chunk linear index. */
+    public static int dirtyChunkIndex(int tileX, int tileY, int chunksX){
+        return (tileY / DIRTY_CHUNK_TILES) * chunksX + (tileX / DIRTY_CHUNK_TILES);
+    }
+
+    /** Computes the clamped pixel X origin for uploading a {@code DIRTY_CHUNK_TILES}-wide chunk into the minimap texture. */
+    public static int chunkUploadOriginX(int chunkX, int mapWidthTiles, int pxPerTile){
+        int chunkPx = DIRTY_CHUNK_TILES * pxPerTile;
+        int totalPx = mapWidthTiles * pxPerTile;
+        int px0 = chunkX * chunkPx;
+        if(totalPx <= chunkPx) return 0;
+        return Math.min(px0, totalPx - chunkPx);
+    }
+
+    /** Computes the clamped inverted-Y pixel origin for uploading a {@code DIRTY_CHUNK_TILES}-tall chunk into the minimap texture. */
+    public static int chunkUploadOriginY(int chunkY, int mapHeightTiles, int pxPerTile){
+        int chunkPx = DIRTY_CHUNK_TILES * pxPerTile;
+        int totalPx = mapHeightTiles * pxPerTile;
+        int ty1 = Math.min((chunkY + 1) * DIRTY_CHUNK_TILES, mapHeightTiles);
+        int py0 = (mapHeightTiles - ty1) * pxPerTile;
+        if(totalPx <= chunkPx) return 0;
+        return Math.min(py0, totalPx - chunkPx);
+    }
 
     public MinimapRenderer(){
         Events.on(AtlasPackEvent.class, e -> MinimapSpriteRenderer.bakeFromPacker(e.multiPacker));
@@ -114,45 +142,51 @@ public class MinimapRenderer{
                 }
 
                 if(pxPerTile == 1){
-                    updates.each(pos -> {
-                        Tile tile = world.tile(pos);
-                        if(tile == null) return;
+                    if(updates.size <= 16){
+                        updates.each(pos -> {
+                            Tile tile = world.tile(pos);
+                            if(tile == null) return;
 
-                        int color = colorFor(tile);
-                        pixmap.set(tile.x, pixmap.height - 1 - tile.y, color);
+                            int color = colorFor(tile);
+                            pixmap.set(tile.x, pixmap.height - 1 - tile.y, color);
 
-                        //yes, this calls glTexSubImage2D every time, with a 1x1 region
-                        Pixmaps.drawPixel(texture, tile.x, pixmap.height - 1 - tile.y, color);
-                    });
+                            Pixmaps.drawPixel(texture, tile.x, pixmap.height - 1 - tile.y, color);
+                        });
+                    }else{
+                        dirtyChunks.clear();
+                        int[] dirtyCount = {0};
+                        updates.each(pos -> {
+                            Tile tile = world.tile(pos);
+                            if(tile == null) return;
+
+                            int color = colorFor(tile);
+                            pixmap.set(tile.x, pixmap.height - 1 - tile.y, color);
+                            int cIdx = dirtyChunkIndex(tile.x, tile.y, chunksX);
+                            if(!dirtyChunks.get(cIdx)){
+                                dirtyChunks.set(cIdx);
+                                dirtyCount[0]++;
+                            }
+                        });
+                        uploadDirtyChunks(dirtyCount[0]);
+                    }
                 }else{
                     MinimapSpriteRenderer.ensureStampsBaked();
-                    int[] bounds = {pixmap.width, pixmap.height, -1, -1};
+                    dirtyChunks.clear();
+                    int[] dirtyCount = {0};
                     updates.each(pos -> {
                         Tile tile = world.tile(pos);
                         if(tile == null) return;
 
                         MinimapSpriteRenderer.renderTile4x(pixmap, world.tiles, tile, currentQuality, true);
-
-                        int px0 = tile.x * pxPerTile;
-                        int py0 = (world.height() - 1 - tile.y) * pxPerTile;
-                        int px1 = px0 + pxPerTile - 1;
-                        int py1 = py0 + pxPerTile - 1;
-                        if(px0 < bounds[0]) bounds[0] = px0;
-                        if(py0 < bounds[1]) bounds[1] = py0;
-                        if(px1 > bounds[2]) bounds[2] = px1;
-                        if(py1 > bounds[3]) bounds[3] = py1;
+                        int cIdx = dirtyChunkIndex(tile.x, tile.y, chunksX);
+                        if(!dirtyChunks.get(cIdx)){
+                            dirtyChunks.set(cIdx);
+                            dirtyCount[0]++;
+                        }
                     });
 
-                    if(bounds[2] >= bounds[0] && bounds[3] >= bounds[1]){
-                        int bw = bounds[2] - bounds[0] + 1;
-                        int bh = bounds[3] - bounds[1] + 1;
-                        if((long)bw * bh * 4L >= (long)pixmap.width * pixmap.height){
-                            texture.draw(pixmap);
-                        }else{
-                            Pixmap sub = pixmap.crop(bounds[0], bounds[1], bw, bh);
-                            texture.draw(sub, bounds[0], bounds[1]);
-                            sub.dispose();
-                        }
+                    if(dirtyCount[0] > 0){
+                        uploadDirtyChunks(dirtyCount[0]);
                         mipmapDirty = true;
                     }
                 }
@@ -222,12 +256,42 @@ public class MinimapRenderer{
         return MinimapSpriteRenderer.capPixmap(raw, maxDim);
     }
 
+    private void uploadDirtyChunks(int dirtyCount){
+        if(dirtyCount <= 0 || pixmap == null || texture == null) return;
+        int totalChunks = Math.max(1, chunksX * chunksY);
+        int chunkPx = DIRTY_CHUNK_TILES * pxPerTile;
+
+        // If map is smaller than one chunk or most chunks are dirty, do a single full upload
+        if(pixmap.width < chunkPx || pixmap.height < chunkPx || dirtyCount * 2 >= totalChunks || chunkScratch == null || chunkScratch.isDisposed()){
+            texture.draw(pixmap);
+            dirtyChunks.clear();
+            return;
+        }
+
+        int mw = world.width();
+        int mh = world.height();
+        for(int idx = dirtyChunks.nextSetBit(0); idx >= 0; idx = dirtyChunks.nextSetBit(idx + 1)){
+            int cx = idx % chunksX;
+            int cy = idx / chunksX;
+            int px0 = chunkUploadOriginX(cx, mw, pxPerTile);
+            int py0 = chunkUploadOriginY(cy, mh, pxPerTile);
+            chunkScratch.draw(pixmap, 0, 0, px0, py0, chunkPx, chunkPx);
+            texture.draw(chunkScratch, px0, py0);
+        }
+        dirtyChunks.clear();
+    }
+
     public void reset(){
         updates.clear();
+        dirtyChunks.clear();
         mipmapDirty = false;
         mipmapTimer = 0f;
         if(pixmap != null){
             pixmap.dispose();
+        }
+        if(chunkScratch != null){
+            chunkScratch.dispose();
+            chunkScratch = null;
         }
         if(texture != null){
             texture.dispose();
@@ -237,8 +301,14 @@ public class MinimapRenderer{
         if(pxPerTile > 1 && maxTextureSize > 0 && (world.width() * pxPerTile > maxTextureSize || world.height() * pxPerTile > maxTextureSize)){
             pxPerTile = 1;
         }
+        chunksX = Math.max(1, (world.width() + DIRTY_CHUNK_TILES - 1) / DIRTY_CHUNK_TILES);
+        chunksY = Math.max(1, (world.height() + DIRTY_CHUNK_TILES - 1) / DIRTY_CHUNK_TILES);
         setZoom(4f);
         pixmap = new Pixmap(world.width() * pxPerTile, world.height() * pxPerTile);
+        int chunkPx = DIRTY_CHUNK_TILES * pxPerTile;
+        if(pixmap.width >= chunkPx && pixmap.height >= chunkPx){
+            chunkScratch = new Pixmap(chunkPx, chunkPx);
+        }
         texture = new Texture(pixmap, pxPerTile > 1);
         if(pxPerTile > 1){
             texture.setFilter(TextureFilter.mipMapLinearLinear, TextureFilter.nearest);
@@ -289,17 +359,17 @@ public class MinimapRenderer{
             boolean useFog = state.rules.fog;
             mindustry.game.Team viewerTeam = player != null ? player.team() : null;
             if(currentQuality == ForkQoL.MINIMAP_VANILLA){
+                float scale = Scl.scl(1f) * tilesize * 3;
+                Draw.color();
                 for(int uIdx = 0, uLen = units.size; uIdx < uLen; uIdx++){
                     Unit unit = units.get(uIdx);
                     if((useFog && viewerTeam != null && unit.inFogTo(viewerTeam)) || !unit.type.drawMinimap) continue;
 
-                    float scale = Scl.scl(1f) * tilesize * 3;
                     var region = unit.icon();
-
                     Draw.mixcol(unit.team.color, 1f);
                     Draw.rect(region, unit.x, unit.y, scale, scale * (float)region.height / region.width, unit.rotation() - 90);
-                    Draw.reset();
                 }
+                Draw.mixcol();
             }else{
                 if(units.size > 1){
                     units.sort(MinimapSpriteRenderer.UNIT_DRAW_ORDER);
@@ -307,6 +377,7 @@ public class MinimapRenderer{
                 float outline = computeUnitOutlineOffset(scaleFactor);
                 boolean blockColorsMode = currentQuality == ForkQoL.MINIMAP_BLOCK_COLORS;
                 float minCellWorldW = scaleFactor * 8f;
+                float minOutlineWorldW = fullView ? 0f : scaleFactor * 3.5f;
 
                 for(int uIdx = 0, uLen = units.size; uIdx < uLen; uIdx++){
                     Unit unit = units.get(uIdx);
@@ -324,14 +395,16 @@ public class MinimapRenderer{
                     float rot = unit.rotation() - 90f;
 
                     Draw.color();
-                    Draw.mixcol(unit.team.color, 1f);
-                    for(int i = 0; i < UNIT_OUTLINE_DIRS.length; i++){
-                        float[] dir = UNIT_OUTLINE_DIRS[i];
-                        Draw.rect(region, unit.x + dir[0] * outline, unit.y + dir[1] * outline, uw, uh, rot);
+                    if(uw >= minOutlineWorldW){
+                        Draw.mixcol(unit.team.color, 1f);
+                        for(int i = 0; i < UNIT_OUTLINE_DIRS.length; i++){
+                            float[] dir = UNIT_OUTLINE_DIRS[i];
+                            Draw.rect(region, unit.x + dir[0] * outline, unit.y + dir[1] * outline, uw, uh, rot);
+                        }
                     }
 
                     if(blockColorsMode){
-                        Draw.mixcol(BLOCK_COLORS_UNIT_FILL, 1f);
+                        Draw.mixcol(uw >= minOutlineWorldW ? BLOCK_COLORS_UNIT_FILL : unit.team.color, 1f);
                         Draw.rect(region, unit.x, unit.y, uw, uh, rot);
                     }else{
                         Draw.mixcol();
@@ -347,8 +420,9 @@ public class MinimapRenderer{
                             }
                         }
                     }
-                    Draw.reset();
                 }
+                Draw.color();
+                Draw.mixcol();
             }
         }
 

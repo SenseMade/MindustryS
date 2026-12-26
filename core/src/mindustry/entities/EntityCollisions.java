@@ -341,21 +341,25 @@ public class EntityCollisions{
         var items = ws.arrOut.items;
         int size = ws.arrOut.size;
 
+        float mx1 = ws.merged.x, my1 = ws.merged.y;
+        float mx2 = mx1 + ws.merged.width, my2 = my1 + ws.merged.height;
+
         for(int i = 0; i < size; i++){
             Hitboxc sc = items[i];
             if(sc == solid || !solid.collides(sc) || !sc.collides(solid)) continue;
 
             sc.hitbox(ws.r2);
-            if(!ws.merged.overlaps(ws.r2)) continue;
+            float bx = ws.r2.x, by = ws.r2.y, bw = ws.r2.width, bh = ws.r2.height;
+            if(bx >= mx2 || bx + bw <= mx1 || by >= my2 || by + bh <= my1) continue;
 
             float vbx = sc.getX() - sc.lastX();
             float vby = sc.getY() - sc.lastY();
-            ws.r2.x -= vbx;
-            ws.r2.y -= vby;
-            ws.r1.set(aPrevX, aPrevY, aW, aH);
+            float bPrevX = bx - vbx;
+            float bPrevY = by - vby;
             ws.l1.set(solid.getX(), solid.getY());
-            if(ws.r1.overlaps(ws.r2) || collide(aPrevX, aPrevY, aW, aH, vax, vay,
-                ws.r2.x, ws.r2.y, ws.r2.width, ws.r2.height, vbx, vby, ws.l1)){
+            boolean overlapsPrev = aPrevX < bPrevX + bw && aPrevX + aW > bPrevX && aPrevY < bPrevY + bh && aPrevY + aH > bPrevY;
+            if(overlapsPrev || collide(aPrevX, aPrevY, aW, aH, vax, vay,
+                bPrevX, bPrevY, bw, bh, vbx, vby, ws.l1)){
                 ws.hitA.add(solid);
                 ws.hitB.add(sc);
                 ws.hitX.add(ws.l1.x);

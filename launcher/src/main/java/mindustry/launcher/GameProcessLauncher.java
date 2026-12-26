@@ -16,6 +16,121 @@ public final class GameProcessLauncher{
     private GameProcessLauncher(){
     }
 
+    static boolean shouldRelaunchForHiDpi(int currentJavaMajor, String[] args){
+        if(currentJavaMajor >= 9 || currentJavaMajor <= 0) return false;
+        if(args != null){
+            for(String arg : args){
+                if("--no-relaunch".equalsIgnoreCase(arg)) return false;
+            }
+        }
+        return true;
+    }
+
+    static Path preferJavawSibling(Path javaExe){
+        if(javaExe == null || !SteamLocator.isWindows()) return javaExe;
+        String name = javaExe.getFileName() == null ? "" : javaExe.getFileName().toString();
+        if("java.exe".equalsIgnoreCase(name)){
+            Path sibling = javaExe.resolveSibling("javaw.exe");
+            if(Files.isRegularFile(sibling)) return sibling;
+        }else if("java".equalsIgnoreCase(name)){
+            Path sibling = javaExe.resolveSibling("javaw.exe");
+            if(Files.isRegularFile(sibling)) return sibling;
+        }
+        return javaExe;
+    }
+
+    static boolean hasDesktopModuleOutput(String modulesOutput){
+        if(modulesOutput == null) return false;
+        String[] lines = modulesOutput.split("\\r?\\n");
+        for(String line : lines){
+            String t = line.trim();
+            if(t.equals("java.desktop") || t.startsWith("java.desktop@")){
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean probeHasDesktopModule(String javaCmd){
+        try{
+            Process proc = new ProcessBuilder(javaCmd, "--list-modules")
+                .redirectErrorStream(true)
+                .start();
+            if(!proc.waitFor(4, TimeUnit.SECONDS)){
+                proc.destroyForcibly();
+                return false;
+            }
+            if(proc.exitValue() != 0) return false;
+            return hasDesktopModuleOutput(SteamLocator.readAllUtf8(proc.getInputStream()));
+        }catch(Exception e){
+            return false;
+        }
+    }
+
+    /**
+     * Resolves a Java 9+ runtime that includes {@code java.desktop} (Swing/AWT) for native HiDPI UI rendering.
+     * Deliberately excludes Steam's stripped {@code jlink} JRE (which only ships {@code java.base} + {@code jdk.unsupported}).
+     */
+    static Path resolveDesktopJavaExecutable(){
+        String binName = SteamLocator.isWindows() ? "java.exe" : "java";
+        List<Path> candidates = collectSystemJavaCandidates(null, binName);
+        for(Path candidate : candidates){
+            if(Files.isRegularFile(candidate)
+                && probeJavaMajorVersion(candidate.toString()) >= 9
+                && probeHasDesktopModule(candidate.toString())){
+                return candidate;
+            }
+        }
+        if(probeJavaMajorVersion("java") >= 9 && probeHasDesktopModule("java")){
+            return Paths.get("java");
+        }
+        return null;
+    }
+
+    /**
+     * When a user double-clicks the launcher JAR on Windows and their system {@code .jar} association
+     * is Java 8 (which is not Windows HiDPI-aware and gets 2x bitmap-stretched on 1440p/4K screens),
+     * silently re-execs the launcher JAR on a detected Java 9+ {@code javaw.exe} with {@code java.desktop}
+     * before opening Swing.
+     *
+     * @return {@code true} if the modern JVM process was successfully launched (caller should exit immediately).
+     */
+    public static boolean tryRelaunchOnModernJava(Class<?> mainClass, Path steamDir, String[] args){
+        int currentMajor = parseJavaMajorVersion(System.getProperty("java.version"));
+        if(!shouldRelaunchForHiDpi(currentMajor, args)) return false;
+        try{
+            java.net.URI loc = mainClass.getProtectionDomain().getCodeSource().getLocation().toURI();
+            Path selfJar = Paths.get(loc);
+            if(!Files.isRegularFile(selfJar) || !selfJar.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".jar")){
+                return false;
+            }
+            Path javaExe = resolveDesktopJavaExecutable();
+            if(javaExe == null) return false;
+            Path guiJava = preferJavawSibling(javaExe);
+            List<String> cmd = new ArrayList<String>();
+            cmd.add(guiJava.toString());
+            cmd.add("-Dsun.java2d.uiScale.enabled=true");
+            cmd.add("-Dawt.useSystemAAFontSettings=lcd");
+            cmd.add("-Dswing.aatext=true");
+            cmd.add("-jar");
+            cmd.add(selfJar.toAbsolutePath().normalize().toString());
+            cmd.add("--no-relaunch");
+            if(args != null){
+                for(String a : args){
+                    if(a != null && !a.isEmpty()) cmd.add(a);
+                }
+            }
+            Process child = new ProcessBuilder(cmd).start();
+            // Brief crash-guard: if the child dies immediately with non-zero status, fall back to current JVM.
+            if(child.waitFor(250, TimeUnit.MILLISECONDS) && child.exitValue() != 0){
+                return false;
+            }
+            return true;
+        }catch(Throwable ignored){
+            return false;
+        }
+    }
+
     public static int parseJavaMajorVersion(String versionText){
         if(versionText == null) return 0;
         String trimmed = versionText.trim();
@@ -49,7 +164,23 @@ public final class GameProcessLauncher{
         }
 
         // 2. Collect candidate runtimes (Steam bundled JRE first, then JAVA_HOME, system installs, PATH)
-        List<Path> candidates = new ArrayList<>();
+        List<Path> candidates = collectSystemJavaCandidates(steamDir, binName);
+
+        for(Path candidate : candidates){
+            if(Files.isRegularFile(candidate) && probeJavaMajorVersion(candidate.toString()) >= 17){
+                return candidate;
+            }
+        }
+
+        if(probeJavaMajorVersion("java") >= 17){
+            return Paths.get("java");
+        }
+
+        throw new IOException("Java 17 or newer is required to run Mindustry. Select your Steam Mindustry folder (which includes Java 17+) or install Java 17+.");
+    }
+
+    private static List<Path> collectSystemJavaCandidates(Path steamDir, String binName){
+        List<Path> candidates = new ArrayList<Path>();
         if(steamDir != null){
             candidates.add(steamDir.resolve("jre").resolve("bin").resolve(binName));
         }
@@ -67,7 +198,7 @@ public final class GameProcessLauncher{
             String[] vendors = {
                 "Eclipse Adoptium", "Java", "Microsoft", "Zulu", "BellSoft", "Amazon Corretto"
             };
-            Set<Path> seenRoots = new LinkedHashSet<>();
+            Set<Path> seenRoots = new LinkedHashSet<Path>();
             for(String r : roots){
                 if(r == null || r.trim().isEmpty()) continue;
                 for(String vendor : vendors){
@@ -84,18 +215,7 @@ public final class GameProcessLauncher{
                 }
             }
         }
-
-        for(Path candidate : candidates){
-            if(Files.isRegularFile(candidate) && probeJavaMajorVersion(candidate.toString()) >= 17){
-                return candidate;
-            }
-        }
-
-        if(probeJavaMajorVersion("java") >= 17){
-            return Paths.get("java");
-        }
-
-        throw new IOException("Java 17 or newer is required to run Mindustry. Select your Steam Mindustry folder (which includes Java 17+) or install Java 17+.");
+        return candidates;
     }
 
     private static int probeJavaMajorVersion(String javaCmd){
@@ -223,6 +343,35 @@ public final class GameProcessLauncher{
         return pb;
     }
 
+    /**
+     * Stages a dedicated runtime copy of {@code sourceJar} under {@code dataDir/runtime-jars/} so
+     * rebuilding or replacing {@code Mindustry.jar} while the game is open can never invalidate the
+     * running JVM's open {@code ZipFile} central directory or trigger lazy {@code NoClassDefFoundError}.
+     * Best-effort cleans up stale unlocked staged JARs from previous sessions.
+     */
+    public static Path stageRuntimeJar(Path sourceJar, Path dataDir) throws IOException{
+        if(sourceJar == null || !Files.isRegularFile(sourceJar)){
+            return sourceJar;
+        }
+        Path stageDir = dataDir.resolve("runtime-jars");
+        Files.createDirectories(stageDir);
+
+        // Best-effort cleanup of older staged copies (still-running copies stay locked on Windows and are skipped).
+        try(DirectoryStream<Path> ds = Files.newDirectoryStream(stageDir, "Mindustry-run-*.jar")){
+            for(Path old : ds){
+                try{
+                    Files.deleteIfExists(old);
+                }catch(IOException ignored){
+                }
+            }
+        }catch(IOException ignored){
+        }
+
+        Path staged = stageDir.resolve("Mindustry-run-" + System.currentTimeMillis() + "-" + (System.nanoTime() & 0xffffL) + ".jar");
+        Files.copy(sourceJar, staged, StandardCopyOption.REPLACE_EXISTING);
+        return staged;
+    }
+
     public static Process launch(Path gameJar, LauncherConfig config, Path dataDir, String pCoreMask) throws IOException{
         Path steamPath = (config.isSteamMode() && config.steamDir != null && !config.steamDir.trim().isEmpty())
             ? Paths.get(config.steamDir) : null;
@@ -231,8 +380,9 @@ public final class GameProcessLauncher{
             Files.createDirectories(steamPath.resolve("saves"));
         }
 
+        Path runtimeJar = stageRuntimeJar(gameJar, dataDir);
         Path javaExe = resolveJavaExecutable(steamPath);
-        ProcessBuilder pb = buildProcessBuilder(javaExe, gameJar, config, dataDir, pCoreMask, SteamLocator.isWindows());
+        ProcessBuilder pb = buildProcessBuilder(javaExe, runtimeJar, config, dataDir, pCoreMask, SteamLocator.isWindows());
         return pb.start();
     }
 
@@ -253,8 +403,9 @@ public final class GameProcessLauncher{
         Files.createDirectories(dataDir);
         Files.createDirectories(workDir.resolve("saves"));
 
+        Path runtimeJar = stageRuntimeJar(gameJar, dataDir);
         Path javaExe = resolveJavaExecutable(steamPath);
-        ProcessBuilder pb = buildNoSteamProcessBuilder(javaExe, gameJar, config, dataDir, pCoreMask, SteamLocator.isWindows(), useSteamSaves);
+        ProcessBuilder pb = buildNoSteamProcessBuilder(javaExe, runtimeJar, config, dataDir, pCoreMask, SteamLocator.isWindows(), useSteamSaves);
         return pb.start();
     }
 }

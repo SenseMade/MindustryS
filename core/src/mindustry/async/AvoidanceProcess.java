@@ -86,39 +86,7 @@ public class AvoidanceProcess implements AsyncProcess{
 
         int total = requests.size;
         int[] items = requests.items;
-        if(MultiCoreConfig.enabled && MultiCoreConfig.parallelAvoidance && total >= 64 * 3 && wheight >= 32){
-            ParallelContext.forEachRange(wheight, 16, (yStart, yEnd) -> {
-                for(int i = 0; i < total; i += 3){
-                    int point = items[i], id = items[i + 2];
-                    int rx = Point2.x(point), ry = Point2.y(point);
-                    float rad = Float.intBitsToFloat(items[i + 1]);
-                    float rad2 = rad * rad;
-
-                    int r = Mathf.clamp(1, Mathf.ceil(rad), 20);
-                    int minY = Math.max(yStart, ry - r);
-                    int maxY = Math.min(yEnd - 1, ry + r);
-                    if(minY > maxY) continue;
-
-                    int minX = Math.max(0, rx - r);
-                    int maxX = Math.min(wwidth - 1, rx + r);
-                    int val = Integer.MAX_VALUE - id;
-
-                    for(int y = minY; y <= maxY; y++){
-                        int dy = y - ry;
-                        int dy2 = dy * dy;
-                        int rowOffset = y * wwidth;
-                        for(int x = minX; x <= maxX; x++){
-                            int dx = x - rx;
-                            if(dx * dx + dy2 <= rad2){
-                                buffer[x + rowOffset] = Math.max(buffer[x + rowOffset], val);
-                            }
-                        }
-                    }
-                }
-            });
-            return;
-        }
-
+        // Runs asynchronously on AsyncLogic-Thread; use a tight row-clamped loop without contending with main-thread workers.
         for(int i = 0; i < total; i += 3){
             int point = items[i], id = items[i + 2];
             int rx = Point2.x(point), ry = Point2.y(point);
@@ -126,12 +94,21 @@ public class AvoidanceProcess implements AsyncProcess{
             float rad2 = rad * rad;
 
             int r = Mathf.clamp(1, Mathf.ceil(rad), 20);
+            int minY = Math.max(0, ry - r);
+            int maxY = Math.min(wheight - 1, ry + r);
+            int minX = Math.max(0, rx - r);
+            int maxX = Math.min(wwidth - 1, rx + r);
+            int val = Integer.MAX_VALUE - id;
 
-            for(int dx = -r; dx <= r; dx++){
-                for(int dy = -r; dy <= r; dy++){
-                    int x = dx + rx, y = dy + ry;
-                    if(x >= 0 && y >= 0 && x < wwidth && y < wheight && (dx*dx + dy*dy) <= rad2){
-                        buffer[x + y * wwidth] = Math.max(buffer[x + y * wwidth], Integer.MAX_VALUE - id);
+            for(int y = minY; y <= maxY; y++){
+                int dy = y - ry;
+                int dy2 = dy * dy;
+                int rowOffset = y * wwidth;
+                for(int x = minX; x <= maxX; x++){
+                    int dx = x - rx;
+                    if(dx * dx + dy2 <= rad2){
+                        int idx = x + rowOffset;
+                        if(val > buffer[idx]) buffer[idx] = val;
                     }
                 }
             }

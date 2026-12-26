@@ -140,6 +140,10 @@ public interface Platform{
     default void flashTaskbar(){
     }
 
+    /** Dynamically updates the OS window/taskbar icon at runtime when supported by the desktop backend. */
+    default void setWindowIcon(arc.graphics.Pixmap icon){
+    }
+
     interface FileWriter{
         void write(Fi file) throws Throwable;
     }

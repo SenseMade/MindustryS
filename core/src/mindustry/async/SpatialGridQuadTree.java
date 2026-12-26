@@ -62,13 +62,38 @@ public final class SpatialGridQuadTree<T extends QuadTreeObject> extends QuadTre
     }
 
     private int clampX(float wx){
-        int cx = (int)Math.floor((wx - originX) * invCellW);
-        return cx <= 0 ? 0 : (cx >= cols ? cols - 1 : cx);
+        float fx = (wx - originX) * invCellW;
+        if(fx <= 0f) return 0;
+        int cx = (int)fx;
+        return cx >= cols ? cols - 1 : cx;
     }
 
     private int clampY(float wy){
-        int cy = (int)Math.floor((wy - originY) * invCellH);
-        return cy <= 0 ? 0 : (cy >= rows ? rows - 1 : cy);
+        float fy = (wy - originY) * invCellH;
+        if(fy <= 0f) return 0;
+        int cy = (int)fy;
+        return cy >= rows ? rows - 1 : cy;
+    }
+
+    private void linkCell(int cell, int objIdx){
+        int[] heads = this.cellHead;
+        int prev = heads[cell];
+        if(prev == -1){
+            if(dirtyCount >= dirtyCells.length){
+                dirtyCells = Arrays.copyOf(dirtyCells, dirtyCells.length * 2);
+            }
+            dirtyCells[dirtyCount++] = cell;
+        }
+        int nIdx = nodeCount;
+        if(nIdx >= nodeObj.length){
+            int nextCap = nodeObj.length * 2;
+            nodeObj = Arrays.copyOf(nodeObj, nextCap);
+            nodeNext = Arrays.copyOf(nodeNext, nextCap);
+        }
+        nodeObj[nIdx] = objIdx;
+        nodeNext[nIdx] = prev;
+        heads[cell] = nIdx;
+        nodeCount = nIdx + 1;
     }
 
     @Override
@@ -122,10 +147,19 @@ public final class SpatialGridQuadTree<T extends QuadTreeObject> extends QuadTre
         objMinY[idx] = minY;
         objMaxX[idx] = maxX;
         objMaxY[idx] = maxY;
-        objCx1[idx] = ocx1;
-        objCy1[idx] = ocy1;
         objCount = idx + 1;
         totalObjects++;
+
+        // Fast path: 99% of units and bullets fit inside a single 64x64 cell.
+        // Mark objCx1[idx] = -1 so queries skip multi-cell deduplication checks in 1 branch.
+        if(ocx1 == ocx2 && ocy1 == ocy2){
+            objCx1[idx] = -1;
+            linkCell(ocy1 * cols + ocx1, idx);
+            return;
+        }
+
+        objCx1[idx] = ocx1;
+        objCy1[idx] = ocy1;
 
         int spanCells = (ocx2 - ocx1 + 1) * (ocy2 - ocy1 + 1);
         if(spanCells > maxCellsPerObject){
@@ -136,29 +170,11 @@ public final class SpatialGridQuadTree<T extends QuadTreeObject> extends QuadTre
             return;
         }
 
-        int[] heads = this.cellHead;
         int w = this.cols;
         for(int cy = ocy1; cy <= ocy2; cy++){
             int rowBase = cy * w;
             for(int cx = ocx1; cx <= ocx2; cx++){
-                int cell = rowBase + cx;
-                int prev = heads[cell];
-                if(prev == -1){
-                    if(dirtyCount >= dirtyCells.length){
-                        dirtyCells = Arrays.copyOf(dirtyCells, dirtyCells.length * 2);
-                    }
-                    dirtyCells[dirtyCount++] = cell;
-                }
-                int nIdx = nodeCount;
-                if(nIdx >= nodeObj.length){
-                    int nextCap = nodeObj.length * 2;
-                    nodeObj = Arrays.copyOf(nodeObj, nextCap);
-                    nodeNext = Arrays.copyOf(nodeNext, nextCap);
-                }
-                nodeObj[nIdx] = idx;
-                nodeNext[nIdx] = prev;
-                heads[cell] = nIdx;
-                nodeCount = nIdx + 1;
+                linkCell(rowBase + cx, idx);
             }
         }
     }
@@ -226,7 +242,8 @@ public final class SpatialGridQuadTree<T extends QuadTreeObject> extends QuadTre
                 int node = heads[rowBase + cx];
                 while(node != -1){
                     int idx = nObj[node];
-                    if(cx == Math.max(cx1Arr[idx], qcx1) && cy == Math.max(cy1Arr[idx], qcy1)){
+                    int c1 = cx1Arr[idx];
+                    if(c1 < 0 || (cx == Math.max(c1, qcx1) && cy == Math.max(cy1Arr[idx], qcy1))){
                         T obj = (T)items[idx];
                         if(obj != null && minX[idx] < qx2 && maxX[idx] > x && minY[idx] < qy2 && maxY[idx] > y){
                             out.add(obj);
@@ -268,7 +285,8 @@ public final class SpatialGridQuadTree<T extends QuadTreeObject> extends QuadTre
                 int node = heads[rowBase + cx];
                 while(node != -1){
                     int idx = nObj[node];
-                    if(cx == Math.max(cx1Arr[idx], qcx1) && cy == Math.max(cy1Arr[idx], qcy1)){
+                    int c1 = cx1Arr[idx];
+                    if(c1 < 0 || (cx == Math.max(c1, qcx1) && cy == Math.max(cy1Arr[idx], qcy1))){
                         T obj = (T)items[idx];
                         if(obj != null && minX[idx] < qx2 && maxX[idx] > x && minY[idx] < qy2 && maxY[idx] > y){
                             out.get(obj);
@@ -315,7 +333,8 @@ public final class SpatialGridQuadTree<T extends QuadTreeObject> extends QuadTre
                 int node = heads[rowBase + cx];
                 while(node != -1){
                     int idx = nObj[node];
-                    if(cx == Math.max(cx1Arr[idx], qcx1) && cy == Math.max(cy1Arr[idx], qcy1)){
+                    int c1 = cx1Arr[idx];
+                    if(c1 < 0 || (cx == Math.max(c1, qcx1) && cy == Math.max(cy1Arr[idx], qcy1))){
                         T obj = (T)items[idx];
                         if(obj != null && minX[idx] < qx2 && maxX[idx] > x && minY[idx] < qy2 && maxY[idx] > y && out.get(obj)){
                             return obj;
@@ -357,7 +376,8 @@ public final class SpatialGridQuadTree<T extends QuadTreeObject> extends QuadTre
                 int node = heads[rowBase + cx];
                 while(node != -1){
                     int idx = nObj[node];
-                    if(cx == Math.max(cx1Arr[idx], qcx1) && cy == Math.max(cy1Arr[idx], qcy1)){
+                    int c1 = cx1Arr[idx];
+                    if(c1 < 0 || (cx == Math.max(c1, qcx1) && cy == Math.max(cy1Arr[idx], qcy1))){
                         if(items[idx] != null && minX[idx] < qx2 && maxX[idx] > x && minY[idx] < qy2 && maxY[idx] > y){
                             return true;
                         }

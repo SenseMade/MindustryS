@@ -61,9 +61,11 @@ abstract class BulletComp implements Timedc, Damagec, Hitboxc, Teamc, Posc, Draw
     @Override
     public void getCollisions(Cons<QuadTree> consumer){
         Seq<TeamData> data = state.teams.present;
-        for(int i = 0; i < data.size; i++){
-            if(data.items[i].team != team){
-                consumer.get(data.items[i].tree());
+        TeamData[] items = data.items;
+        for(int i = 0, n = data.size; i < n; i++){
+            TeamData td = items[i];
+            if(td.team != team && td.unitCount > 0){
+                consumer.get(td.tree());
             }
         }
     }

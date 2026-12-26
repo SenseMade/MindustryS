@@ -12,21 +12,44 @@ import mindustry.game.EventType.*;
 import mindustry.game.*;
 import mindustry.gen.*;
 import mindustry.world.*;
+import mindustry.world.blocks.defense.*;
+import mindustry.world.blocks.defense.turrets.*;
 import mindustry.world.meta.*;
 
 import static mindustry.Vars.*;
 
 public final class FogRenderer{
-    private FrameBuffer staticFog = new FrameBuffer(), dynamicFog = new FrameBuffer();
+    private FrameBuffer staticFog = new FrameBuffer(), dynamicFog = new FrameBuffer(), staticBuildingsFog = new FrameBuffer();
     private LongSeq events = new LongSeq();
+    private final Seq<Building> dynamicFogBuildings = new Seq<>(false, 32, Building.class);
     private Rect rect = new Rect();
     private @Nullable Team lastTeam;
+    private @Nullable Team lastDynamicTeam;
+    private boolean staticBuildingsDirty = true;
+    private long lastDynamicUpdateId = -1L;
 
     public FogRenderer(){
         Events.on(WorldLoadEvent.class, event -> {
             lastTeam = null;
+            lastDynamicTeam = null;
+            lastDynamicUpdateId = -1L;
+            staticBuildingsDirty = true;
+            dynamicFogBuildings.clear();
             events.clear();
         });
+        Events.on(TileChangeEvent.class, event -> {
+            if(event.tile != null && (event.tile.block().fogRadius > 0 || event.tile.build != null)){
+                staticBuildingsDirty = true;
+            }
+        });
+        Events.on(TilePreChangeEvent.class, event -> {
+            if(event.tile != null && event.tile.block().fogRadius > 0){
+                staticBuildingsDirty = true;
+            }
+        });
+        Events.on(BuildTeamChangeEvent.class, event -> staticBuildingsDirty = true);
+        Events.on(BlockBuildEndEvent.class, event -> staticBuildingsDirty = true);
+        Events.on(BlockDestroyEvent.class, event -> staticBuildingsDirty = true);
     }
 
     public void handleEvent(long event){
@@ -41,34 +64,88 @@ public final class FogRenderer{
         return dynamicFog.getTexture();
     }
 
+    private void rebuildStaticBuildingsFog(Team team){
+        dynamicFogBuildings.clear();
+        staticBuildingsFog.resize(world.width(), world.height());
+        float wf = staticFog.getWidth() * tilesize;
+        float hf = staticFog.getHeight() * tilesize;
+
+        Draw.proj(0, 0, wf, hf);
+        staticBuildingsFog.begin(Color.black);
+        ScissorStack.push(rect.set(1, 1, staticFog.getWidth() - 2, staticFog.getHeight() - 2));
+        Draw.color(Color.white);
+
+        for(var build : indexer.getFlagged(team, BlockFlag.hasFogRadius)){
+            // Radars (efficiency-scaled) and Turrets (ammo range bonus) have dynamic fogRadius()
+            if(build instanceof Radar.RadarBuild || build instanceof Turret.TurretBuild){
+                dynamicFogBuildings.add(build);
+            }else{
+                poly(build.x, build.y, build.fogRadius() * tilesize);
+            }
+        }
+
+        staticBuildingsFog.end();
+        ScissorStack.pop();
+        Draw.proj(Core.camera);
+        staticBuildingsDirty = false;
+    }
+
     public void drawFog(){
         //there is no fog.
         if(fogControl.getDiscovered(player.team()) == null) return;
 
         //resize if world size changes
         boolean clearStatic = staticFog.resizeCheck(world.width(), world.height());
+        boolean dynamicResized = dynamicFog.resizeCheck(world.width(), world.height());
+        boolean staticBuildResized = staticBuildingsFog.resizeCheck(world.width(), world.height());
 
-        dynamicFog.resize(world.width(), world.height());
-
-        if(state.rules.staticFog && player.team() != lastTeam){
+        Team team = player.team();
+        if(state.rules.staticFog && team != lastTeam){
             copyFromCpu();
-            lastTeam = player.team();
+            lastTeam = team;
             clearStatic = false;
         }
 
-        //draw dynamic fog every frame
-        {
-            Draw.proj(0, 0, staticFog.getWidth() * tilesize, staticFog.getHeight() * tilesize);
+        boolean teamChanged = team != lastDynamicTeam;
+        if(staticBuildingsDirty || staticBuildResized || teamChanged){
+            rebuildStaticBuildingsFog(team);
+            lastDynamicTeam = team;
+            lastDynamicUpdateId = -1L;
+        }
+
+        // Re-render dynamic fog only when simulation tick advances, FBO resized, or buildings/team changed
+        long curUpdateId = state.updateId;
+        if(curUpdateId != lastDynamicUpdateId || dynamicResized){
+            lastDynamicUpdateId = curUpdateId;
+            float wf = staticFog.getWidth() * tilesize;
+            float hf = staticFog.getHeight() * tilesize;
+
+            Draw.proj(0, 0, wf, hf);
             dynamicFog.begin(Color.black);
             ScissorStack.push(rect.set(1, 1, staticFog.getWidth() - 2, staticFog.getHeight() - 2));
 
-            Team team = player.team();
+            // 1-quad blit of cached static building fog
+            Texture staticBuildTex = staticBuildingsFog.getTexture();
+            staticBuildTex.setFilter(TextureFilter.nearest);
+            Tmp.tr1.set(staticBuildTex);
+            Tmp.tr1.set(0f, 1f, 1f, 0f);
+            Draw.color(Color.white);
+            Draw.rect(Tmp.tr1, wf * 0.5f, hf * 0.5f, wf, hf);
 
-            for(var build : indexer.getFlagged(team, BlockFlag.hasFogRadius)){
-                poly(build.x, build.y, build.fogRadius() * tilesize);
+            // Overlay dynamic fog-radius buildings (radars, ammo-boosted turrets)
+            Building[] dynBuilds = dynamicFogBuildings.items;
+            for(int i = 0, n = dynamicFogBuildings.size; i < n; i++){
+                Building build = dynBuilds[i];
+                if(build != null && build.isValid() && build.team == team){
+                    float r = build.fogRadius();
+                    if(r > 0.01f) poly(build.x, build.y, r * tilesize);
+                }
             }
 
-            for(var unit : team.data().units){
+            // Overlay moving ally units (team.data().units is an untyped Seq<Unit>, so iterate via get(i))
+            var units = team.data().units;
+            for(int i = 0, n = units.size; i < n; i++){
+                Unit unit = units.get(i);
                 poly(unit.x, unit.y, unit.type.fogRadius * tilesize);
             }
 

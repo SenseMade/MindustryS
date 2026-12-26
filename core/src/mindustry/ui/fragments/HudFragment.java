@@ -2041,11 +2041,14 @@ public class HudFragment{
 
             float naturalStatusW = 6f + (canSkip ? 6f : 12f) + leftWidth + (hasRight ? 12f + currentStatusRightWidth + 4f : 0f);
             float naturalTotalW = naturalStatusW + (canSkip ? 40f : 0f);
-            float sidebarW = (ui != null && ui.sidebarfrag != null && ForkQoL.isLeftSidebarActive())
+            boolean sidebarEnabled = ForkQoL.isLeftSidebarActive();
+            float minTotalW = sidebarEnabled ? LeftSidebarFragment.TOTAL_WIDTH : 0f;
+            float targetExt = Math.max(0f, minTotalW - naturalTotalW);
+            float sidebarW = (sidebarEnabled && ui != null && ui.sidebarfrag != null)
                 ? ui.sidebarfrag.getCurrentVisibleWidth()
                 : 0f;
-            float targetExt = Math.max(0f, sidebarW - naturalTotalW);
-            boolean straightBottom = sidebarW > 1f && sidebarW > naturalTotalW - 12f;
+            float effectiveTotalW = naturalTotalW + targetExt;
+            boolean straightBottom = sidebarW > 1f && sidebarW > effectiveTotalW - 12f;
 
             if(lastAppliedRightWidth != currentStatusRightWidth || hasRight != lastStatusHasRightText || canSkip != lastStatusCanSkip
                 || Math.abs(targetExt - lastHudExtWidth) > 0.05f || straightBottom != lastHudStraightBottom){

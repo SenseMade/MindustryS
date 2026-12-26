@@ -3,6 +3,7 @@ package mindustry.graphics;
 import arc.*;
 import arc.graphics.*;
 import arc.graphics.g2d.*;
+import arc.graphics.gl.*;
 import arc.math.*;
 import arc.math.geom.*;
 import arc.struct.*;
@@ -159,24 +160,127 @@ public final class MinimapSpriteRenderer{
     }
 
     /**
+     * Read-only scoped session for decoding {@link TextureAtlas.AtlasRegion} pixels without mutating
+     * {@link TextureAtlas#getPixmaps()} or {@link TextureAtlas.AtlasRegion#pixmapRegion}, and without
+     * ever disposing pixmaps owned by live textures (such as {@link UI#packer}'s font atlas pages
+     * whose {@link PixmapTextureData} has {@code disposePixmap() == false}).
+     */
+    static final class AtlasPixmapSession implements AutoCloseable{
+        private final @Nullable ObjectMap<Texture, Pixmap> atlasPixmaps;
+        private final ObjectMap<Texture, Pixmap> pageCache = new ObjectMap<>();
+        private final ObjectSet<Texture> failedTextures = new ObjectSet<>();
+        private final Seq<Pixmap> ownedPixmaps = new Seq<>();
+
+        AtlasPixmapSession(@Nullable TextureAtlas atlas){
+            this.atlasPixmaps = atlas != null ? atlas.getPixmaps() : null;
+        }
+
+        @Nullable PixmapRegion read(@Nullable TextureAtlas.AtlasRegion region){
+            if(region == null || region.width <= 0 || region.height <= 0) return null;
+
+            // Borrow if the region already carries a live PixmapRegion, without mutating it.
+            if(region.pixmapRegion != null && region.pixmapRegion.pixmap != null && !region.pixmapRegion.pixmap.isDisposed()){
+                return region.pixmapRegion;
+            }
+
+            Texture tex = region.texture;
+            if(tex == null || failedTextures.contains(tex)) return null;
+
+            Pixmap page = pageCache.get(tex);
+            if(page == null){
+                page = resolveTexturePixmap(tex);
+                if(page == null || page.isDisposed()){
+                    failedTextures.add(tex);
+                    return null;
+                }
+                pageCache.put(tex, page);
+            }
+
+            if(page.isDisposed()) return null;
+            int rx = region.getX();
+            int ry = region.getY();
+            if(rx < 0 || ry < 0 || rx + region.width > page.width || ry + region.height > page.height){
+                return null;
+            }
+            return new PixmapRegion(page, rx, ry, region.width, region.height);
+        }
+
+        private @Nullable Pixmap resolveTexturePixmap(Texture tex){
+            // 1. Borrow if TextureAtlas already has a live Pixmap cached for this texture.
+            if(atlasPixmaps != null){
+                Pixmap cached = atlasPixmaps.get(tex);
+                if(cached != null && !cached.isDisposed()){
+                    return cached;
+                }
+            }
+
+            TextureData data = tex.getTextureData();
+            if(data == null || data.isCustom()) return null;
+
+            // Only dispose pixmaps that TextureData freshly allocated for the caller (e.g. FileTextureData).
+            // Never dispose a PixmapTextureData's backing Pixmap or any Pixmap owned by UI.packer.
+            boolean callerOwns = shouldDisposeDecodedPixmap(data);
+
+            // Guard against consuming a FileTextureData that still holds an unuploaded prepared Pixmap.
+            if(callerOwns && data.isPrepared()) return null;
+
+            Pixmap decoded = data.getPixmap();
+            if(decoded == null || decoded.isDisposed()) return null;
+
+            if(callerOwns && !isUiPackerPixmap(decoded)){
+                ownedPixmaps.add(decoded);
+            }
+            return decoded;
+        }
+
+        static boolean shouldDisposeDecodedPixmap(@Nullable TextureData data){
+            if(data == null || data.isCustom()) return false;
+            if(data instanceof PixmapTextureData) return false;
+            return data.disposePixmap();
+        }
+
+        private static boolean isUiPackerPixmap(Pixmap pixmap){
+            if(UI.packer == null) return false;
+            Seq<PixmapPacker.Page> pages = UI.packer.getPages();
+            if(pages == null) return false;
+            for(int i = 0; i < pages.size; i++){
+                PixmapPacker.Page page = pages.get(i);
+                if(page != null && page.getPixmap() == pixmap){
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        @Override
+        public void close(){
+            for(int i = 0; i < ownedPixmaps.size; i++){
+                Pixmap pixmap = ownedPixmaps.get(i);
+                if(pixmap != null && !pixmap.isDisposed()){
+                    try{
+                        pixmap.dispose();
+                    }catch(Throwable ignored){
+                    }
+                }
+            }
+            ownedPixmaps.clear();
+            pageCache.clear();
+            failedTextures.clear();
+        }
+    }
+
+    /**
      * Lazily bakes 4px/tile block sprite stamps from {@code Core.atlas} if not already baked
-     * from {@link MultiPacker}. Safely disposes any atlas page pixmaps decoded during baking
-     * and gracefully no-ops in headless mode.
+     * from {@link MultiPacker}. Decodes file-backed atlas pages through an isolated read-only
+     * {@link AtlasPixmapSession} so {@code Core.atlas}, {@code AtlasRegion.pixmapRegion}, and
+     * live shared pixmaps (such as {@link UI#packer}'s font atlas) are never mutated or disposed.
      */
     public static synchronized void ensureStampsBaked(){
         if(Vars.headless || Core.atlas == null || content == null) return;
         if(bakedFromAtlas || bakedFromPacker) return;
         bakedFromAtlas = true;
 
-        ObjectMap<Texture, Pixmap> existingMap = Core.atlas.getPixmaps();
-        ObjectSet<Texture> preExisting = new ObjectSet<>();
-        if(existingMap != null){
-            for(Texture tex : existingMap.keys()){
-                preExisting.add(tex);
-            }
-        }
-
-        try{
+        try(AtlasPixmapSession reader = new AtlasPixmapSession(Core.atlas)){
             Seq<Block> blocks = content.blocks();
             for(int i = 0; i < blocks.size; i++){
                 Block block = blocks.get(i);
@@ -192,13 +296,13 @@ public final class MinimapSpriteRenderer{
 
                 if(reg instanceof TextureAtlas.AtlasRegion at){
                     try{
-                        PixmapRegion pr = Core.atlas.getPixmap(at);
+                        PixmapRegion pr = reader.read(at);
                         if(pr != null && pr.pixmap != null && !pr.pixmap.isDisposed() && pr.width > 0 && pr.height > 0){
                             int dim = Math.max(1, block.size) * PX_PER_TILE;
                             PixmapRegion teamPr = null;
                             if(block.teamRegion instanceof TextureAtlas.AtlasRegion tat && tat.found()){
                                 try{
-                                    teamPr = Core.atlas.getPixmap(tat);
+                                    teamPr = reader.read(tat);
                                 }catch(Throwable ignored){
                                 }
                             }
@@ -225,33 +329,17 @@ public final class MinimapSpriteRenderer{
 
                 if(reg instanceof TextureAtlas.AtlasRegion at){
                     try{
-                        PixmapRegion pr = Core.atlas.getPixmap(at);
+                        PixmapRegion pr = reader.read(at);
                         if(pr != null && pr.pixmap != null && !pr.pixmap.isDisposed() && pr.width > 0 && pr.height > 0){
                             PixmapRegion cellPr = null;
                             if(usingFull && unit.drawCell && unit.cellRegion instanceof TextureAtlas.AtlasRegion cat && cat.found()){
                                 try{
-                                    cellPr = Core.atlas.getPixmap(cat);
+                                    cellPr = reader.read(cat);
                                 }catch(Throwable ignored){
                                 }
                             }
                             unitStamps.put(unit.id, bakeUnitStamp(pr, cellPr));
                         }
-                    }catch(Throwable ignored){
-                    }
-                }
-            }
-        }finally{
-            ObjectMap<Texture, Pixmap> afterMap = Core.atlas.getPixmaps();
-            if(afterMap != null){
-                Seq<Texture> toDispose = new Seq<>();
-                for(Texture tex : afterMap.keys()){
-                    if(!preExisting.contains(tex)){
-                        toDispose.add(tex);
-                    }
-                }
-                for(int i = 0; i < toDispose.size; i++){
-                    try{
-                        Core.atlas.disposePixmap(toDispose.get(i));
                     }catch(Throwable ignored){
                     }
                 }

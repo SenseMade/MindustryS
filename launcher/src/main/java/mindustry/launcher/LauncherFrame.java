@@ -1,24 +1,29 @@
 package mindustry.launcher;
 
+import mindustry.launcher.LauncherTheme.*;
+
+import javax.imageio.*;
 import javax.swing.*;
 import javax.swing.border.*;
-import javax.swing.plaf.basic.*;
+import javax.swing.event.*;
 import java.awt.*;
 import java.awt.event.*;
+import java.awt.geom.*;
+import java.awt.image.*;
 import java.io.*;
 import java.nio.file.*;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.atomic.*;
 
 /**
- * Compact dark-themed Swing window for status, update progress, and optional configuration.
+ * Modern dark-industrial Swing launcher window for MindustryS.
+ * Frameless custom chrome with a focused Launch Home view and a separate Settings view.
  */
 public final class LauncherFrame extends JFrame{
-    private static final Color BG = new Color(28, 30, 36);
-    private static final Color PANEL_BG = new Color(37, 40, 48);
-    private static final Color FIELD_BG = new Color(22, 24, 29);
-    private static final Color FG = new Color(236, 239, 244);
-    private static final Color MUTED = new Color(170, 178, 192);
-    private static final Color ACCENT = new Color(255, 211, 127);
+    private static final String VIEW_HOME = "home";
+    private static final String VIEW_SETTINGS = "settings";
+    private static final int WINDOW_WIDTH = 548;
 
     private final LauncherConfig config;
     private final Path dataDir;
@@ -26,26 +31,70 @@ public final class LauncherFrame extends JFrame{
     private final Path launcherDir;
     private final boolean localTestMode;
 
+    private BufferedImage brandIcon;
+    private BufferedImage heroIconMip;
+    private boolean showingSettings = false;
+
+    private final CardLayout viewCards = new CardLayout();
+    private final JPanel viewHost = new JPanel(viewCards);
+
+    // Header controls
+    private final ModernButton settingsToggleBtn = new ModernButton("Settings", ModernButton.Style.SECONDARY);
+
+    // Home view controls
+    private final ModeCard steamModeCard = new ModeCard("Steam Mode", "Saves, Multiplayer & Cloud", true);
+    private final ModeCard standaloneModeCard = new ModeCard("Standalone", "Direct launch · No Steam", false);
+    private final TelemetryPill buildPill = new TelemetryPill("Build");
+    private final TelemetryPill cpuPill = new TelemetryPill("CPU Affinity");
+    private final TelemetryPill runtimePill = new TelemetryPill("Runtime");
+    private final JComponent statusDot = new JComponent(){
+        {
+            setPreferredSize(new Dimension(14, 16));
+        }
+
+        @Override
+        protected void paintComponent(Graphics g){
+            Graphics2D g2 = (Graphics2D)g.create();
+            LauncherTheme.applyHints(g2);
+            g2.setColor(statusDotColor);
+            g2.fill(new Ellipse2D.Float(1f, (getHeight() - 6.5f) / 2f, 6.5f, 6.5f));
+            g2.dispose();
+        }
+    };
+    private Color statusDotColor = LauncherTheme.GOLD;
     private final JLabel statusLabel = new JLabel("Initializing...");
-    private final JProgressBar progressBar = new JProgressBar(0, 100);
-    private final JButton quickSettingsBtn = new JButton("Settings");
-    private final JButton cancelHandoffBtn = new JButton("Cancel & Restore Vanilla");
-    private final JPanel settingsPanel = new JPanel(new GridBagLayout());
+    private final JLabel progressPctLabel = new JLabel("");
+    private final ModernProgressBar progressBar = new ModernProgressBar();
+    private final ModernButton checkUpdateBtn = new ModernButton("Check Updates", ModernButton.Style.SECONDARY);
+    private volatile boolean updateAvailable = false;
+    private volatile String availableUpdateTag = "";
+    private final ModernButton cancelHandoffBtn = new ModernButton("Cancel & Restore Vanilla", ModernButton.Style.DANGER);
+    private final ModernButton launchBtn = new ModernButton("LAUNCH MINDUSTRYS", ModernButton.Style.PRIMARY);
 
-    private final JComboBox<String> modeCombo = new JComboBox<>(new String[]{"Steam (Saves & Multiplayer)", "Standalone"});
-    private final JTextField steamDirField = new JTextField();
-    private final JTextField githubRepoField = new JTextField();
-    private final JTextField localJarField = new JTextField();
-    private final JCheckBox pCoreCheck = new JCheckBox("Prefer Performance Cores on Hybrid CPUs (detect once per PC)");
-    private final JCheckBox autoLaunchCheck = new JCheckBox("Auto-launch immediately after update check");
-    private final JCheckBox useSteamSavesNoSteamCheck = new JCheckBox("Use Steam saves when launching without Steam (may cause Cloud conflict later)");
-    private final JLabel pCoreInfoLabel = new JLabel();
-    private final JLabel steamInfoLabel = new JLabel();
-    private final JLabel localJarInfoLabel = new JLabel();
-
-    private final JButton checkUpdateBtn = new JButton("Check Updates");
-    private final JButton saveBtn = new JButton("Save");
-    private final JButton launchBtn = new JButton("Launch Mindustry");
+    // Settings view controls
+    private final ModernTextField steamDirField = new ModernTextField();
+    private final ModernTextField localJarField = new ModernTextField();
+    private final ModernTextField githubRepoField = new ModernTextField();
+    private final JLabel steamInfoLabel = new JLabel(" ");
+    private final JLabel localJarInfoLabel = new JLabel(" ");
+    private final ToggleRow pCoreToggle = new ToggleRow(
+        "Prefer Performance Cores",
+        "Pin MindustryS to P-cores on hybrid CPUs (detected once per PC)",
+        LauncherTheme.MUTED
+    );
+    private final ToggleRow autoLaunchToggle = new ToggleRow(
+        "Auto-launch on startup",
+        "Skip this screen and launch immediately after checking updates",
+        LauncherTheme.MUTED
+    );
+    private final ToggleRow useSteamSavesToggle = new ToggleRow(
+        "Use Steam saves in Standalone",
+        "Caution: editing Steam saves offline can trigger a Steam Cloud conflict later",
+        LauncherTheme.AMBER
+    );
+    private final ModernButton settingsBackBtn = new ModernButton("Back", ModernButton.Style.GHOST);
+    private final ModernButton saveBtn = new ModernButton("Save", ModernButton.Style.SECONDARY);
+    private final ModernButton saveAndLaunchBtn = new ModernButton("SAVE & LAUNCH", ModernButton.Style.PRIMARY);
 
     private final AtomicBoolean cancelAutoLaunch = new AtomicBoolean(false);
     private final AtomicBoolean handoffCancelled = new AtomicBoolean(false);
@@ -57,233 +106,607 @@ public final class LauncherFrame extends JFrame{
     }
 
     public LauncherFrame(LauncherConfig config, Path dataDir, Path configFile, Path launcherDir, boolean showSettingsImmediately, boolean localTestMode){
-        super(localTestMode ? "Mindustry Local Test Launcher" : "Mindustry Multi-Core Launcher");
+        super(localTestMode ? "MindustryS Local Test Launcher" : "MindustryS Launcher");
         this.config = config;
         this.dataDir = dataDir;
         this.configFile = configFile;
         this.launcherDir = launcherDir;
         this.localTestMode = localTestMode;
 
+        setUndecorated(true);
         setDefaultCloseOperation(WindowConstants.EXIT_ON_CLOSE);
         setResizable(false);
+        setBackground(LauncherTheme.BG);
+        applyWindowIcon();
+
         addWindowListener(new WindowAdapter(){
             @Override
             public void windowClosing(WindowEvent e){
-                handoffCancelled.set(true);
-                SteamHandoffManager.HandoffSession session = activeHandoff;
-                if(session != null){
-                    session.restoreVanillaNow();
-                }
+                cleanupOnExit();
             }
         });
+
         buildUi();
         populateFromConfig();
-        setSettingsVisible(showSettingsImmediately);
+        // Always open on the clean Launch Home view unless explicitly toggled to Settings;
+        // on firstRun / --config we stay on Home (showing mode cards & Launch button) rather than
+        // dropping the user into a wall of raw path fields, while still letting them click Settings anytime.
+        showSettingsView(false);
+        if(showSettingsImmediately){
+            progressBar.setIndeterminate(false);
+            progressBar.setValue(0);
+        }
+        pack();
         setLocationRelativeTo(null);
     }
 
+    private void cleanupOnExit(){
+        progressBar.stopAnimation();
+        handoffCancelled.set(true);
+        SteamHandoffManager.HandoffSession session = activeHandoff;
+        if(session != null){
+            session.restoreVanillaNow();
+        }
+    }
+
+    private void applyWindowIcon(){
+        try(InputStream in = LauncherFrame.class.getResourceAsStream("/icon.png")){
+            if(in == null) return;
+            BufferedImage base = ImageIO.read(in);
+            if(base == null) return;
+            this.brandIcon = base;
+            this.heroIconMip = progressiveDownscale(base, 92);
+            int[] sizes = {16, 32, 48, 64, 128, 256};
+            List<Image> icons = new ArrayList<Image>(sizes.length);
+            for(int s : sizes){
+                if(s == base.getWidth() && s == base.getHeight()){
+                    icons.add(base);
+                }else{
+                    icons.add(progressiveDownscale(base, s));
+                }
+            }
+            setIconImages(icons);
+        }catch(Throwable ignored){
+        }
+    }
+
+    private static BufferedImage progressiveDownscale(BufferedImage src, int targetSize){
+        BufferedImage current = src;
+        int curW = current.getWidth();
+        int curH = current.getHeight();
+        while(curW / 2 >= targetSize && curH / 2 >= targetSize){
+            int nextW = Math.max(targetSize, curW / 2);
+            int nextH = Math.max(targetSize, curH / 2);
+            BufferedImage step = new BufferedImage(nextW, nextH, BufferedImage.TYPE_INT_ARGB);
+            Graphics2D g = step.createGraphics();
+            g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BICUBIC);
+            g.setRenderingHint(RenderingHints.KEY_RENDERING, RenderingHints.VALUE_RENDER_QUALITY);
+            g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+            g.drawImage(current, 0, 0, nextW, nextH, null);
+            g.dispose();
+            current = step;
+            curW = nextW;
+            curH = nextH;
+        }
+        if(curW == targetSize && curH == targetSize){
+            return current;
+        }
+        BufferedImage out = new BufferedImage(targetSize, targetSize, BufferedImage.TYPE_INT_ARGB);
+        Graphics2D g = out.createGraphics();
+        g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BICUBIC);
+        g.setRenderingHint(RenderingHints.KEY_RENDERING, RenderingHints.VALUE_RENDER_QUALITY);
+        g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+        g.drawImage(current, 0, 0, targetSize, targetSize, null);
+        g.dispose();
+        return out;
+    }
+
     private void buildUi(){
-        JPanel root = new JPanel(new BorderLayout(0, 10));
-        root.setBackground(BG);
-        root.setBorder(new EmptyBorder(14, 16, 14, 16));
+        JPanel frameRoot = new JPanel(new BorderLayout()){
+            @Override
+            protected void paintComponent(Graphics g){
+                Graphics2D g2 = (Graphics2D)g.create();
+                g2.setColor(LauncherTheme.BG);
+                g2.fillRect(0, 0, getWidth(), getHeight());
+                g2.dispose();
+            }
 
-        JPanel header = new JPanel(new BorderLayout(8, 6));
+            @Override
+            protected void paintBorder(Graphics g){
+                Graphics2D g2 = (Graphics2D)g.create();
+                g2.setColor(LauncherTheme.WINDOW_BORDER);
+                g2.drawRect(0, 0, getWidth() - 1, getHeight() - 1);
+                g2.dispose();
+            }
+        };
+        frameRoot.setOpaque(false);
+
+        JPanel heroHeader = buildHeroHeader();
+        viewHost.setOpaque(false);
+        viewHost.add(buildHomeView(), VIEW_HOME);
+        viewHost.add(buildSettingsView(), VIEW_SETTINGS);
+
+        frameRoot.add(heroHeader, BorderLayout.NORTH);
+        frameRoot.add(viewHost, BorderLayout.CENTER);
+        setContentPane(frameRoot);
+    }
+
+    private JPanel buildHeroHeader(){
+        JPanel header = new JPanel(new BorderLayout()){
+            @Override
+            protected void paintComponent(Graphics g){
+                Graphics2D g2 = (Graphics2D)g.create();
+                LauncherTheme.applyHints(g2);
+                int w = getWidth();
+                int h = getHeight();
+
+                // Gradient obsidian backdrop
+                g2.setPaint(new GradientPaint(0, 0, LauncherTheme.HEADER_TOP, 0, h, LauncherTheme.HEADER_BOTTOM));
+                g2.fillRect(0, 0, w, h);
+
+                // Subtle diagonal machined blueprint lines
+                g2.setColor(new Color(255, 255, 255, 6));
+                g2.setStroke(new BasicStroke(1f));
+                for(int x = -h; x < w + h; x += 22){
+                    g2.drawLine(x, h, x + h, 0);
+                }
+
+                // Soft Surge Gold radial glow behind emblem
+                g2.setPaint(new RadialGradientPaint(
+                    new Point2D.Float(42f, h * 0.52f),
+                    135f,
+                    new float[]{0f, 1f},
+                    new Color[]{new Color(255, 211, 127, 42), new Color(255, 211, 127, 0)}
+                ));
+                g2.fillRect(0, 0, w, h);
+
+                // Crisp 2px top Surge Gold highlight hairline + bottom divider
+                g2.setPaint(new GradientPaint(0, 0, LauncherTheme.GOLD, w * 0.65f, 0, new Color(255, 211, 127, 24)));
+                g2.fillRect(0, 0, w, 2);
+
+                g2.setColor(LauncherTheme.BORDER);
+                g2.drawLine(0, h - 1, w, h - 1);
+                g2.dispose();
+            }
+        };
         header.setOpaque(false);
+        header.setPreferredSize(new Dimension(WINDOW_WIDTH, 84));
+        header.setBorder(new EmptyBorder(12, 18, 12, 12));
 
-        JLabel title = new JLabel(localTestMode ? "Mindustry Local Test" : "Mindustry Multi-Core");
-        title.setForeground(ACCENT);
-        title.setFont(title.getFont().deriveFont(Font.BOLD, 16f));
-
-        quickSettingsBtn.addActionListener(e -> {
-            cancelAutoLaunch.set(true);
-            setSettingsVisible(true);
-            setStatus("Auto-launch paused. Adjust settings and click Launch.");
+        // Drag window from anywhere in the hero header
+        final Point dragOffset = new Point();
+        header.addMouseListener(new MouseAdapter(){
+            @Override
+            public void mousePressed(MouseEvent e){
+                dragOffset.setLocation(e.getX(), e.getY());
+            }
         });
-        styleButton(quickSettingsBtn, false);
+        header.addMouseMotionListener(new MouseMotionAdapter(){
+            @Override
+            public void mouseDragged(MouseEvent e){
+                Point loc = getLocation();
+                setLocation(loc.x + e.getX() - dragOffset.x, loc.y + e.getY() - dragOffset.y);
+            }
+        });
 
+        // Left: Icon + MindustryS wordmark + subtitle
+        JPanel brandPanel = new JPanel(new FlowLayout(FlowLayout.LEFT, 12, 0));
+        brandPanel.setOpaque(false);
+
+        JComponent iconCanvas = new JComponent(){
+            @Override
+            protected void paintComponent(Graphics g){
+                Graphics2D g2 = (Graphics2D)g.create();
+                LauncherTheme.applyHints(g2);
+                int s = 46;
+                BufferedImage iconToDraw = heroIconMip != null ? heroIconMip : brandIcon;
+                if(iconToDraw != null){
+                    g2.drawImage(iconToDraw, 0, 2, s, s, null);
+                }else{
+                    g2.setColor(LauncherTheme.GOLD);
+                    g2.fill(new RoundRectangle2D.Float(2, 4, s - 4, s - 4, 12, 12));
+                    g2.setColor(LauncherTheme.GOLD_TEXT_DARK);
+                    g2.setFont(LauncherTheme.font(Font.BOLD, 24f));
+                    g2.drawString("S", 16, 35);
+                }
+                g2.dispose();
+            }
+        };
+        iconCanvas.setPreferredSize(new Dimension(48, 52));
+        brandPanel.add(iconCanvas);
+
+        JPanel titleStack = new JPanel();
+        titleStack.setOpaque(false);
+        titleStack.setLayout(new BoxLayout(titleStack, BoxLayout.Y_AXIS));
+
+        JPanel wordmarkRow = new JPanel(new FlowLayout(FlowLayout.LEFT, 0, 0));
+        wordmarkRow.setOpaque(false);
+        wordmarkRow.setAlignmentX(Component.LEFT_ALIGNMENT);
+
+        JLabel wordMain = new JLabel("Mindustry");
+        wordMain.setFont(LauncherTheme.font(Font.BOLD, 21f));
+        wordMain.setForeground(LauncherTheme.FG);
+        wordmarkRow.add(wordMain);
+
+        JLabel wordS = new JLabel("S");
+        wordS.setFont(LauncherTheme.font(Font.BOLD, 21f));
+        wordS.setForeground(LauncherTheme.GOLD);
+        wordmarkRow.add(wordS);
+
+        wordmarkRow.add(Box.createHorizontalStrut(9));
+        wordmarkRow.add(createVersionBadge(localTestMode ? "LOCAL TEST" : "v8 \u00B7 160.9"));
+
+        JLabel subtitle = new JLabel(localTestMode
+            ? "Local Build Runner  \u00B7  Steam & Standalone"
+            : "Multi-Core Engine  \u00B7  GPU Instancing  \u00B7  Active Watchers");
+        subtitle.setFont(LauncherTheme.font(Font.PLAIN, 11.2f));
+        subtitle.setForeground(LauncherTheme.MUTED);
+        subtitle.setAlignmentX(Component.LEFT_ALIGNMENT);
+        subtitle.setBorder(new EmptyBorder(3, 1, 0, 0));
+
+        titleStack.add(Box.createVerticalStrut(3));
+        titleStack.add(wordmarkRow);
+        titleStack.add(subtitle);
+        brandPanel.add(titleStack);
+
+        // Right: Settings toggle + Minimize + Close
+        JPanel rightControls = new JPanel(new FlowLayout(FlowLayout.RIGHT, 6, 0));
+        rightControls.setOpaque(false);
+
+        settingsToggleBtn.setBorder(new EmptyBorder(6, 12, 6, 12));
+        settingsToggleBtn.setRadius(8);
+        settingsToggleBtn.addActionListener(e -> {
+            cancelAutoLaunch.set(true);
+            if(showingSettings){
+                saveUiToConfig(false);
+                refreshAllStatus();
+                showSettingsView(false);
+            }else{
+                showSettingsView(true);
+                setStatus("Adjust launcher settings and click Save or Launch.", LauncherTheme.GOLD);
+            }
+        });
+
+        WindowControlButton minBtn = new WindowControlButton(false);
+        minBtn.addActionListener(e -> setState(Frame.ICONIFIED));
+
+        WindowControlButton closeBtn = new WindowControlButton(true);
+        closeBtn.addActionListener(e -> {
+            cleanupOnExit();
+            dispose();
+            System.exit(0);
+        });
+
+        rightControls.add(settingsToggleBtn);
+        rightControls.add(Box.createHorizontalStrut(4));
+        rightControls.add(minBtn);
+        rightControls.add(closeBtn);
+
+        JPanel rightAlignTop = new JPanel(new BorderLayout());
+        rightAlignTop.setOpaque(false);
+        rightAlignTop.add(rightControls, BorderLayout.NORTH);
+
+        header.add(brandPanel, BorderLayout.WEST);
+        header.add(rightAlignTop, BorderLayout.EAST);
+        return header;
+    }
+
+    private JComponent createVersionBadge(final String text){
+        JComponent pill = new JComponent(){
+            @Override
+            public Dimension getPreferredSize(){
+                Font f = LauncherTheme.font(Font.BOLD, 9.8f);
+                FontMetrics fm = getFontMetrics(f);
+                return new Dimension(fm.stringWidth(text) + 14, 19);
+            }
+
+            @Override
+            protected void paintComponent(Graphics g){
+                Graphics2D g2 = (Graphics2D)g.create();
+                LauncherTheme.applyHints(g2);
+                int w = getWidth();
+                int h = getHeight();
+                Shape rr = new RoundRectangle2D.Float(0.5f, 0.5f, w - 1f, h - 1f, 9, 9);
+                g2.setColor(new Color(255, 211, 127, 26));
+                g2.fill(rr);
+                g2.setColor(new Color(255, 211, 127, 105));
+                g2.draw(rr);
+                g2.setFont(LauncherTheme.font(Font.BOLD, 9.8f));
+                g2.setColor(LauncherTheme.GOLD);
+                FontMetrics fm = g2.getFontMetrics();
+                int tx = (w - fm.stringWidth(text)) / 2;
+                int ty = (h - fm.getHeight()) / 2 + fm.getAscent();
+                g2.drawString(text, tx, ty);
+                g2.dispose();
+            }
+        };
+        pill.setOpaque(false);
+        return pill;
+    }
+
+    private JPanel buildHomeView(){
+        JPanel home = new JPanel();
+        home.setOpaque(false);
+        home.setLayout(new BoxLayout(home, BoxLayout.Y_AXIS));
+        home.setBorder(new EmptyBorder(16, 18, 18, 18));
+
+        // Section label
+        home.add(sectionLabel("LAUNCH MODE"));
+        home.add(Box.createVerticalStrut(8));
+
+        // Mode cards row
+        JPanel modesRow = new JPanel(new GridLayout(1, 2, 12, 0));
+        modesRow.setOpaque(false);
+        modesRow.setMaximumSize(new Dimension(WINDOW_WIDTH - 36, 94));
+        modesRow.setAlignmentX(Component.LEFT_ALIGNMENT);
+
+        steamModeCard.setOnSelect(() -> selectMode(true));
+        standaloneModeCard.setOnSelect(() -> selectMode(false));
+
+        modesRow.add(steamModeCard);
+        modesRow.add(standaloneModeCard);
+        home.add(modesRow);
+        home.add(Box.createVerticalStrut(14));
+
+        // Telemetry row
+        JPanel telemetryRow = new JPanel(new GridLayout(1, 3, 10, 0));
+        telemetryRow.setOpaque(false);
+        telemetryRow.setMaximumSize(new Dimension(WINDOW_WIDTH - 36, 46));
+        telemetryRow.setAlignmentX(Component.LEFT_ALIGNMENT);
+        telemetryRow.add(buildPill);
+        telemetryRow.add(cpuPill);
+        telemetryRow.add(runtimePill);
+        home.add(telemetryRow);
+        home.add(Box.createVerticalStrut(16));
+
+        // Status + progress card
+        CardPanel statusCard = new CardPanel(new BorderLayout(0, 8), 11);
+        statusCard.setBorder(new EmptyBorder(11, 13, 12, 13));
+        statusCard.setMaximumSize(new Dimension(WINDOW_WIDTH - 36, 56));
+        statusCard.setAlignmentX(Component.LEFT_ALIGNMENT);
+
+        JPanel statusTop = new JPanel(new BorderLayout(8, 0));
+        statusTop.setOpaque(false);
+
+        JPanel statusLeft = new JPanel(new FlowLayout(FlowLayout.LEFT, 0, 0));
+        statusLeft.setOpaque(false);
+
+        statusLabel.setFont(LauncherTheme.font(Font.PLAIN, 12f));
+        statusLabel.setForeground(LauncherTheme.FG);
+        statusLeft.add(statusDot);
+        statusLeft.add(statusLabel);
+
+        progressPctLabel.setFont(LauncherTheme.font(Font.BOLD, 11f));
+        progressPctLabel.setForeground(LauncherTheme.GOLD);
+
+        statusTop.add(statusLeft, BorderLayout.CENTER);
+        statusTop.add(progressPctLabel, BorderLayout.EAST);
+
+        statusCard.add(statusTop, BorderLayout.NORTH);
+        statusCard.add(progressBar, BorderLayout.SOUTH);
+        home.add(statusCard);
+        home.add(Box.createVerticalStrut(16));
+
+        // Action footer
+        JPanel footer = new JPanel(new BorderLayout());
+        footer.setOpaque(false);
+        footer.setMaximumSize(new Dimension(WINDOW_WIDTH - 36, 44));
+        footer.setAlignmentX(Component.LEFT_ALIGNMENT);
+
+        JPanel leftActions = new JPanel();
+        leftActions.setOpaque(false);
+        leftActions.setLayout(new BoxLayout(leftActions, BoxLayout.X_AXIS));
+
+        checkUpdateBtn.addActionListener(e -> {
+            if(updateAvailable){
+                runAction(false);
+            }else{
+                startBackgroundUpdateCheck(true);
+            }
+        });
         cancelHandoffBtn.addActionListener(e -> {
             handoffCancelled.set(true);
             cancelHandoffBtn.setEnabled(false);
-            setStatus("Cancelling Steam launch and restoring vanilla Mindustry.json...");
+            setStatus("Cancelling Steam launch and restoring vanilla Mindustry.json...", LauncherTheme.AMBER);
         });
-        styleButton(cancelHandoffBtn, false);
         cancelHandoffBtn.setVisible(false);
 
-        JPanel topButtons = new JPanel(new FlowLayout(FlowLayout.RIGHT, 6, 0));
-        topButtons.setOpaque(false);
-        topButtons.add(cancelHandoffBtn);
-        topButtons.add(quickSettingsBtn);
+        if(!localTestMode){
+            leftActions.add(checkUpdateBtn);
+            leftActions.add(Box.createHorizontalStrut(8));
+        }
+        leftActions.add(cancelHandoffBtn);
 
-        JPanel topRow = new JPanel(new BorderLayout());
-        topRow.setOpaque(false);
-        topRow.add(title, BorderLayout.WEST);
-        topRow.add(topButtons, BorderLayout.EAST);
+        if(localTestMode){
+            launchBtn.setText("LAUNCH LOCAL BUILD");
+        }
+        launchBtn.setShowPlayGlyph(true);
+        launchBtn.addActionListener(e -> runAction(true));
 
-        statusLabel.setForeground(FG);
-        statusLabel.setPreferredSize(new Dimension(460, 20));
+        footer.add(leftActions, BorderLayout.WEST);
+        footer.add(launchBtn, BorderLayout.EAST);
+        home.add(footer);
 
-        progressBar.setUI(new BasicProgressBarUI());
-        progressBar.setOpaque(true);
-        progressBar.setIndeterminate(true);
-        progressBar.setPreferredSize(new Dimension(460, 14));
-        progressBar.setBackground(FIELD_BG);
-        progressBar.setForeground(ACCENT);
-        progressBar.setBorderPainted(false);
+        return home;
+    }
 
-        header.add(topRow, BorderLayout.NORTH);
-        header.add(statusLabel, BorderLayout.CENTER);
-        header.add(progressBar, BorderLayout.SOUTH);
+    private JPanel buildSettingsView(){
+        JPanel settings = new JPanel();
+        settings.setOpaque(false);
+        settings.setLayout(new BoxLayout(settings, BoxLayout.Y_AXIS));
+        settings.setBorder(new EmptyBorder(14, 18, 16, 18));
 
-        settingsPanel.setBackground(PANEL_BG);
-        settingsPanel.setBorder(new CompoundBorder(
-            new LineBorder(new Color(55, 60, 72)),
-            new EmptyBorder(12, 12, 12, 12)
-        ));
+        // Card 1: Paths & Updates
+        settings.add(sectionLabel("PATHS & UPDATES"));
+        settings.add(Box.createVerticalStrut(7));
+
+        CardPanel pathsCard = new CardPanel(new GridBagLayout(), 11);
+        pathsCard.setBorder(new EmptyBorder(12, 14, 12, 14));
+        pathsCard.setAlignmentX(Component.LEFT_ALIGNMENT);
 
         GridBagConstraints gbc = new GridBagConstraints();
-        gbc.insets = new Insets(4, 4, 4, 4);
+        gbc.insets = new Insets(3, 0, 3, 6);
         gbc.fill = GridBagConstraints.HORIZONTAL;
         gbc.anchor = GridBagConstraints.WEST;
 
         int row = 0;
-        addFieldRow(settingsPanel, gbc, row++, "Launch Mode:", modeCombo, null);
 
-        JButton browseSteam = new JButton("Browse...");
-        styleButton(browseSteam, false);
-        browseSteam.addActionListener(e -> {
+        ModernButton browseSteamBtn = new ModernButton("Browse", ModernButton.Style.SECONDARY);
+        browseSteamBtn.setBorder(new EmptyBorder(7, 12, 7, 12));
+        browseSteamBtn.addActionListener(e -> {
             chooseDirectory(steamDirField, "Select Steam Mindustry Folder");
-            refreshLocalTestHints();
+            refreshAllStatus();
         });
-        addFieldRow(settingsPanel, gbc, row++, "Steam Folder:", steamDirField, browseSteam);
+        addSettingsFieldRow(pathsCard, gbc, row++, "Steam Folder", steamDirField, browseSteamBtn);
 
-        if(localTestMode){
-            steamInfoLabel.setFont(steamInfoLabel.getFont().deriveFont(11f));
-            gbc.gridx = 0;
-            gbc.gridy = row++;
-            gbc.gridwidth = 3;
-            gbc.weightx = 1.0;
-            settingsPanel.add(steamInfoLabel, gbc);
-        }
+        steamInfoLabel.setFont(LauncherTheme.font(Font.PLAIN, 10.8f));
+        gbc.gridx = 1;
+        gbc.gridy = row++;
+        gbc.gridwidth = 2;
+        gbc.weightx = 1.0;
+        gbc.insets = new Insets(0, 2, 6, 0);
+        pathsCard.add(steamInfoLabel, gbc);
 
-        JButton browseJar = new JButton("Browse...");
-        styleButton(browseJar, false);
-        browseJar.addActionListener(e -> {
+        gbc.insets = new Insets(3, 0, 3, 6);
+        ModernButton browseJarBtn = new ModernButton("Browse", ModernButton.Style.SECONDARY);
+        browseJarBtn.setBorder(new EmptyBorder(7, 12, 7, 12));
+        browseJarBtn.addActionListener(e -> {
             chooseJarFile(localJarField);
-            refreshLocalTestHints();
+            refreshAllStatus();
         });
-        addFieldRow(settingsPanel, gbc, row++, localTestMode ? "Local JAR (auto if blank):" : "Local JAR (optional):", localJarField, browseJar);
+        addSettingsFieldRow(pathsCard, gbc, row++, localTestMode ? "Local JAR (auto)" : "Local JAR", localJarField, browseJarBtn);
 
-        if(localTestMode){
-            localJarInfoLabel.setFont(localJarInfoLabel.getFont().deriveFont(11f));
-            gbc.gridx = 0;
-            gbc.gridy = row++;
-            gbc.gridwidth = 3;
-            gbc.weightx = 1.0;
-            settingsPanel.add(localJarInfoLabel, gbc);
-        }
+        localJarInfoLabel.setFont(LauncherTheme.font(Font.PLAIN, 10.8f));
+        gbc.gridx = 1;
+        gbc.gridy = row++;
+        gbc.gridwidth = 2;
+        gbc.weightx = 1.0;
+        gbc.insets = new Insets(0, 2, localTestMode ? 2 : 6, 0);
+        pathsCard.add(localJarInfoLabel, gbc);
 
         if(!localTestMode){
-            addFieldRow(settingsPanel, gbc, row++, "GitHub Repo:", githubRepoField, null);
+            gbc.insets = new Insets(3, 0, 3, 6);
+            addSettingsFieldRow(pathsCard, gbc, row++, "GitHub Repo", githubRepoField, null);
         }
 
-        styleCheckBox(pCoreCheck);
-        gbc.gridx = 0;
-        gbc.gridy = row++;
-        gbc.gridwidth = 3;
-        gbc.weightx = 1.0;
-        settingsPanel.add(pCoreCheck, gbc);
+        // Live hint refresh while typing paths
+        DocumentListener pathWatcher = new DocumentListener(){
+            @Override public void insertUpdate(DocumentEvent e){ refreshPathHints(); }
+            @Override public void removeUpdate(DocumentEvent e){ refreshPathHints(); }
+            @Override public void changedUpdate(DocumentEvent e){ refreshPathHints(); }
+        };
+        steamDirField.getDocument().addDocumentListener(pathWatcher);
+        localJarField.getDocument().addDocumentListener(pathWatcher);
 
-        pCoreInfoLabel.setForeground(MUTED);
-        pCoreInfoLabel.setFont(pCoreInfoLabel.getFont().deriveFont(11f));
-        gbc.gridy = row++;
-        settingsPanel.add(pCoreInfoLabel, gbc);
+        settings.add(pathsCard);
+        settings.add(Box.createVerticalStrut(12));
+
+        // Card 2: Performance & Behavior
+        settings.add(sectionLabel("PERFORMANCE & BEHAVIOR"));
+        settings.add(Box.createVerticalStrut(7));
+
+        CardPanel behaviorCard = new CardPanel(new BorderLayout(), 11);
+        behaviorCard.setBorder(new EmptyBorder(10, 14, 10, 14));
+        behaviorCard.setAlignmentX(Component.LEFT_ALIGNMENT);
+
+        JPanel togglesStack = new JPanel();
+        togglesStack.setOpaque(false);
+        togglesStack.setLayout(new BoxLayout(togglesStack, BoxLayout.Y_AXIS));
 
         if(localTestMode){
-            autoLaunchCheck.setText("Auto-launch local build immediately");
-            launchBtn.setText("Launch Local Build");
+            autoLaunchToggle.setTitleText("Auto-launch local build on startup");
+            saveAndLaunchBtn.setText("SAVE & LAUNCH");
         }
-        styleCheckBox(autoLaunchCheck);
-        gbc.gridy = row++;
-        settingsPanel.add(autoLaunchCheck, gbc);
 
-        styleCheckBox(useSteamSavesNoSteamCheck);
-        gbc.gridy = row++;
-        settingsPanel.add(useSteamSavesNoSteamCheck, gbc);
+        togglesStack.add(pCoreToggle);
+        togglesStack.add(dividerLine());
+        togglesStack.add(autoLaunchToggle);
+        togglesStack.add(dividerLine());
+        togglesStack.add(useSteamSavesToggle);
 
-        JPanel buttonBar = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 0));
-        buttonBar.setOpaque(false);
-        gbc.gridy = row;
-        gbc.insets = new Insets(10, 4, 0, 4);
+        behaviorCard.add(togglesStack, BorderLayout.CENTER);
+        settings.add(behaviorCard);
+        settings.add(Box.createVerticalStrut(14));
 
-        styleButton(checkUpdateBtn, false);
-        styleButton(saveBtn, false);
-        styleButton(launchBtn, true);
+        // Footer
+        JPanel footer = new JPanel(new BorderLayout());
+        footer.setOpaque(false);
+        footer.setAlignmentX(Component.LEFT_ALIGNMENT);
 
-        checkUpdateBtn.addActionListener(e -> runAction(false));
+        settingsBackBtn.setButtonStyle(ModernButton.Style.SECONDARY);
+        settingsBackBtn.setText("\u2190 Back");
+        settingsBackBtn.addActionListener(e -> {
+            populateFromConfig();
+            showSettingsView(false);
+        });
+
         saveBtn.addActionListener(e -> {
             saveUiToConfig(false);
-            refreshLocalTestHints();
-            setStatus("Settings saved.");
+            refreshAllStatus();
+            showSettingsView(false);
+            setStatus("Settings saved.", LauncherTheme.GREEN);
+            if(!localTestMode){
+                startBackgroundUpdateCheck(false);
+            }
         });
-        launchBtn.addActionListener(e -> runAction(true));
 
-        if(!localTestMode){
-            buttonBar.add(checkUpdateBtn);
-        }
-        buttonBar.add(saveBtn);
-        buttonBar.add(launchBtn);
-        settingsPanel.add(buttonBar, gbc);
+        saveAndLaunchBtn.setShowPlayGlyph(true);
+        saveAndLaunchBtn.addActionListener(e -> {
+            saveUiToConfig(true);
+            refreshAllStatus();
+            showSettingsView(false);
+            runAction(true);
+        });
 
-        root.add(header, BorderLayout.NORTH);
-        root.add(settingsPanel, BorderLayout.CENTER);
-        setContentPane(root);
+        JPanel rightBtns = new JPanel();
+        rightBtns.setOpaque(false);
+        rightBtns.setLayout(new BoxLayout(rightBtns, BoxLayout.X_AXIS));
+        rightBtns.add(saveBtn);
+        rightBtns.add(Box.createHorizontalStrut(8));
+        rightBtns.add(saveAndLaunchBtn);
+
+        footer.add(settingsBackBtn, BorderLayout.WEST);
+        footer.add(rightBtns, BorderLayout.EAST);
+        settings.add(footer);
+
+        return settings;
     }
 
-    private void addFieldRow(JPanel panel, GridBagConstraints gbc, int row, String labelText, JComponent field, JButton extraBtn){
-        JLabel label = new JLabel(labelText);
-        label.setForeground(FG);
+    private static JLabel sectionLabel(String text){
+        JLabel label = new JLabel(text);
+        label.setFont(LauncherTheme.font(Font.BOLD, 10.2f));
+        label.setForeground(LauncherTheme.SUBTLE);
+        label.setAlignmentX(Component.LEFT_ALIGNMENT);
+        return label;
+    }
 
-        if(field instanceof JTextField){
-            JTextField tf = (JTextField)field;
-            tf.setOpaque(true);
-            tf.setBackground(FIELD_BG);
-            tf.setForeground(FG);
-            tf.setCaretColor(FG);
-            tf.setBorder(new CompoundBorder(new LineBorder(new Color(66, 72, 86)), new EmptyBorder(4, 6, 4, 6)));
-            tf.setPreferredSize(new Dimension(240, 26));
-        }else if(field instanceof JComboBox<?>){
-            JComboBox<?> cb = (JComboBox<?>)field;
-            cb.setUI(new BasicComboBoxUI(){
-                @Override
-                protected JButton createArrowButton(){
-                    JButton arrow = new BasicArrowButton(
-                        BasicArrowButton.SOUTH,
-                        new Color(56, 62, 74),
-                        new Color(66, 72, 86),
-                        FG,
-                        new Color(66, 72, 86)
-                    );
-                    arrow.setBorder(new LineBorder(new Color(66, 72, 86)));
-                    return arrow;
-                }
-            });
-            cb.setOpaque(true);
-            cb.setBackground(FIELD_BG);
-            cb.setForeground(FG);
-            cb.setBorder(new LineBorder(new Color(66, 72, 86)));
-            cb.setFocusable(false);
-            cb.setRenderer(new DefaultListCellRenderer(){
-                @Override
-                public Component getListCellRendererComponent(JList<?> list, Object value, int index, boolean isSelected, boolean cellHasFocus){
-                    super.getListCellRendererComponent(list, value, index, isSelected, cellHasFocus);
-                    setOpaque(true);
-                    setBackground(isSelected ? new Color(70, 82, 102) : FIELD_BG);
-                    setForeground(FG);
-                    setBorder(new EmptyBorder(4, 6, 4, 6));
-                    return this;
-                }
-            });
-        }
+    private static JComponent dividerLine(){
+        JComponent line = new JComponent(){
+            @Override
+            public Dimension getPreferredSize(){
+                return new Dimension(10, 9);
+            }
+
+            @Override
+            public Dimension getMaximumSize(){
+                return new Dimension(Integer.MAX_VALUE, 9);
+            }
+
+            @Override
+            protected void paintComponent(Graphics g){
+                g.setColor(new Color(34, 42, 58));
+                g.drawLine(0, 4, getWidth(), 4);
+            }
+        };
+        line.setOpaque(false);
+        return line;
+    }
+
+    private static void addSettingsFieldRow(JPanel panel, GridBagConstraints gbc, int row, String labelText, JComponent field, JButton extraBtn){
+        JLabel label = new JLabel(labelText);
+        label.setFont(LauncherTheme.font(Font.BOLD, 11.8f));
+        label.setForeground(LauncherTheme.MUTED);
+        label.setPreferredSize(new Dimension(96, 30));
 
         gbc.gridy = row;
         gbc.gridwidth = 1;
@@ -300,102 +723,260 @@ public final class LauncherFrame extends JFrame{
             gbc.gridx = 2;
             gbc.weightx = 0.0;
             gbc.gridwidth = 1;
+            gbc.insets = new Insets(3, 2, 3, 0);
             panel.add(extraBtn, gbc);
+            gbc.insets = new Insets(3, 0, 3, 6);
         }
     }
 
-    private static void styleCheckBox(JCheckBox cb){
-        cb.setOpaque(false);
-        cb.setForeground(FG);
-        cb.setFocusPainted(false);
+    private void selectMode(boolean steam){
+        if(busy) return;
+        cancelAutoLaunch.set(true);
+        config.mode = steam ? "steam" : "standalone";
+        steamModeCard.setSelected(steam);
+        standaloneModeCard.setSelected(!steam);
+        try{
+            config.save(configFile);
+        }catch(IOException ignored){
+        }
+        refreshAllStatus();
     }
 
-    private static void styleButton(JButton btn, boolean primary){
-        Color bg = primary ? new Color(75, 118, 72) : new Color(56, 62, 74);
-        Color border = primary ? new Color(102, 152, 98) : new Color(80, 88, 104);
-        btn.setUI(new BasicButtonUI());
-        btn.setOpaque(true);
-        btn.setContentAreaFilled(true);
-        btn.setBorderPainted(true);
-        btn.setFocusPainted(false);
-        btn.setBackground(bg);
-        btn.setForeground(FG);
-        btn.setBorder(new CompoundBorder(new LineBorder(border), new EmptyBorder(6, 12, 6, 12)));
+    void showSettingsView(boolean showSettings){
+        this.showingSettings = showSettings;
+        viewCards.show(viewHost, showSettings ? VIEW_SETTINGS : VIEW_HOME);
+        settingsToggleBtn.setText(showSettings ? "\u2190 Back" : "Settings");
+        // Size viewHost cleanly to the active card so Home stays compact and Settings has breathing room
+        Component active = showSettings ? viewHost.getComponent(1) : viewHost.getComponent(0);
+        Dimension pref = active.getPreferredSize();
+        viewHost.setPreferredSize(new Dimension(WINDOW_WIDTH, pref.height));
+        pack();
+        setLocationRelativeTo(null);
     }
 
     private void populateFromConfig(){
-        modeCombo.setSelectedIndex(config.isSteamMode() ? 0 : 1);
+        boolean steam = config.isSteamMode();
+        steamModeCard.setSelected(steam);
+        standaloneModeCard.setSelected(!steam);
         steamDirField.setText(config.steamDir == null ? "" : config.steamDir);
         githubRepoField.setText(config.githubRepo == null ? "" : config.githubRepo);
         localJarField.setText(config.localJarPath == null ? "" : config.localJarPath);
-        pCoreCheck.setSelected(config.preferPCores);
-        autoLaunchCheck.setSelected(config.autoLaunch);
-        useSteamSavesNoSteamCheck.setSelected(config.useSteamSavesWithoutSteam);
-        refreshPCoreLabel();
-        refreshLocalTestHints();
+        pCoreToggle.setSelected(config.preferPCores);
+        autoLaunchToggle.setSelected(config.autoLaunch);
+        useSteamSavesToggle.setSelected(config.useSteamSavesWithoutSteam);
+        refreshAllStatus();
     }
 
-    private void refreshLocalTestHints(){
-        if(!localTestMode) return;
+    private void refreshAllStatus(){
+        refreshPathHints();
+        refreshPCoreInfo();
+        refreshTelemetryPills();
+    }
+
+    private void refreshPathHints(){
         String steamText = steamDirField.getText().trim();
         Path steamPath = steamText.isEmpty() ? null : Paths.get(steamText);
-        if(SteamLocator.hasSteamMindustryJson(steamPath)){
-            steamInfoLabel.setForeground(MUTED);
-            steamInfoLabel.setText("Detected Mindustry.json");
+        boolean steamOk = SteamLocator.hasSteamMindustryJson(steamPath);
+        if(steamOk){
+            steamInfoLabel.setForeground(LauncherTheme.GREEN);
+            steamInfoLabel.setText("\u25CF Mindustry.json detected");
+            steamModeCard.setBadge("Ready \u00B7 Mindustry.json found", LauncherTheme.GREEN);
         }else{
-            steamInfoLabel.setForeground(ACCENT);
-            steamInfoLabel.setText("Mindustry.json not found in this folder — click Browse to select Steam Mindustry");
+            steamInfoLabel.setForeground(LauncherTheme.AMBER);
+            steamInfoLabel.setText("\u25CF Mindustry.json not found \u2014 click Browse to select Steam Mindustry");
+            steamModeCard.setBadge("Select Steam folder in Settings", LauncherTheme.AMBER);
+        }
+
+        if(useSteamSavesToggle.isSelected()){
+            standaloneModeCard.setBadge("Uses Steam saves (offline)", LauncherTheme.AMBER);
+        }else{
+            standaloneModeCard.setBadge("Isolated local saves", LauncherTheme.GREEN);
         }
 
         LauncherConfig probeCfg = new LauncherConfig();
         probeCfg.localJarPath = localJarField.getText().trim();
-        try{
-            Path resolved = UpdateManager.resolveLocalTestJar(probeCfg, launcherDir);
-            String ts = UpdateManager.formatJarTimestamp(resolved);
-            localJarInfoLabel.setForeground(MUTED);
-            localJarInfoLabel.setText("Detected JAR: " + resolved.toAbsolutePath().normalize() + (ts.isEmpty() ? "" : " (" + ts + ")"));
-        }catch(IOException ex){
-            localJarInfoLabel.setForeground(ACCENT);
-            localJarInfoLabel.setText("No local Mindustry.jar detected — click Browse to select one");
+        if(localTestMode){
+            try{
+                Path resolved = UpdateManager.resolveLocalTestJar(probeCfg, launcherDir);
+                String ts = UpdateManager.formatJarTimestamp(resolved);
+                localJarInfoLabel.setForeground(LauncherTheme.GREEN);
+                localJarInfoLabel.setText("\u25CF Detected: " + resolved.getFileName() + (ts.isEmpty() ? "" : " (" + ts + ")"));
+                localJarInfoLabel.setToolTipText(resolved.toAbsolutePath().normalize().toString());
+            }catch(IOException ex){
+                localJarInfoLabel.setForeground(LauncherTheme.AMBER);
+                localJarInfoLabel.setText("\u25CF No local Mindustry.jar detected \u2014 click Browse");
+                localJarInfoLabel.setToolTipText(null);
+            }
+        }else{
+            if(!probeCfg.localJarPath.isEmpty()){
+                Path p = Paths.get(probeCfg.localJarPath);
+                if(Files.isRegularFile(p)){
+                    localJarInfoLabel.setForeground(LauncherTheme.GREEN);
+                    localJarInfoLabel.setText("\u25CF Override active: " + p.getFileName());
+                }else{
+                    localJarInfoLabel.setForeground(LauncherTheme.RED);
+                    localJarInfoLabel.setText("\u25CF File not found at override path");
+                }
+            }else if(launcherDir != null && Files.isRegularFile(launcherDir.resolve("Mindustry.jar"))){
+                localJarInfoLabel.setForeground(LauncherTheme.MUTED);
+                localJarInfoLabel.setText("\u25CF Auto-detected Mindustry.jar next to launcher");
+            }else{
+                localJarInfoLabel.setForeground(LauncherTheme.MUTED);
+                localJarInfoLabel.setText("\u25CF Optional \u2014 leave blank to use cached or GitHub release JAR");
+            }
         }
     }
 
-    private void refreshPCoreLabel(){
+    private void refreshPCoreInfo(){
         if(!SteamLocator.isWindows()){
-            pCoreInfoLabel.setText("P-core affinity detection is only active on Windows.");
+            pCoreToggle.setSubtitleText("P-core affinity detection is only active on Windows.", LauncherTheme.MUTED);
         }else if(config.cachedPCoreMask != null){
             String text = config.cachedPCoreMask.isEmpty()
-                ? "Detected CPU: Symmetric / < 8 P-threads (default Windows scheduling)"
+                ? "Detected CPU: Symmetric / < 8 P-threads (standard Windows scheduling)"
                 : "Detected CPU P-Core mask: 0x" + config.cachedPCoreMask + " (cached)";
-            pCoreInfoLabel.setText(text);
+            pCoreToggle.setSubtitleText(text, LauncherTheme.MUTED);
         }else{
-            pCoreInfoLabel.setText("P-core affinity will be detected once on first launch.");
+            pCoreToggle.setSubtitleText("P-core affinity will be detected automatically on first launch.", LauncherTheme.MUTED);
+        }
+    }
+
+    private void refreshTelemetryPills(){
+        // 1. Build pill
+        LauncherConfig probeCfg = new LauncherConfig();
+        probeCfg.localJarPath = localJarField.getText().trim();
+        if(localTestMode){
+            try{
+                Path resolved = UpdateManager.resolveLocalTestJar(probeCfg, launcherDir);
+                String ts = UpdateManager.formatJarTimestamp(resolved);
+                buildPill.setValue(resolved.getFileName().toString(), LauncherTheme.GREEN,
+                    resolved.toAbsolutePath().normalize() + (ts.isEmpty() ? "" : " (" + ts + ")"));
+            }catch(IOException ex){
+                buildPill.setValue("Not Found", LauncherTheme.AMBER, "Select a local Mindustry.jar in Settings");
+            }
+        }else{
+            String tag = config.installedTag == null ? "" : config.installedTag.trim();
+            if(!probeCfg.localJarPath.isEmpty() && Files.isRegularFile(Paths.get(probeCfg.localJarPath))){
+                Path p = Paths.get(probeCfg.localJarPath);
+                buildPill.setValue(p.getFileName().toString(), LauncherTheme.GREEN, p.toAbsolutePath().toString());
+            }else if(launcherDir != null && Files.isRegularFile(launcherDir.resolve("Mindustry.jar"))){
+                buildPill.setValue("Mindustry.jar", LauncherTheme.GREEN, launcherDir.resolve("Mindustry.jar").toAbsolutePath().toString());
+            }else if(!tag.isEmpty()){
+                buildPill.setValue(tag, LauncherTheme.GREEN, "Installed release tag: " + tag);
+            }else{
+                buildPill.setValue("Auto / GitHub", LauncherTheme.GOLD, "Will resolve from GitHub Releases or local folder");
+            }
+        }
+
+        // 2. CPU Affinity pill
+        if(!SteamLocator.isWindows()){
+            cpuPill.setValue("OS Default", LauncherTheme.MUTED, "Windows-only P-core pinning");
+        }else if(!pCoreToggle.isSelected()){
+            cpuPill.setValue("Disabled", LauncherTheme.MUTED, "P-core pinning is turned off in Settings");
+        }else if(config.cachedPCoreMask != null){
+            if(config.cachedPCoreMask.isEmpty()){
+                cpuPill.setValue("Symmetric", LauncherTheme.GREEN, "All CPU cores are symmetric");
+            }else{
+                cpuPill.setValue("P-Core 0x" + config.cachedPCoreMask, LauncherTheme.GOLD, "Pinned to Performance Cores (0x" + config.cachedPCoreMask + ")");
+            }
+        }else{
+            cpuPill.setValue("Auto Detect", LauncherTheme.GOLD, "Will detect Performance Cores on first launch");
+        }
+
+        // 3. Java Runtime pill
+        int major = GameProcessLauncher.parseJavaMajorVersion(System.getProperty("java.version"));
+        if(major >= 17){
+            runtimePill.setValue("Java " + major, LauncherTheme.GREEN, "Running directly on Java " + System.getProperty("java.version"));
+        }else if(major > 0){
+            runtimePill.setValue("Java " + major + " \u2192 17+", LauncherTheme.GOLD,
+                "Launcher running on Java " + major + "; game will automatically launch on Java 17+ / Steam JRE");
+        }else{
+            runtimePill.setValue("Java 17+ Auto", LauncherTheme.GOLD, "Automatically resolves a Java 17+ runtime");
         }
     }
 
     private void saveUiToConfig(boolean clearFirstRun){
-        config.mode = modeCombo.getSelectedIndex() == 0 ? "steam" : "standalone";
+        config.mode = steamModeCard.isSelected() ? "steam" : "standalone";
         config.steamDir = steamDirField.getText().trim();
         config.githubRepo = localTestMode ? "" : githubRepoField.getText().trim();
         config.localJarPath = localJarField.getText().trim();
-        config.preferPCores = pCoreCheck.isSelected();
-        config.autoLaunch = autoLaunchCheck.isSelected();
-        config.useSteamSavesWithoutSteam = useSteamSavesNoSteamCheck.isSelected();
+        config.preferPCores = pCoreToggle.isSelected();
+        config.autoLaunch = autoLaunchToggle.isSelected();
+        config.useSteamSavesWithoutSteam = useSteamSavesToggle.isSelected();
         if(clearFirstRun){
             config.firstRun = false;
         }
         try{
             config.save(configFile);
         }catch(IOException ex){
-            setStatus("Warning: failed to save config: " + ex.getMessage());
+            setStatus("Warning: failed to save config: " + ex.getMessage(), LauncherTheme.AMBER);
         }
     }
 
-    private void setSettingsVisible(boolean visible){
-        settingsPanel.setVisible(visible);
-        quickSettingsBtn.setVisible(!visible);
-        pack();
-        setLocationRelativeTo(null);
+    public void startBackgroundUpdateCheck(final boolean userInitiated){
+        if(localTestMode || busy) return;
+        String repo = config.githubRepo == null ? "" : config.githubRepo.trim();
+        if(repo.isEmpty()){
+            SwingUtilities.invokeLater(() -> {
+                updateAvailable = false;
+                availableUpdateTag = "";
+                checkUpdateBtn.setButtonStyle(ModernButton.Style.SECONDARY);
+                checkUpdateBtn.setText("Check Updates");
+                checkUpdateBtn.setToolTipText("Configure a GitHub repo in Settings to enable update checks.");
+            });
+            return;
+        }
+
+        SwingUtilities.invokeLater(() -> {
+            checkUpdateBtn.setEnabled(false);
+            checkUpdateBtn.setButtonStyle(ModernButton.Style.SECONDARY);
+            checkUpdateBtn.setText("Checking updates...");
+            checkUpdateBtn.setToolTipText("Checking " + repo + " for newer releases...");
+            if(userInitiated){
+                setStatus("Checking " + repo + " for updates...", LauncherTheme.GOLD);
+            }
+        });
+
+        Thread checker = new Thread(() -> {
+            UpdateManager.UpdateCheckResult res = UpdateManager.checkForUpdate(config, dataDir);
+            SwingUtilities.invokeLater(() -> {
+                if(!busy){
+                    checkUpdateBtn.setEnabled(true);
+                }
+                if(res.state() == UpdateManager.UpdateCheckResult.State.UPDATE_AVAILABLE){
+                    updateAvailable = true;
+                    availableUpdateTag = res.latestTag();
+                    String btnLabel = availableUpdateTag.isEmpty() ? "\u2193 Install Update" : "\u2193 Update to " + availableUpdateTag;
+                    checkUpdateBtn.setButtonStyle(ModernButton.Style.UPDATE);
+                    checkUpdateBtn.setText(btnLabel);
+                    checkUpdateBtn.setToolTipText("Click to download and SHA-256 verify " + res.assetName() + " (" + availableUpdateTag + ")");
+                    if(!busy){
+                        setStatus("Update available: " + (availableUpdateTag.isEmpty() ? res.assetName() : availableUpdateTag) + " \u2014 click to update.", LauncherTheme.GREEN);
+                    }
+                }else if(res.state() == UpdateManager.UpdateCheckResult.State.UP_TO_DATE){
+                    updateAvailable = false;
+                    availableUpdateTag = "";
+                    checkUpdateBtn.setButtonStyle(ModernButton.Style.SECONDARY);
+                    checkUpdateBtn.setText("\u2713 Up to date");
+                    checkUpdateBtn.setToolTipText("Installed release " + res.latestTag() + " is current. Click to check again.");
+                    if(userInitiated && !busy){
+                        setStatus("Up to date (" + res.latestTag() + ").", LauncherTheme.GREEN);
+                    }
+                }else{
+                    updateAvailable = false;
+                    availableUpdateTag = "";
+                    checkUpdateBtn.setButtonStyle(ModernButton.Style.SECONDARY);
+                    checkUpdateBtn.setText("Check Updates");
+                    checkUpdateBtn.setToolTipText(res.detail());
+                    if(userInitiated && !busy){
+                        setStatus(res.detail(), LauncherTheme.MUTED);
+                    }
+                }
+                revalidate();
+                repaint();
+            });
+        }, "Launcher-UpdateCheck");
+        checker.setDaemon(true);
+        checker.start();
     }
 
     public void startAutoLaunchSequence(){
@@ -408,22 +989,18 @@ public final class LauncherFrame extends JFrame{
         runActionInternal(launchAfter, false);
     }
 
-    private void runActionInternal(boolean launchAfter, boolean allowCancel){
+    private void runActionInternal(final boolean launchAfter, final boolean allowCancel){
         if(busy) return;
         busy = true;
         setButtonsEnabled(false);
         progressBar.setIndeterminate(true);
+        progressPctLabel.setText("");
 
         Thread worker = new Thread(() -> {
             try{
                 updateProgress("Checking CPU P-core affinity...", -1, -1);
                 String mask = PCoreAffinity.resolveMask(config, dataDir, configFile);
-                    SwingUtilities.invokeLater(new Runnable(){
-                        @Override
-                        public void run(){
-                            refreshPCoreLabel();
-                        }
-                    });
+                SwingUtilities.invokeLater(this::refreshAllStatus);
 
                 Path gameJar;
                 if(localTestMode){
@@ -445,6 +1022,8 @@ public final class LauncherFrame extends JFrame{
                         setButtonsEnabled(true);
                         progressBar.setIndeterminate(false);
                         progressBar.setValue(100);
+                        progressPctLabel.setText("");
+                        refreshAllStatus();
                     });
                     return;
                 }
@@ -453,9 +1032,10 @@ public final class LauncherFrame extends JFrame{
                     config.firstRun = false;
                     config.save(configFile);
                     if(!config.isSteamMode()){
-                        updateProgress("Launching Mindustry (" + gameJar.getFileName() + ", Standalone)...", 1, 1);
+                        updateProgress("Launching MindustryS (" + gameJar.getFileName() + ", Standalone)...", 1, 1);
                         GameProcessLauncher.launchWithoutSteam(gameJar, config, dataDir, mask, config.useSteamSavesWithoutSteam);
                         SwingUtilities.invokeLater(() -> {
+                            progressBar.stopAnimation();
                             dispose();
                             System.exit(0);
                         });
@@ -463,13 +1043,24 @@ public final class LauncherFrame extends JFrame{
                         launchViaSteamHandoff(gameJar, mask);
                     }
                 }else{
+                    final Path resolvedJar = gameJar;
                     SwingUtilities.invokeLater(() -> {
                         busy = false;
                         setButtonsEnabled(true);
                         progressBar.setIndeterminate(false);
                         progressBar.setValue(100);
-                        setStatus("Ready: " + gameJar.getFileName()
-                            + (config.installedTag != null && !config.installedTag.trim().isEmpty() ? " (" + config.installedTag + ")" : ""));
+                        progressPctLabel.setText("100%");
+                        if(config.installedTag != null && !config.installedTag.trim().isEmpty()){
+                            updateAvailable = false;
+                            availableUpdateTag = "";
+                            checkUpdateBtn.setButtonStyle(ModernButton.Style.SECONDARY);
+                            checkUpdateBtn.setText("\u2713 Up to date");
+                            checkUpdateBtn.setToolTipText("Installed release " + config.installedTag + " is current. Click to check again.");
+                        }
+                        refreshAllStatus();
+                        setStatus("Ready: " + resolvedJar.getFileName()
+                            + (config.installedTag != null && !config.installedTag.trim().isEmpty() ? " (" + config.installedTag + ")" : ""),
+                            LauncherTheme.GREEN);
                     });
                 }
             }catch(Throwable ex){
@@ -478,8 +1069,9 @@ public final class LauncherFrame extends JFrame{
                     setButtonsEnabled(true);
                     progressBar.setIndeterminate(false);
                     progressBar.setValue(0);
-                    setSettingsVisible(true);
-                    setStatus("Error: " + ex.getMessage());
+                    progressPctLabel.setText("");
+                    showSettingsView(false);
+                    setStatus("Error: " + ex.getMessage(), LauncherTheme.RED);
                 });
             }
         }, "Launcher-Worker");
@@ -501,18 +1093,20 @@ public final class LauncherFrame extends JFrame{
 
         try{
             updateProgress("Preparing Steam handoff...", -1, -1);
-            session = SteamHandoffManager.prepareHandoff(steamPath, gameJar, dataDir, affinityForHandoff);
+            Path runtimeJar = GameProcessLauncher.stageRuntimeJar(gameJar, dataDir);
+            session = SteamHandoffManager.prepareHandoff(steamPath, runtimeJar, dataDir, affinityForHandoff);
             activeHandoff = session;
 
             SwingUtilities.invokeLater(() -> {
-                quickSettingsBtn.setVisible(false);
+                showSettingsView(false);
+                settingsToggleBtn.setEnabled(false);
                 cancelHandoffBtn.setEnabled(true);
                 cancelHandoffBtn.setVisible(true);
-                pack();
-                setLocationRelativeTo(null);
+                revalidate();
+                repaint();
             });
 
-            updateProgress("Waiting for Steam to start Mindustry...", -1, -1);
+            updateProgress("Waiting for Steam to launch MindustryS...", -1, -1);
             SteamLocator.openSteamGameUri("1127400");
 
             while(!handoffCancelled.get()){
@@ -520,6 +1114,7 @@ public final class LauncherFrame extends JFrame{
                     session.cleanupAfterAck();
                     activeHandoff = null;
                     SwingUtilities.invokeLater(() -> {
+                        progressBar.stopAnimation();
                         dispose();
                         System.exit(0);
                     });
@@ -543,68 +1138,132 @@ public final class LauncherFrame extends JFrame{
 
     private void showNoSteamFallbackPrompt(String reason, Path gameJar, String mask){
         cancelHandoffBtn.setVisible(false);
+        settingsToggleBtn.setEnabled(true);
         busy = false;
         setButtonsEnabled(true);
         progressBar.setIndeterminate(false);
         progressBar.setValue(0);
-        setSettingsVisible(true);
-        setStatus(reason);
+        progressPctLabel.setText("");
+        setStatus(reason, LauncherTheme.AMBER);
 
         String saveDetail = config.useSteamSavesWithoutSteam
             ? "Launch without Steam features using your Steam saves folder?\n\nWARNING: Modifying Steam saves without Steam running can trigger a Steam Cloud conflict the next time you launch through Steam."
             : "Launch without Steam features using an isolated local saves folder?\n(Steam Multiplayer, Workshop, and Steam Cloud will be disabled.)";
 
-        int msgType = config.useSteamSavesWithoutSteam ? JOptionPane.WARNING_MESSAGE : JOptionPane.QUESTION_MESSAGE;
-        Object[] options = {"Launch Without Steam", "Cancel"};
-        int choice = JOptionPane.showOptionDialog(
-            this,
-            reason + "\n\n" + saveDetail,
-            "Steam Launch Unavailable",
-            JOptionPane.YES_NO_OPTION,
-            msgType,
-            null,
-            options,
-            options[1]
-        );
-
-        if(choice == 0){
+        if(showDarkConfirmDialog("Steam Launch Failed", reason + "\n\n" + saveDetail, "Launch Without Steam", "Cancel")){
             try{
-                setStatus("Launching without Steam...");
+                setStatus("Launching without Steam...", LauncherTheme.GOLD);
                 GameProcessLauncher.launchWithoutSteam(gameJar, config, dataDir, mask, config.useSteamSavesWithoutSteam);
+                progressBar.stopAnimation();
                 dispose();
                 System.exit(0);
             }catch(IOException ioe){
-                setStatus("Error launching without Steam: " + ioe.getMessage());
+                setStatus("Error launching without Steam: " + ioe.getMessage(), LauncherTheme.RED);
             }
         }
+    }
+
+    private boolean showDarkConfirmDialog(String title, String message, String confirmText, String cancelText){
+        final AtomicBoolean accepted = new AtomicBoolean(false);
+        final JDialog dialog = new JDialog(this, title, true);
+        dialog.setUndecorated(true);
+        dialog.setBackground(LauncherTheme.BG);
+
+        JPanel root = new JPanel(new BorderLayout(0, 14)){
+            @Override
+            protected void paintComponent(Graphics g){
+                g.setColor(LauncherTheme.CARD_BG);
+                g.fillRect(0, 0, getWidth(), getHeight());
+            }
+
+            @Override
+            protected void paintBorder(Graphics g){
+                g.setColor(LauncherTheme.GOLD);
+                g.drawRect(0, 0, getWidth() - 1, getHeight() - 1);
+            }
+        };
+        root.setBorder(new EmptyBorder(18, 20, 16, 20));
+
+        JLabel titleLbl = new JLabel(title);
+        titleLbl.setFont(LauncherTheme.font(Font.BOLD, 15f));
+        titleLbl.setForeground(LauncherTheme.GOLD);
+
+        JTextArea body = new JTextArea(message);
+        body.setEditable(false);
+        body.setFocusable(false);
+        body.setLineWrap(true);
+        body.setWrapStyleWord(true);
+        body.setOpaque(false);
+        body.setFont(LauncherTheme.font(Font.PLAIN, 12f));
+        body.setForeground(LauncherTheme.FG);
+        body.setPreferredSize(new Dimension(380, 96));
+
+        JPanel btns = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 0));
+        btns.setOpaque(false);
+        ModernButton cancelBtn = new ModernButton(cancelText, ModernButton.Style.SECONDARY);
+        ModernButton okBtn = new ModernButton(confirmText, ModernButton.Style.PRIMARY);
+        cancelBtn.addActionListener(e -> dialog.dispose());
+        okBtn.addActionListener(e -> {
+            accepted.set(true);
+            dialog.dispose();
+        });
+        btns.add(cancelBtn);
+        btns.add(okBtn);
+
+        root.add(titleLbl, BorderLayout.NORTH);
+        root.add(body, BorderLayout.CENTER);
+        root.add(btns, BorderLayout.SOUTH);
+
+        dialog.setContentPane(root);
+        dialog.pack();
+        dialog.setLocationRelativeTo(this);
+        dialog.setVisible(true);
+        return accepted.get();
     }
 
     private void setButtonsEnabled(boolean enabled){
         checkUpdateBtn.setEnabled(enabled);
         saveBtn.setEnabled(enabled);
+        saveAndLaunchBtn.setEnabled(enabled);
         launchBtn.setEnabled(enabled);
+        steamModeCard.setEnabled(enabled);
+        standaloneModeCard.setEnabled(enabled);
     }
 
     public void setStatus(String text){
+        setStatus(text, LauncherTheme.GOLD);
+    }
+
+    private void setStatus(final String text, final Color dotColor){
+        Runnable r = () -> {
+            statusDotColor = dotColor == null ? LauncherTheme.GOLD : dotColor;
+            statusDot.repaint();
+            statusLabel.setText(text == null ? "" : text);
+        };
         if(SwingUtilities.isEventDispatchThread()){
-            statusLabel.setText(text);
+            r.run();
         }else{
-            SwingUtilities.invokeLater(() -> statusLabel.setText(text));
+            SwingUtilities.invokeLater(r);
         }
     }
 
-    public void updateProgress(String status, long read, long total){
+    public void updateProgress(final String status, final long read, final long total){
         SwingUtilities.invokeLater(() -> {
-            statusLabel.setText(status);
+            statusDotColor = LauncherTheme.GOLD;
+            statusDot.repaint();
+            statusLabel.setText(status == null ? "" : status);
             if(total > 0){
                 progressBar.setIndeterminate(false);
                 int pct = (int)Math.min(100L, Math.max(0L, (read * 100L) / total));
                 progressBar.setValue(pct);
+                progressPctLabel.setText(pct + "%");
             }else if(read >= 0 && total == 1){
                 progressBar.setIndeterminate(false);
                 progressBar.setValue(100);
+                progressPctLabel.setText("100%");
             }else{
                 progressBar.setIndeterminate(true);
+                progressPctLabel.setText("");
             }
         });
     }
@@ -624,18 +1283,18 @@ public final class LauncherFrame extends JFrame{
     }
 
     private void chooseJarFile(JTextField target){
-        JFileChooser chooser = new JFileChooser();
-        chooser.setDialogTitle("Select Mindustry JAR");
-        chooser.setFileSelectionMode(JFileChooser.FILES_ONLY);
+        FileDialog fd = new FileDialog(this, "Select Mindustry JAR", FileDialog.LOAD);
+        fd.setFilenameFilter((dir, name) -> name.toLowerCase().endsWith(".jar"));
         String current = target.getText().trim();
         if(!current.isEmpty()){
             Path p = Paths.get(current).getParent();
-            if(p != null && Files.isDirectory(p)) chooser.setCurrentDirectory(p.toFile());
+            if(p != null && Files.isDirectory(p)) fd.setDirectory(p.toAbsolutePath().toString());
         }else if(launcherDir != null && Files.isDirectory(launcherDir)){
-            chooser.setCurrentDirectory(launcherDir.toFile());
+            fd.setDirectory(launcherDir.toAbsolutePath().toString());
         }
-        if(chooser.showOpenDialog(this) == JFileChooser.APPROVE_OPTION){
-            target.setText(chooser.getSelectedFile().getAbsolutePath());
+        fd.setVisible(true);
+        if(fd.getFile() != null && fd.getDirectory() != null){
+            target.setText(Paths.get(fd.getDirectory(), fd.getFile()).toAbsolutePath().normalize().toString());
         }
     }
 }

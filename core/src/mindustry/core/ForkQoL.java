@@ -36,6 +36,7 @@ public final class ForkQoL{
     public static boolean unitItemCounts = true;
     public static boolean turretRanges = false;
     public static boolean enemyTurretRanges = true;
+    public static float rangeOpacity = 0.80f;
     public static boolean enemyHoverInfo = true;
     public static boolean buildProgress = true;
     public static boolean logicLinks = true;
@@ -353,7 +354,7 @@ public final class ForkQoL{
     }
 
     public static boolean hasAnyWorldOverlay(){
-        return unitBars || unitStatusTimers || turretRanges || enemyTurretRanges || buildProgress || logicLinks;
+        return unitBars || unitStatusTimers || turretRanges || enemyTurretRanges || buildProgress || logicLinks || RangeViewerOverlay.isActive();
     }
 
     public static boolean isLeftSidebarActive(){
@@ -429,6 +430,8 @@ public final class ForkQoL{
         unitItemCounts = Core.settings.getBool("qol.unititemcounts", true);
         turretRanges = Core.settings.getBool("qol.turretranges", false);
         enemyTurretRanges = Core.settings.getBool("qol.enemyturretranges", true);
+        rangeOpacity = Mathf.clamp(Core.settings.getInt("qol.rangeopacity", 80), 10, 100) / 100f;
+        RangeViewerOverlay.syncFromSettings();
         enemyHoverInfo = Core.settings.getBool("qol.enemyhoverinfo", true);
         buildProgress = Core.settings.getBool("qol.buildprogress", true);
         logicLinks = Core.settings.getBool("qol.logiclinks", true);
@@ -492,6 +495,7 @@ public final class ForkQoL{
         unitItemCounts = false;
         turretRanges = false;
         enemyTurretRanges = false;
+        rangeOpacity = 0.80f;
         enemyHoverInfo = false;
         buildProgress = false;
         logicLinks = false;
@@ -542,6 +546,7 @@ public final class ForkQoL{
             Core.settings.put("qol.unititemcounts", false);
             Core.settings.put("qol.turretranges", false);
             Core.settings.put("qol.enemyturretranges", false);
+            Core.settings.put("qol.rangeopacity", 80);
             Core.settings.put("qol.enemyhoverinfo", false);
             Core.settings.put("qol.buildprogress", false);
             Core.settings.put("qol.logiclinks", false);

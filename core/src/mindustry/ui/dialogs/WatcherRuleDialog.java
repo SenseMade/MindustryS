@@ -18,6 +18,7 @@ import mindustry.gen.*;
 import mindustry.graphics.*;
 import mindustry.type.*;
 import mindustry.ui.*;
+import mindustry.watcher.*;
 import mindustry.world.*;
 import mindustry.world.blocks.defense.turrets.*;
 
@@ -359,6 +360,39 @@ public class WatcherRuleDialog extends BaseDialog{
         generalCard.add(defRow).left().padBottom(editing.builtIn ? 2f : 8f).row();
 
         if(!editing.builtIn){
+            store.ensureLoaded();
+            Table groupRow = new Table();
+            groupRow.left();
+            groupRow.add("Group", Styles.smallLabel).color(Color.lightGray).width(62f).left();
+            Table groupChips = new Table();
+            groupChips.left();
+            int chipCol = 0;
+            for(int i = 0; i < store.groups.size; i++){
+                WatcherGroup g = store.groups.get(i);
+                if(g == null) continue;
+                if(WatcherGroup.ID_BUILTIN.equals(g.id) || WatcherGroup.ID_SYSTEM.equals(g.id)) continue;
+                final String gid = g.id;
+                groupChips.add(createChamferButton(g.name, Pal.accent, () -> gid.equals(editing.resolveGroupId()), () -> {
+                    editing.groupId = gid;
+                })).height(25f).padRight(5f).padBottom(3f);
+                if(++chipCol >= 5){
+                    groupChips.row();
+                    chipCol = 0;
+                }
+            }
+            groupChips.add(createChamferButton("+ New", Color.lightGray, null, () -> {
+                if(ui == null) return;
+                ui.showTextInput("New Watcher Group", "Group name:", 24, "", false, text -> {
+                    String trimmed = text != null ? text.trim() : "";
+                    if(trimmed.isEmpty()) return;
+                    WatcherGroup created = store.createCustomGroup(trimmed);
+                    editing.groupId = created.id;
+                    rebuildDialog();
+                });
+            })).height(25f).padBottom(3f);
+            groupRow.add(groupChips).left();
+            generalCard.add(groupRow).left().padBottom(8f).row();
+
             Table flagsRow = new Table();
             flagsRow.left();
             CheckBox sessCb = flagsRow.check("Session Only", editing.sessionOnly, b -> editing.sessionOnly = b).left().padRight(24f).get();
@@ -443,7 +477,7 @@ public class WatcherRuleDialog extends BaseDialog{
             }).size(150f, 52f);
         }else if(!isNew){
             buttons.button("Delete", Icon.trash, () -> {
-                store.removeRule(editing.id);
+                store.removeRule(editing.id, alerts);
                 if(onChanged != null) onChanged.run();
                 hide();
             }).size(150f, 52f);
@@ -458,7 +492,7 @@ public class WatcherRuleDialog extends BaseDialog{
         }).size(140f, 52f);
         buttons.button("Save", Icon.ok, () -> {
             syncFieldsToRule();
-            store.upsertRule(editing);
+            store.upsertRule(editing, alerts);
             if(onChanged != null) onChanged.run();
             hide();
         }).size(160f, 52f);
@@ -486,21 +520,8 @@ public class WatcherRuleDialog extends BaseDialog{
         if(isTracker){
             Table trackInfo = new Table();
             trackInfo.left();
-            trackInfo.add("[#6ee7b7]Live Tracker[]  [lightgray](always shown in HUD & Chat, no alarm actions)[]", Styles.smallLabel).left().padBottom(8f).row();
-            Table sevRow = new Table();
-            sevRow.left();
-            sevRow.add("Accent", Styles.smallLabel).color(Color.lightGray).width(68f).left();
-            for(Severity s : Severity.values()){
-                String label = s.name().substring(0, 1).toUpperCase() + s.name().substring(1);
-                Color c = switch(s){
-                    case critical -> Pal.remove;
-                    case warning -> Pal.accent;
-                    case info -> Color.valueOf("6ee7b7");
-                };
-                sevRow.add(createChamferButton(label, c, () -> editing.notifySeverity == s, () -> editing.notifySeverity = s))
-                    .height(27f).padRight(6f);
-            }
-            trackInfo.add(sevRow).left();
+            trackInfo.add("[#6ee7b7]Live Tracker[]  [lightgray](always shown in live strip, no alarm actions)[]", Styles.smallLabel).left().padBottom(8f).row();
+            addNotifColorRow(trackInfo, 68f);
             actionsCardHost.add(trackInfo).left().padBottom(4f).row();
             return;
         }
@@ -566,6 +587,113 @@ public class WatcherRuleDialog extends BaseDialog{
         actionsCardHost.add(hostActionHost).width(innerW).left().row();
     }
 
+    private void addNotifColorRow(Table parent, float labelW){
+        Table row = new Table();
+        row.left();
+        row.add("Color", Styles.smallLabel).color(Color.lightGray).width(labelW).left();
+
+        for(int i = 0; i < mindustry.ui.sidebar.SidebarTheme.NOTIF_PRESET_HEXES.length; i++){
+            final String hex = mindustry.ui.sidebar.SidebarTheme.NOTIF_PRESET_HEXES[i];
+            final String name = mindustry.ui.sidebar.SidebarTheme.NOTIF_PRESET_NAMES[i];
+            final Color swatch = Color.valueOf(hex);
+            final boolean[] hov = {false};
+            Table tile = new Table(){
+                @Override
+                protected void drawBackground(float x, float y){
+                    boolean sel = hex.equals(editing.resolvedNotifColorHex());
+                    float cut = Scl.scl(4f);
+                    Draw.color(swatch, (sel ? 0.96f : (hov[0] ? 0.86f : 0.68f)) * parentAlpha);
+                    SnapshotsDialog.fillOctagonRect(x + Scl.scl(2f), y + Scl.scl(2f), width - Scl.scl(4f), height - Scl.scl(4f), cut);
+                    if(sel){
+                        Draw.color(Color.white, 0.98f * parentAlpha);
+                        SnapshotsDialog.strokeOctagonRect(x, y, width, height, Scl.scl(5f), Scl.scl(2.0f));
+                    }else if(hov[0]){
+                        Draw.color(Color.white, 0.65f * parentAlpha);
+                        SnapshotsDialog.strokeOctagonRect(x, y, width, height, Scl.scl(5f), Scl.scl(1.3f));
+                    }else{
+                        Draw.color(0.75f, 0.80f, 0.88f, 0.25f * parentAlpha);
+                        SnapshotsDialog.strokeOctagonRect(x, y, width, height, Scl.scl(5f), Scl.scl(1.0f));
+                    }
+                    Draw.reset();
+                }
+            };
+            tile.touchable = Touchable.enabled;
+            tile.addListener(new InputListener(){
+                @Override
+                public void enter(InputEvent event, float x, float y, int pointer, Element fromActor){
+                    if(pointer == -1) hov[0] = true;
+                }
+                @Override
+                public void exit(InputEvent event, float x, float y, int pointer, Element toActor){
+                    if(pointer == -1) hov[0] = false;
+                }
+            });
+            tile.clicked(() -> {
+                editing.notifyColor = hex;
+                if(Sounds.uiButton != null) Sounds.uiButton.play();
+            });
+            tile.addListener(new Tooltip(t -> t.label(() -> name).style(Styles.outlineLabel)));
+            row.add(tile).size(26f).padRight(5f);
+        }
+
+        // Free color picker button showing live custom swatch + "Custom" label
+        final boolean[] customHov = {false};
+        Table customBtn = new Table(){
+            @Override
+            protected void drawBackground(float x, float y){
+                boolean isCustom = !mindustry.ui.sidebar.SidebarTheme.isPresetNotifHex(editing.resolvedNotifColorHex());
+                Color cur = editing.resolveNotifColor();
+                float cut = Scl.scl(5f);
+                Draw.color(isCustom ? cur : Color.valueOf("1b2230"), (isCustom ? (customHov[0] ? 0.34f : 0.24f) : (customHov[0] ? 0.92f : 0.72f)) * parentAlpha);
+                SnapshotsDialog.fillOctagonRect(x, y, width, height, cut);
+                Draw.color(isCustom ? Color.white : (customHov[0] ? Pal.accent : Color.lightGray), (isCustom ? 0.95f : (customHov[0] ? 0.85f : 0.40f)) * parentAlpha);
+                SnapshotsDialog.strokeOctagonRect(x, y, width, height, cut, Scl.scl(isCustom ? 1.8f : 1.2f));
+                Draw.reset();
+            }
+        };
+        customBtn.touchable = Touchable.enabled;
+        customBtn.left().margin(0f, 7f, 0f, 8f);
+        Element swatchDot = new Element(){
+            @Override
+            public void draw(){
+                Draw.color(editing.resolveNotifColor(), parentAlpha);
+                SnapshotsDialog.fillOctagonRect(x, y, width, height, Scl.scl(2.5f));
+                Draw.color(Color.white, 0.7f * parentAlpha);
+                SnapshotsDialog.strokeOctagonRect(x, y, width, height, Scl.scl(2.5f), Scl.scl(1f));
+                Draw.reset();
+            }
+        };
+        swatchDot.touchable = Touchable.disabled;
+        customBtn.add(swatchDot).size(12f).padRight(5f);
+        Label customLbl = customBtn.add("Custom", Styles.smallLabel).color(Color.white).get();
+        customLbl.touchable = Touchable.disabled;
+        customBtn.addListener(new InputListener(){
+            @Override
+            public void enter(InputEvent event, float x, float y, int pointer, Element fromActor){
+                if(pointer == -1) customHov[0] = true;
+            }
+            @Override
+            public void exit(InputEvent event, float x, float y, int pointer, Element toActor){
+                if(pointer == -1) customHov[0] = false;
+            }
+        });
+        customBtn.clicked(() -> {
+            if(Sounds.uiButton != null) Sounds.uiButton.play();
+            if(ui != null && ui.picker != null){
+                ui.picker.show(editing.resolveNotifColor(), false, chosen -> {
+                    String hex = mindustry.ui.sidebar.SidebarTheme.normalizeHex6(chosen.toString());
+                    if(hex != null){
+                        editing.notifyColor = hex;
+                    }
+                });
+            }
+        });
+        customBtn.addListener(new Tooltip(t -> t.label(() -> "Pick any custom notification color").style(Styles.outlineLabel)));
+        row.add(customBtn).height(26f).padLeft(3f);
+
+        parent.add(row).left().padBottom(6f).row();
+    }
+
     private void rebuildNotifySub(float innerW){
         if(notifySubBox == null) return;
         notifySubBox.clearChildren();
@@ -575,20 +703,7 @@ public class WatcherRuleDialog extends BaseDialog{
         Table inner = new Table();
         inner.left();
 
-        Table sevRow = new Table();
-        sevRow.left();
-        sevRow.add("Severity", Styles.smallLabel).color(Color.lightGray).width(80f).left();
-        for(Severity s : Severity.values()){
-            String label = s.name().substring(0, 1).toUpperCase() + s.name().substring(1);
-            Color c = switch(s){
-                case critical -> Pal.remove;
-                case warning -> Pal.accent;
-                case info -> Color.sky;
-            };
-            sevRow.add(createChamferButton(label, c, () -> editing.notifySeverity == s, () -> editing.notifySeverity = s))
-                .height(27f).padRight(6f);
-        }
-        inner.add(sevRow).left().padBottom(6f).row();
+        addNotifColorRow(inner, 80f);
 
         if(editing.triggerType.supportsCombine()){
             Table combRow = new Table();
@@ -939,8 +1054,8 @@ public class WatcherRuleDialog extends BaseDialog{
                         r.add("Within (s):", Styles.smallLabel).padLeft(16f).padRight(6f);
                         secondaryValField = addNumField(r, editing.secondaryValue, v -> editing.secondaryValue = v);
                         triggerParamsTable.add(r).left().padBottom(8f).row();
-                        triggerParamsTable.check("Detect mass block overwriting", editing.flagA, b -> editing.flagA = b).left().padBottom(4f).row();
-                        triggerParamsTable.check("Detect rapid sensitive config tampering", editing.flagB, b -> editing.flagB = b).left();
+                        triggerParamsTable.check("Detect mass block overwriting (skips exact upgrades)", editing.flagA, b -> editing.flagA = b).left().padBottom(4f).row();
+                        triggerParamsTable.check("Detect rapid config & direction tampering", editing.flagB, b -> editing.flagB = b).left();
                     }
                     default -> {}
                 }
@@ -1101,7 +1216,25 @@ public class WatcherRuleDialog extends BaseDialog{
                 pickerOpen = false;
                 maybeUpdateAutoName();
                 rebuildTriggerParams(w);
-            })).height(26f);
+            })).height(26f).padRight(5f);
+        }
+        if(content != null){
+            Table allBtn = createChamferButton("All", Color.sky, null, () -> {
+                StringBuilder sb = new StringBuilder();
+                Seq<UnitType> units = content.units();
+                for(int i = 0; i < units.size; i++){
+                    UnitType u = units.get(i);
+                    if(u == null || u.hidden || u.uiIcon == null || !u.uiIcon.found()) continue;
+                    if(sb.length() > 0) sb.append(',');
+                    sb.append(u.name);
+                }
+                editing.targetName = sb.toString();
+                pickerOpen = true;
+                maybeUpdateAutoName();
+                rebuildTriggerParams(w);
+            });
+            allBtn.addListener(new Tooltip(t -> t.label(() -> "Select all units so you can uncheck specific ones to exclude").style(Styles.outlineLabel)));
+            row.add(allBtn).height(26f);
         }
         triggerParamsTable.add(row).left().padBottom(6f).row();
 

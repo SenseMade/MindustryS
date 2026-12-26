@@ -222,7 +222,7 @@ public class PlacementFragment{
             || (bound == KeyCode.shiftLeft && Core.input.keyDown(KeyCode.shiftRight));
     }
 
-    static @Nullable Shader getGrayscaleShader(){
+    public static @Nullable Shader getGrayscaleShader(){
         if(grayscaleShaderAttempted) return grayscaleShader;
         grayscaleShaderAttempted = true;
         if(headless || Core.gl20 == null) return null;
@@ -1383,9 +1383,9 @@ public class PlacementFragment{
         backingGapLeft = 7f,
         backingGapBottom = 3f,
         backingGapRight = 7f;
-    static final float stickerChamferCut = 5.5f;
+    public static final float stickerChamferCut = 5.5f;
 
-    static void fillChamferedRect(float x, float y, float w, float h, float cut){
+    public static void fillChamferedRect(float x, float y, float w, float h, float cut){
         if(w <= 0f || h <= 0f) return;
         float c = Math.min(Math.max(0f, cut), Math.min(w, h));
         Fill.crect(x, y, w, h - c);
@@ -1455,7 +1455,7 @@ public class PlacementFragment{
         drawFittedDashedSegment(x0, y, x0, y1 - gap, stroke, dashLen, gapLen);
     }
 
-    static void drawChamferedDashedOutline(float x, float y, float w, float h, float cut, float stroke, float dashLen, float gapLen){
+    public static void drawChamferedDashedOutline(float x, float y, float w, float h, float cut, float stroke, float dashLen, float gapLen){
         if(w <= stroke || h <= stroke) return;
         float half = stroke * 0.5f;
         float x0 = x + half, y0 = y + half, x1 = x + w - half, y1 = y + h - half;

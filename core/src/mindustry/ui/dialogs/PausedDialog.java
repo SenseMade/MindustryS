@@ -17,6 +17,13 @@ public class PausedDialog extends BaseDialog{
     private SaveDialog save = new SaveDialog();
     private LoadDialog load = new LoadDialog();
     private CustomRulesDialog rulesDialog = new CustomRulesDialog();
+    private @Nullable Rules pendingEditedRules;
+
+    public static boolean canShowInGameRulesButton(){
+        return state != null
+            && (state.rules.allowEditRules || !state.isCampaign())
+            && (net == null || net.server() || !net.active());
+    }
 
     public PausedDialog(){
         super("@menu");
@@ -25,17 +32,24 @@ public class PausedDialog extends BaseDialog{
         clearChildren();
         add(titleTable).growX().row();
 
+        rulesDialog.hidden(() -> {
+            if(pendingEditedRules != null){
+                Rules applied = pendingEditedRules;
+                pendingEditedRules = null;
+                Vars.state.rules = applied;
+                Call.setRules(applied);
+                if(ui != null && ui.hudfrag != null && ui.hudfrag.blockfrag != null){
+                    ui.hudfrag.blockfrag.refreshIfBuilt();
+                }
+            }
+        });
+
         stack(cont, new Table(t -> {
             t.bottom().left();
             t.button(Icon.book, () -> {
-                Rules toEdit = Vars.state.rules.copy();
-                rulesDialog.show(toEdit, () -> state.rules.copy());
-                rulesDialog.hidden(() -> {
-                    //apply rule changes only once it is hidden
-                    Vars.state.rules = toEdit;
-                    Call.setRules(toEdit);
-                });
-            }).size(70f).tooltip("@customize").visible(() -> state.rules.allowEditRules && (net.server() || !net.active()));
+                pendingEditedRules = Vars.state.rules.copy();
+                rulesDialog.show(pendingEditedRules, () -> state.rules.copy());
+            }).size(70f).tooltip("@customize").visible(PausedDialog::canShowInGameRulesButton);
         })).grow().row();
 
         shown(() -> {

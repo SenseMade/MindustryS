@@ -202,9 +202,17 @@ public class CoreItemsDisplay extends Table{
                         });
                     }).padRight(4).minWidth(60f).left().tooltip(t -> t.background(Styles.black6).margin(4f).label(() -> core == null ? "0" : core.items.get(item) + "").style(Styles.outlineLabel));
                 }else{
-                    //TODO leaks garbage
-                    Label amtLbl = label(() -> core == null ? "0" : formatCoreAmount(core.items.get(item))).padRight(3).minWidth(58f).left().tooltip(t -> t.background(Styles.black6).margin(4f).label(() -> core == null ? "0" : core.items.get(item) + "").style(Styles.outlineLabel)).get();
-                    amtLbl.update(() -> amtLbl.setColor((core != null && core.items.get(item) > 0) ? Color.white : Color.gray));
+                    int initAmt = core == null ? 0 : core.items.get(item);
+                    Label amtLbl = add(formatCoreAmount(initAmt)).padRight(3).minWidth(58f).left().tooltip(t -> t.background(Styles.black6).margin(4f).label(() -> core == null ? "0" : core.items.get(item) + "").style(Styles.outlineLabel)).get();
+                    final int[] lastAmt = {initAmt};
+                    amtLbl.update(() -> {
+                        int current = core == null ? 0 : core.items.get(item);
+                        if(current != lastAmt[0]){
+                            lastAmt[0] = current;
+                            amtLbl.setText(formatCoreAmount(current));
+                        }
+                        amtLbl.setColor(current > 0 ? Color.white : Color.gray);
+                    });
                 }
 
                 int cols = Math.max(1, ForkQoL.coreItemCols);

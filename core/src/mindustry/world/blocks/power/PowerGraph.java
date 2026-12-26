@@ -152,7 +152,10 @@ public class PowerGraph{
     }
 
     public float useBatteries(float needed){
-        float stored = getBatteryStored();
+        return useBatteries(needed, getBatteryStored());
+    }
+
+    private float useBatteries(float needed, float stored){
         if(Mathf.equal(stored, 0f)) return 0f;
 
         float used = Math.min(stored, needed);
@@ -168,7 +171,10 @@ public class PowerGraph{
     }
 
     public float chargeBatteries(float excess){
-        float capacity = getBatteryCapacity();
+        return chargeBatteries(excess, getBatteryCapacity());
+    }
+
+    private float chargeBatteries(float excess, float capacity){
         //how much of the missing in each battery % is charged
         float chargedPercent = Math.min(excess/capacity, 1f);
         if(Mathf.equal(capacity, 0f)) return 0f;
@@ -232,8 +238,22 @@ public class PowerGraph{
 
         lastScaledPowerIn = (powerProduced + energyDelta) / Time.delta;
         lastScaledPowerOut = powerNeeded / Time.delta;
-        lastCapacity = getTotalBatteryCapacity();
-        lastPowerStored = getBatteryStored();
+
+        // Single-pass battery summary (replaces up to 4 separate battery loops per tick)
+        float totalCap = 0f, stored = 0f, remainingCap = 0f;
+        var batItems = batteries.items;
+        for(int i = 0, bn = batteries.size; i < bn; i++){
+            var battery = batItems[i];
+            if(battery.enabled){
+                float cap = battery.block.consPower.capacity;
+                float st = battery.power.status;
+                totalCap += cap;
+                stored += st * cap;
+                remainingCap += (1f - st) * cap;
+            }
+        }
+        lastCapacity = totalCap;
+        lastPowerStored = stored;
 
         powerBalance.add((lastPowerProduced - lastPowerNeeded + energyDelta) / Time.delta);
         energyDelta = 0f;
@@ -243,12 +263,12 @@ public class PowerGraph{
 
             if(!Mathf.equal(powerNeeded, powerProduced)){
                 if(powerNeeded > powerProduced){
-                    float powerBatteryUsed = useBatteries(powerNeeded - powerProduced);
+                    float powerBatteryUsed = useBatteries(powerNeeded - powerProduced, stored);
                     powerProduced += powerBatteryUsed;
                     lastPowerProduced += powerBatteryUsed;
                 }else if(powerProduced > powerNeeded){
                     charged = true;
-                    powerProduced -= chargeBatteries(powerProduced - powerNeeded);
+                    powerProduced -= chargeBatteries(powerProduced - powerNeeded, remainingCap);
                 }
             }
 
@@ -338,11 +358,30 @@ public class PowerGraph{
     }
 
     /** Note that this does not actually remove the building from the graph;
-     * it creates *new* graphs that contain the correct buildings. Doing this invalidates the graph. */
+     * it creates *new* graphs that contain the correct buildings (or updates in-place for O(1) leaf removals). */
     public void remove(Building tile){
+        var conns = tile.getPowerConnections(outArray1);
+        if(conns.size == 0){
+            clear();
+            return;
+        }
+        if(conns.size == 1){
+            Building only = conns.get(0);
+            if(only != tile && only.power != null && only.power.graph == this){
+                // Removing a degree-1 leaf node cannot disconnect the remaining graph.
+                all.remove(tile, true);
+                producers.remove(tile, true);
+                consumers.remove(tile, true);
+                batteries.remove(tile, true);
+                tile.power.init = false;
+                tile.power.graph = new PowerGraph(true);
+                update();
+                return;
+            }
+        }
 
         //go through all the connections of this tile
-        for(Building other : tile.getPowerConnections(outArray1)){
+        for(Building other : conns){
             //a graph has already been assigned to this tile from a previous call, skip it
             if(other.power.graph != this) continue;
 
@@ -356,8 +395,6 @@ public class PowerGraph{
             while(queue.size > 0){
                 //get child from queue
                 Building child = queue.removeFirst();
-                //add it to the new branch graph
-                graph.add(child);
                 //go through connections
                 for(Building next : child.getPowerConnections(outArray2)){
                     //make sure it hasn't looped back, and that the new graph being assigned hasn't already been assigned

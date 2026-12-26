@@ -208,6 +208,14 @@ public class Duct extends Block implements Autotiler{
 
         @Override
         public void updateTile(){
+            if(current == null && items.total() == 0){
+                progress = 0f;
+                if(Mathf.equal(timeScale, 1f)){
+                    sleep();
+                }
+                return;
+            }
+
             progress += edelta() / speed * 2f;
 
             if(current != null && next != null){
@@ -222,6 +230,11 @@ public class Duct extends Block implements Autotiler{
 
             if(current == null && items.total() > 0){
                 current = items.first();
+            }
+
+            if(current == null && items.total() == 0 && Mathf.equal(timeScale, 1f)){
+                progress = 0f;
+                sleep();
             }
         }
 
@@ -248,6 +261,7 @@ public class Duct extends Block implements Autotiler{
         public void handleStack(Item item, int amount, Teamc source){
             super.handleStack(item, amount, source);
             current = item;
+            noSleep();
         }
 
         @Override

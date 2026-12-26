@@ -111,23 +111,7 @@ public class MenuFragment{
 
         String versionText = ((Version.build == -1) ? "[#fc8140aa]" : "[#ffffffba]") + Version.combined();
         parent.fill((x, y, w, h) -> {
-            TextureRegion logo = Core.atlas.find("logo");
-            float width = Core.graphics.getWidth(), height = Core.graphics.getHeight() - Core.scene.marginTop;
-            float logoscl = Scl.scl(1) * logo.scale;
-            float logow = Math.min(logo.width * logoscl, Core.graphics.getWidth() - Scl.scl(20));
-            float logoh = logow * (float)logo.height / logo.width;
-
-            float fx = (int)(width / 2f);
-            float fy = (int)(height - 6 - logoh) + logoh / 2 - (Core.graphics.isPortrait() ? Scl.scl(30f) : 0f);
-            if(Core.settings.getBool("macnotch") ){
-                fy -= Scl.scl(macNotchHeight);
-            }
-
-            Draw.color();
-            Draw.rect(logo, fx, fy, logow, logoh);
-
-            Fonts.outline.setColor(Color.white);
-            Fonts.outline.draw(versionText, fx, fy - logoh/2f - Scl.scl(2f), Align.center);
+            MindustrySBranding.drawTitleLogo(versionText);
         }).touchable = Touchable.disabled;
     }
 

@@ -449,6 +449,9 @@ public class NetClient implements ApplicationListener{
     @Remote(variants = Variant.both)
     public static void setRules(Rules rules){
         state.rules = rules;
+        if(ui != null && ui.hudfrag != null && ui.hudfrag.blockfrag != null){
+            ui.hudfrag.blockfrag.refreshIfBuilt();
+        }
     }
 
     @Remote(variants = Variant.both)

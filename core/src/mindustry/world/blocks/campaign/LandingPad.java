@@ -158,8 +158,8 @@ public class LandingPad extends Block{
         }
 
         public boolean accessible(){
-            //In custom games, this block can be configured by anyone except the player team; this allows for enemy builder AI to use it
-            return state.rules.editor || state.rules.allowEditWorldProcessors || state.isCampaign() || state.rules.infiniteResources || (team != state.rules.defaultTeam && !state.rules.pvp && team != Team.derelict);
+            //In custom games, this block can be configured by anyone except the player team unless allowCampaignBlocks is enabled; this allows for enemy builder AI to use it
+            return state.rules.editor || state.rules.allowEditWorldProcessors || state.rules.allowCampaignBlocks || state.isCampaign() || state.rules.infiniteResources || (team != state.rules.defaultTeam && !state.rules.pvp && team != Team.derelict);
         }
 
         public void updateTimers(){
@@ -296,6 +296,11 @@ public class LandingPad extends Block{
                 Draw.rect(podRegion, cx + Tmp.v1.x, cy + Tmp.v1.y, rw, rh, rotation);
 
             }else if(cooldown > 0f){
+                if(instancedBase && podRegion != null && podRegion.texture != null && renderer.instanced.canAcceptBlockOverlays(2)
+                    && renderer.instanced.addBlockOverlayCircleShadow(x, y, size * tilesize, cooldown)
+                    && renderer.instanced.addBlockOverlay(podRegion, x, y, 0f, 1f, 1f, 1f, cooldown, Pal.accent.r, Pal.accent.g, Pal.accent.b, 1f - cooldown)){
+                    return;
+                }
 
                 Drawf.shadow(x, y, size * tilesize, cooldown);
                 Draw.alpha(cooldown);
@@ -303,7 +308,9 @@ public class LandingPad extends Block{
                 Draw.rect(podRegion, x, y);
             }
 
-            Draw.reset();
+            if(!instancedBase || arriving != null || cooldown > 0f){
+                Draw.reset();
+            }
         }
 
         @Override
@@ -449,6 +456,12 @@ public class LandingPad extends Block{
         @Override
         public void display(Table table){
             super.display(table);
+
+            if(!state.isCampaign() && state.rules.allowCampaignBlocks && player != null && team == player.team()){
+                table.row();
+                table.label(() -> config == null ? "" : Core.bundle.format("landingpad.infinitesupply", config.emoji())).pad(4).wrap().width(200f).left();
+                return;
+            }
 
             if(!state.isCampaign() || net.client() || team != player.team() || isFake()) return;
 

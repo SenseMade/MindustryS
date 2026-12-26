@@ -12,6 +12,7 @@ import mindustry.gen.*;
 
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.*;
 
 public class PhysicsProcess implements AsyncProcess{
     static final int mobileIterations = 1, desktopIterations = 1;
@@ -22,6 +23,37 @@ public class PhysicsProcess implements AsyncProcess{
     layerLegs = 1,
     layerFlying = 2,
     layerUnderwater = 3;
+
+    // Dedicated lazy helper pool for intra-layer physics slicing so PhysicsWorld (which runs on Vars.mainExecutor)
+    // can NEVER deadlock by submitting nested blocking tasks back onto Vars.mainExecutor.
+    private static final AtomicInteger sliceThreadSeq = new AtomicInteger();
+    private static volatile @Nullable ExecutorService physicsSlicePool;
+
+    private static ExecutorService getPhysicsSlicePool(){
+        ExecutorService pool = physicsSlicePool;
+        if(pool == null){
+            synchronized(PhysicsProcess.class){
+                pool = physicsSlicePool;
+                if(pool == null){
+                    pool = Executors.newFixedThreadPool(MultiCoreConfig.workerThreads, r -> {
+                        Thread t = new Thread(r, "Physics-Slice-" + sliceThreadSeq.incrementAndGet());
+                        t.setDaemon(true);
+                        return t;
+                    });
+                    physicsSlicePool = pool;
+                }
+            }
+        }
+        return pool;
+    }
+
+    private static final class SliceScratch{
+        final Seq<PhysicsBody> seq = new Seq<>(PhysicsBody.class);
+        final Vec2 vec = new Vec2();
+        final Rand rand = new Rand();
+    }
+
+    private static final ThreadLocal<SliceScratch> sliceScratch = ThreadLocal.withInitial(SliceScratch::new);
 
     //one independent world per layer; layers never interact, so each can run on its own thread
     private PhysicsWorld[] physics;
@@ -112,11 +144,13 @@ public class PhysicsProcess implements AsyncProcess{
             }
         }
 
-        //one task per world
+        //one task per active world (skip empty/single-body layers that cannot collide)
         futures.clear();
         for(int i = 0; i < layers; i++){
             PhysicsWorld world = physics[i];
-            futures.add(Vars.mainExecutor.submit(world::update));
+            if(world.bodies.size > 1){
+                futures.add(Vars.mainExecutor.submit(world::update));
+            }
         }
     }
 
@@ -127,9 +161,18 @@ public class PhysicsProcess implements AsyncProcess{
 
     @Override
     public void reset(){
+        if(futures.size > 0){
+            for(int i = 0; i < futures.size; i++){
+                try{
+                    futures.items[i].get();
+                }catch(Throwable ignored){
+                }
+            }
+            futures.clear();
+        }
         if(physics != null){
             refs.clear();
-            futures.clear();
+            pendingAdds.clear();
             physics = null;
         }
     }
@@ -166,7 +209,9 @@ public class PhysicsProcess implements AsyncProcess{
         //how much to soften movement by
         private static final float scl = 1.25f;
 
+        private final Rect bounds;
         private final QuadTree<PhysicsBody> tree;
+        private @Nullable SpatialGridQuadTree<PhysicsBody> parallelGrid;
         private final Seq<PhysicsBody> bodies = new Seq<>(false, 16, PhysicsBody.class);
         private final Seq<PhysicsBody> seq = new Seq<>(PhysicsBody.class);
         private final Vec2 vec = new Vec2();
@@ -174,7 +219,16 @@ public class PhysicsProcess implements AsyncProcess{
         private float[] deltaX = new float[0], deltaY = new float[0];
 
         public PhysicsWorld(Rect bounds){
-            tree = new QuadTree<>(new Rect(bounds));
+            this.bounds = new Rect(bounds);
+            this.tree = new QuadTree<>(new Rect(bounds));
+        }
+
+        private QuadTree<PhysicsBody> getParallelTree(){
+            if(!MultiCoreConfig.useSpatialGrid()) return tree;
+            if(parallelGrid == null){
+                parallelGrid = new SpatialGridQuadTree<>(new Rect(bounds));
+            }
+            return parallelGrid;
         }
 
         public void add(PhysicsBody body){
@@ -194,12 +248,14 @@ public class PhysicsProcess implements AsyncProcess{
             int iterations = Vars.net.client() || OS.isMobile ? mobileIterations : desktopIterations;
 
             for(int iter = 0; iter < iterations; iter++){
-                tree.fill(bodies);
-
                 if(MultiCoreConfig.useParallelPhysics(bodySize) && !Vars.net.client()){
-                    updateParallel(bodyItems, bodySize);
+                    QuadTree<PhysicsBody> activeTree = getParallelTree();
+                    activeTree.fill(bodies);
+                    updateParallel(activeTree, bodyItems, bodySize);
                     continue;
                 }
+
+                tree.fill(bodies);
 
                 for(int i = 0; i < bodySize; i++){
                     bodyItems[i].collided = false;
@@ -257,7 +313,7 @@ public class PhysicsProcess implements AsyncProcess{
             maxPhysicsTime = Math.max(maxPhysicsTime, Time.timeSinceNanos(begin));
         }
 
-        private void updateParallel(PhysicsBody[] bodyItems, int bodySize){
+        private void updateParallel(QuadTree<PhysicsBody> activeTree, PhysicsBody[] bodyItems, int bodySize){
             if(deltaX.length < bodySize){
                 deltaX = new float[bodySize];
                 deltaY = new float[bodySize];
@@ -270,6 +326,7 @@ public class PhysicsProcess implements AsyncProcess{
             int chunk = bodySize / slices;
             int rem = bodySize % slices;
 
+            ExecutorService slicePool = getPhysicsSlicePool();
             CountDownLatch latch = new CountDownLatch(slices - 1);
             int cursor = chunk + (rem > 0 ? 1 : 0);
             int slice0End = cursor;
@@ -280,16 +337,16 @@ public class PhysicsProcess implements AsyncProcess{
                 final int seed = s + 1;
                 cursor = end;
 
-                Vars.mainExecutor.execute(() -> {
+                slicePool.execute(() -> {
                     try{
-                        computeSlice(bodyItems, start, end, seed);
+                        computeSlice(activeTree, bodyItems, start, end, seed);
                     }finally{
                         latch.countDown();
                     }
                 });
             }
 
-            computeSlice(bodyItems, 0, slice0End, 1);
+            computeSlice(activeTree, bodyItems, 0, slice0End, 1);
 
             try{
                 latch.await();
@@ -304,17 +361,19 @@ public class PhysicsProcess implements AsyncProcess{
             }
         }
 
-        private void computeSlice(PhysicsBody[] bodyItems, int start, int end, int seedBase){
-            Seq<PhysicsBody> localSeq = new Seq<>(PhysicsBody.class);
-            Vec2 localVec = new Vec2();
-            Rand localRand = new Rand(seedBase);
+        private void computeSlice(QuadTree<PhysicsBody> activeTree, PhysicsBody[] bodyItems, int start, int end, int seedBase){
+            SliceScratch scratch = sliceScratch.get();
+            Seq<PhysicsBody> localSeq = scratch.seq;
+            Vec2 localVec = scratch.vec;
+            Rand localRand = scratch.rand;
+            localRand.setSeed(seedBase);
 
             for(int i = start; i < end; i++){
                 PhysicsBody body = bodyItems[i];
                 if(!body.local) continue;
 
                 localSeq.size = 0;
-                tree.intersect(body.x - body.radius, body.y - body.radius, body.radius * 2, body.radius * 2, localSeq);
+                activeTree.intersect(body.x - body.radius, body.y - body.radius, body.radius * 2, body.radius * 2, localSeq);
                 int size = localSeq.size;
                 var items = localSeq.items;
 

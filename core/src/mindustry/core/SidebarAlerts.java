@@ -13,6 +13,7 @@ import mindustry.game.EventType.*;
 import mindustry.game.*;
 import mindustry.gen.*;
 import mindustry.type.*;
+import mindustry.watcher.*;
 import mindustry.world.*;
 import mindustry.world.blocks.*;
 import mindustry.world.blocks.defense.turrets.*;
@@ -39,7 +40,7 @@ public class SidebarAlerts{
     public static final float POWER_RECOVERY_HOLD_SEC = 3.0f;
     public static final float POWER_HYSTERESIS_MULT = 1.15f;
     public static final float EVENT_COLLAPSED_LIFETIME_SEC = 10.0f;
-    public static final float EVENT_COLLAPSED_OVERWRITE_LIFETIME_SEC = 15.0f;
+    public static final float EVENT_COLLAPSED_OVERWRITE_LIFETIME_SEC = EVENT_COLLAPSED_LIFETIME_SEC;
     public static final float EVENT_COLLAPSED_FADE_SEC = 1.0f;
     public static final float FLASH_DURATION_SEC = 0.45f;
     public static final long PING_EXPIRE_MS = 60_000L;
@@ -90,6 +91,7 @@ public class SidebarAlerts{
         public Severity severity;
         public final boolean persistentState;
         public boolean trackerOnly = false;
+        public boolean equalWidthIcons = false;
         public float scale = 1.0f;
         public boolean hasLocation;
         public float worldX, worldY;
@@ -98,6 +100,7 @@ public class SidebarAlerts{
         public String detail = "";
         public @Nullable TextureRegion icon;
         public @Nullable Color iconTint;
+        public @Nullable Color accentColor;
         public static final int MAX_CLUSTER_POINTS = 128;
         public static final float CLUSTER_POINT_DEDUP_SQ = (2f * Vars.tilesize) * (2f * Vars.tilesize);
 
@@ -115,12 +118,16 @@ public class SidebarAlerts{
         public float collapsedRemainingSec;
 
         public AlertEntry(int id, AlertKind kind, Severity severity, boolean persistentState){
+            this(id, kind, severity, persistentState, Time.millis());
+        }
+
+        public AlertEntry(int id, AlertKind kind, Severity severity, boolean persistentState, long simNowMs){
             this.id = id;
             this.kind = kind;
             this.severity = severity;
             this.persistentState = persistentState;
-            this.updatedMillis = Time.millis();
-            this.triggeredMillis = this.updatedMillis;
+            this.updatedMillis = simNowMs;
+            this.triggeredMillis = Time.millis();
             this.collapsedRemainingSec = persistentState ? Float.POSITIVE_INFINITY : EVENT_COLLAPSED_LIFETIME_SEC;
         }
 
@@ -187,10 +194,32 @@ public class SidebarAlerts{
 
     public final Seq<AlertEntry> entries = new Seq<>();
     public final WatcherRules rules = new WatcherRules();
+    public final WatcherClock clock = new WatcherClock();
+
+    private final CoreItemEmptyDetector coreEmptyDetector = new CoreItemEmptyDetector();
+    private final Seq<Item> emptiedItemsScratch = new Seq<>();
 
     private int nextId = 1;
-    private int version = 1;
+    private long lastTriggerMillis = 0L;
+    private int liveVersion = 1;
+    private int timelineVersion = 1;
     private int collapsedVersion = 1;
+
+    private long nextTriggerMillis(){
+        long now = Time.millis();
+        if(now <= lastTriggerMillis){
+            now = lastTriggerMillis + 1L;
+        }
+        lastTriggerMillis = now;
+        return now;
+    }
+
+    private void refreshEventEntryToBottom(AlertEntry e, long simNowMs){
+        e.updatedMillis = simNowMs;
+        e.triggeredMillis = nextTriggerMillis();
+        e.collapsedRemainingSec = EVENT_COLLAPSED_LIFETIME_SEC;
+        e.triggerFlash(clock.uiNowMs());
+    }
     private boolean eventsRegistered;
     private float pollTimer;
     private float coreDamageTimer;
@@ -337,9 +366,6 @@ public class SidebarAlerts{
         }
     }
 
-    private final Bits seenCoreItems = new Bits();
-    private String dismissedEmptySig = "";
-    private String currentEmptySig = "";
     private final ObjectSet<String> activeBlockedOverlayKeys = new ObjectSet<>();
     private final ObjectSet<String> dismissedBlockedOverlayKeys = new ObjectSet<>();
 
@@ -367,12 +393,53 @@ public class SidebarAlerts{
         return true;
     }
 
+    private void bumpLive(){
+        liveVersion++;
+    }
+
+    private void bumpTimelineAndLive(){
+        liveVersion++;
+        timelineVersion++;
+    }
+
+    private void bumpForEntry(@Nullable AlertEntry e){
+        if(e != null && e.trackerOnly){
+            liveVersion++;
+        }else{
+            liveVersion++;
+            timelineVersion++;
+        }
+    }
+
+    public int liveVersion(){
+        return liveVersion;
+    }
+
+    public int timelineVersion(){
+        return timelineVersion;
+    }
+
     public int version(){
-        return version;
+        return liveVersion + timelineVersion;
     }
 
     public int collapsedVersion(){
-        return version + collapsedVersion;
+        return liveVersion + collapsedVersion;
+    }
+
+    private static @Nullable String builtInRuleId(@Nullable AlertKind kind){
+        if(kind == null) return null;
+        return switch(kind){
+            case coreAttack -> "builtin.coreAttack";
+            case powerDeficit -> "builtin.powerDeficit";
+            case coreItemEmpty -> "builtin.coreItemEmpty";
+            case reactorExplosion -> "builtin.reactorExplosion";
+            case blocksDestroyed -> "builtin.blocksDestroyed";
+            case playerPing -> "builtin.playerPing";
+            case serverOverlayBlocked -> "builtin.serverOverlayBlocked";
+            case effectDedupEmergency -> "builtin.effectDedupEmergency";
+            default -> null;
+        };
     }
 
     public boolean hasVisibleCollapsed(){
@@ -400,7 +467,7 @@ public class SidebarAlerts{
             if(e.build instanceof CoreBlock.CoreBuild core && core.team == player.team()){
                 recordCoreDamage(core.x, core.y);
                 WatcherRules.WatcherRule r = rules.getBuiltIn(AlertKind.coreAttack);
-                if(r == null || (r.enabled && !r.triggered)){
+                if(r == null || (rules.isRuleEffectivelyEnabled(r) && !r.triggered)){
                     updateCoreAttackState(player.team());
                 }
             }
@@ -414,12 +481,7 @@ public class SidebarAlerts{
             if(e.tile.build instanceof ConstructBlock.ConstructBuild cb){
                 placed = cb.current;
                 if(!e.breaking && cb.prevBuild != null){
-                    for(int i = 0; i < cb.prevBuild.size; i++){
-                        Building prev = cb.prevBuild.get(i);
-                        if(prev != null && prev.team == e.team && prev.block != cb.current && !prev.block.alwaysReplace){
-                            overwritten++;
-                        }
-                    }
+                    overwritten = rules.evaluateOverwriteAtBegin(actor, e.tile, cb.current, cb.rotation, cb.prevBuild, e.team, clock.simNowMs());
                 }
             }else if(!e.breaking){
                 placed = e.tile.block();
@@ -429,12 +491,21 @@ public class SidebarAlerts{
 
         Events.on(BlockBuildEndEvent.class, e -> {
             if(!ForkQoL.isLeftSidebarActive() || state == null || !state.isGame() || player == null || e.tile == null) return;
-            if(e.breaking) return;
             Player actor = (e.unit != null && e.unit.isPlayer()) ? e.unit.getPlayer() : null;
+            rules.onPlayerPendingUpgradeResolved(this, actor, e.team, e.tile, e.breaking);
+            if(e.breaking) return;
+            rules.onPlayerBlockPlaced(actor, e.team, e.tile, clock.simNowMs());
             Block placed = e.tile.block();
             if(placed != null && placed.instantBuild){
                 rules.onPlayerBlockAction(this, actor, e.team, e.tile, placed, 0, false);
             }
+        });
+
+        Events.on(BuildRotateEvent.class, e -> {
+            if(!ForkQoL.isLeftSidebarActive() || state == null || !state.isGame() || player == null || e.build == null) return;
+            if(e.build.rotation == e.previous) return;
+            Player actor = (e.unit != null && e.unit.isPlayer()) ? e.unit.getPlayer() : null;
+            rules.onPlayerRotateAction(this, actor, e.build);
         });
 
         Events.on(ConfigEvent.class, e -> {
@@ -472,11 +543,10 @@ public class SidebarAlerts{
 
     public void clear(){
         entries.clear();
-        seenCoreItems.clear();
+        clock.reset();
+        coreEmptyDetector.reset();
         coreDamageTimer = 0f;
         hasCoreAttackPos = false;
-        dismissedEmptySig = "";
-        currentEmptySig = "";
         activeBlockedOverlayKeys.clear();
         dismissedBlockedOverlayKeys.clear();
         powerTrackers.clear();
@@ -485,7 +555,7 @@ public class SidebarAlerts{
         java.util.Arrays.fill(recentDestroyedBuildIds, -1);
         recentDestroyedIdx = 0;
         rules.onWorldReset();
-        version++;
+        bumpTimelineAndLive();
     }
 
     public void onChatMessage(String rawMessage){
@@ -510,13 +580,16 @@ public class SidebarAlerts{
     ){
         WatcherRules.WatcherRule rule = rules.rules.find(r -> ruleId.equals(r.id));
         float entryScale = rule != null ? rule.scale() : 1.0f;
+        Color entryColor = rule != null ? rule.resolveNotifColor() : null;
         for(int i = 0; i < entries.size; i++){
             AlertEntry e = entries.get(i);
             if(e.kind == AlertKind.customWatcher && e.persistentState && ruleId.equals(e.ruleId)){
                 boolean chipsChanged = !sameChips(e.metricChips, chips);
+                boolean colorChanged = (entryColor == null) != (e.accentColor == null)
+                    || (entryColor != null && !entryColor.equals(e.accentColor));
                 boolean changed = e.severity != severity || !title.equals(e.title) || !detail.equals(e.detail)
                     || e.icon != icon || e.hasLocation != hasLoc || e.trackerOnly != trackerOnly
-                    || Math.abs(e.scale - entryScale) > 0.001f || chipsChanged;
+                    || Math.abs(e.scale - entryScale) > 0.001f || chipsChanged || colorChanged;
                 e.severity = severity;
                 e.title = title;
                 e.detail = detail;
@@ -525,17 +598,19 @@ public class SidebarAlerts{
                 e.worldX = x;
                 e.worldY = y;
                 e.trackerOnly = trackerOnly;
+                e.equalWidthIcons = chips != null && !chips.isEmpty();
                 e.scale = entryScale;
+                e.accentColor = entryColor;
                 e.metricChips.clear();
                 if(chips != null && !chips.isEmpty()) e.metricChips.addAll(chips);
                 if(changed){
-                    e.updatedMillis = Time.millis();
-                    version++;
+                    e.updatedMillis = clock.simNowMs();
+                    bumpForEntry(e);
                 }
                 return e;
             }
         }
-        AlertEntry e = new AlertEntry(nextId++, AlertKind.customWatcher, severity, true);
+        AlertEntry e = new AlertEntry(nextId++, AlertKind.customWatcher, severity, true, clock.simNowMs());
         e.ruleId = ruleId;
         e.title = title;
         e.detail = detail;
@@ -544,10 +619,12 @@ public class SidebarAlerts{
         e.worldX = x;
         e.worldY = y;
         e.trackerOnly = trackerOnly;
+        e.equalWidthIcons = chips != null && !chips.isEmpty();
         e.scale = entryScale;
+        e.accentColor = entryColor;
         if(chips != null && !chips.isEmpty()) e.metricChips.addAll(chips);
         entries.add(e);
-        version++;
+        bumpForEntry(e);
         return e;
     }
 
@@ -561,19 +638,86 @@ public class SidebarAlerts{
     }
 
     public void removeCustomStateAlert(String ruleId){
-        boolean removed = false;
+        removeAlertsForRuleId(ruleId);
+    }
+
+    /** Removes every alert (persistent, tracker, or discrete) owned by {@code ruleId}. */
+    public void removeAlertsForRuleId(@Nullable String ruleId){
+        if(ruleId == null || ruleId.isEmpty()) return;
+        boolean removedAny = false;
+        boolean removedTimeline = false;
         for(int i = entries.size - 1; i >= 0; i--){
             AlertEntry e = entries.get(i);
-            if(e.kind == AlertKind.customWatcher && ruleId.equals(e.ruleId)){
+            if(ruleId.equals(e.ruleId)){
+                if(!e.trackerOnly) removedTimeline = true;
                 entries.remove(i);
-                removed = true;
+                removedAny = true;
             }
         }
-        if(removed) version++;
+        if(removedAny){
+            if(removedTimeline) bumpTimelineAndLive();
+            else bumpLive();
+            collapsedVersion++;
+        }
+    }
+
+    /**
+     * Authoritative reconciliation: purges every active alert whose owning watcher rule
+     * has been deleted, disabled, or muted via its parent group.
+     */
+    public void purgeOrphanedAndDisabledRules(WatcherRules ruleStore){
+        if(ruleStore == null || entries.isEmpty()) return;
+        boolean removedAny = false;
+        boolean removedTimeline = false;
+        for(int i = entries.size - 1; i >= 0; i--){
+            AlertEntry e = entries.get(i);
+            String rid = e.ruleId != null ? e.ruleId : builtInRuleId(e.kind);
+            if(rid == null || rid.startsWith("test.")) continue;
+            WatcherRules.WatcherRule owner = ruleStore.findRuleById(rid);
+            boolean orphanOrDisabled = owner == null || !ruleStore.isRuleEffectivelyEnabled(owner)
+                || (e.persistentState && !owner.actionNotify && !owner.isAlwaysTracker());
+            if(orphanOrDisabled){
+                if(!e.trackerOnly) removedTimeline = true;
+                if(e.kind == AlertKind.powerDeficit) powerTrackers.clear();
+                if(e.kind == AlertKind.serverOverlayBlocked) activeBlockedOverlayKeys.clear();
+                entries.remove(i);
+                removedAny = true;
+            }
+        }
+        if(removedAny){
+            if(removedTimeline) bumpTimelineAndLive();
+            else bumpLive();
+            collapsedVersion++;
+        }
     }
 
     public void recordCustomEventAlert(String ruleId, Severity severity, String title, String detail, @Nullable TextureRegion icon, boolean hasLoc, float x, float y){
         recordCustomEventAlert(ruleId, severity, title, detail, icon, hasLoc, x, y, WatcherRules.CombineMode.always, 60f, null);
+    }
+
+    /** Propagates edited visual settings (color, scale) from a saved rule to any live entries it owns. */
+    public void syncRuleVisuals(@Nullable WatcherRules.WatcherRule rule){
+        if(rule == null || rule.id == null || rule.id.isEmpty()) return;
+        float sc = rule.scale();
+        Color col = rule.resolveNotifColor();
+        boolean touchedLive = false;
+        boolean touchedTimeline = false;
+        for(int i = 0; i < entries.size; i++){
+            AlertEntry e = entries.get(i);
+            if(rule.id.equals(e.ruleId)){
+                e.scale = sc;
+                e.accentColor = col;
+                if(e.persistentState) touchedLive = true;
+                else touchedTimeline = true;
+            }
+        }
+        if(touchedLive || touchedTimeline){
+            if(touchedTimeline) bumpTimelineAndLive();
+            else{
+                liveVersion++;
+                collapsedVersion++;
+            }
+        }
     }
 
     public void recordCustomEventAlert(
@@ -589,15 +733,34 @@ public class SidebarAlerts{
         float combineParam,
         @Nullable String sourceKey
     ){
+        recordCustomEventAlert(ruleId, severity, title, detail, icon, hasLoc, x, y, combineMode, combineParam, sourceKey, null);
+    }
+
+    public void recordCustomEventAlert(
+        String ruleId,
+        Severity severity,
+        String title,
+        String detail,
+        @Nullable TextureRegion icon,
+        boolean hasLoc,
+        float x,
+        float y,
+        WatcherRules.CombineMode combineMode,
+        float combineParam,
+        @Nullable String sourceKey,
+        @Nullable Color overrideAccentColor
+    ){
         WatcherRules.WatcherRule rule = rules.rules.find(r -> ruleId.equals(r.id));
         float entryScale = rule != null ? rule.scale() : 1.0f;
-        long now = Time.millis();
+        Color entryAccent = overrideAccentColor != null ? overrideAccentColor : (rule != null ? rule.resolveNotifColor() : null);
+        long now = clock.simNowMs();
         AlertEntry existing = findCombinableAlert(AlertKind.customWatcher, ruleId, combineMode, combineParam, sourceKey, hasLoc, x, y, now);
         if(existing != null){
             existing.count++;
             existing.title = existing.count > 1 ? title + " \u00D7" + existing.count : title;
             existing.detail = detail;
             existing.severity = severity;
+            existing.accentColor = entryAccent;
             existing.scale = entryScale;
             if(icon != null) existing.icon = icon;
             if(hasLoc){
@@ -608,14 +771,14 @@ public class SidebarAlerts{
             if(sourceKey != null && !sourceKey.isEmpty()){
                 existing.actorName = sourceKey;
             }
-            existing.updatedMillis = now;
-            existing.collapsedRemainingSec = Math.max(existing.collapsedRemainingSec, EVENT_COLLAPSED_OVERWRITE_LIFETIME_SEC);
-            existing.triggerFlash(now);
-            version++;
+            refreshEventEntryToBottom(existing, now);
+            bumpTimelineAndLive();
             return;
         }
-        AlertEntry e = new AlertEntry(nextId++, AlertKind.customWatcher, severity, false);
+        AlertEntry e = new AlertEntry(nextId++, AlertKind.customWatcher, severity, false, now);
+        e.triggeredMillis = nextTriggerMillis();
         e.ruleId = ruleId;
+        e.accentColor = entryAccent;
         e.count = 1;
         e.actorName = sourceKey;
         e.title = title;
@@ -626,7 +789,7 @@ public class SidebarAlerts{
         e.worldX = x;
         e.worldY = y;
         entries.add(e);
-        version++;
+        bumpTimelineAndLive();
     }
 
     private @Nullable AlertEntry findCombinableAlert(
@@ -647,7 +810,7 @@ public class SidebarAlerts{
 
         for(int i = entries.size - 1; i >= 0; i--){
             AlertEntry e = entries.get(i);
-            if(e.kind != kind) continue;
+            if(e.persistentState || e.kind != kind) continue;
             if(ruleId != null && !ruleId.equals(e.ruleId)) continue;
             boolean match = switch(mode){
                 case never -> false;
@@ -707,7 +870,7 @@ public class SidebarAlerts{
             rules.bumpVersion();
         }
         if(removed){
-            version++;
+            bumpTimelineAndLive();
             collapsedVersion++;
         }
     }
@@ -746,14 +909,12 @@ public class SidebarAlerts{
         for(int i = 0; i < entries.size; i++){
             AlertEntry e = entries.get(i);
             if(e.id == id){
-                if(e.kind == AlertKind.coreItemEmpty){
-                    dismissedEmptySig = currentEmptySig;
-                }else if(e.kind == AlertKind.serverOverlayBlocked){
+                if(e.kind == AlertKind.serverOverlayBlocked){
                     dismissedBlockedOverlayKeys.addAll(activeBlockedOverlayKeys);
                     activeBlockedOverlayKeys.clear();
                 }
                 entries.remove(i);
-                version++;
+                bumpForEntry(e);
                 return;
             }
         }
@@ -764,9 +925,7 @@ public class SidebarAlerts{
         for(int i = entries.size - 1; i >= 0; i--){
             AlertEntry e = entries.get(i);
             if(!e.persistentState || e.kind == AlertKind.coreItemEmpty){
-                if(e.kind == AlertKind.coreItemEmpty){
-                    dismissedEmptySig = currentEmptySig;
-                }else if(e.kind == AlertKind.serverOverlayBlocked){
+                if(e.kind == AlertKind.serverOverlayBlocked){
                     dismissedBlockedOverlayKeys.addAll(activeBlockedOverlayKeys);
                     activeBlockedOverlayKeys.clear();
                 }
@@ -774,7 +933,7 @@ public class SidebarAlerts{
                 changed = true;
             }
         }
-        if(changed) version++;
+        if(changed) bumpTimelineAndLive();
     }
 
     public static boolean isHighValueBlock(@Nullable Block block){
@@ -802,7 +961,7 @@ public class SidebarAlerts{
 
     public void recordBlockDestroyed(@Nullable Block block, float x, float y){
         WatcherRules.WatcherRule rule = rules.getBuiltIn(AlertKind.blocksDestroyed);
-        if(rule != null && !rule.enabled) return;
+        if(rule != null && !rules.isRuleEffectivelyEnabled(rule)) return;
         int score = blockImportance(block);
         Severity sev = resolveBuiltInSeverity(AlertKind.blocksDestroyed, Severity.warning);
         String defaultTitle = block != null ? block.localizedName : "Block";
@@ -814,7 +973,8 @@ public class SidebarAlerts{
         }
         WatcherRules.CombineMode mode = rule != null ? rule.combineMode : WatcherRules.CombineMode.nearby;
         float param = rule != null ? rule.combineParam : 14f;
-        AlertEntry cluster = findCombinableAlert(AlertKind.blocksDestroyed, null, mode, param, null, true, x, y, Time.millis());
+        long now = clock.simNowMs();
+        AlertEntry cluster = findCombinableAlert(AlertKind.blocksDestroyed, null, mode, param, null, true, x, y, now);
         if(cluster != null){
             cluster.count++;
             cluster.severity = sev;
@@ -827,14 +987,15 @@ public class SidebarAlerts{
                 cluster.title = resolveBuiltInTitle(AlertKind.blocksDestroyed, "Blocks Destroyed", block != null ? block.localizedName : "Blocks");
             }
             cluster.detail = cluster.count + " destroyed";
-            cluster.updatedMillis = Time.millis();
-            cluster.collapsedRemainingSec = Math.max(cluster.collapsedRemainingSec, EVENT_COLLAPSED_OVERWRITE_LIFETIME_SEC);
-            cluster.triggerFlash(cluster.updatedMillis);
-            version++;
+            refreshEventEntryToBottom(cluster, now);
+            bumpTimelineAndLive();
             return;
         }
 
-        AlertEntry e = new AlertEntry(nextId++, AlertKind.blocksDestroyed, sev, false);
+        AlertEntry e = new AlertEntry(nextId++, AlertKind.blocksDestroyed, sev, false, now);
+        e.triggeredMillis = nextTriggerMillis();
+        e.ruleId = builtInRuleId(AlertKind.blocksDestroyed);
+        e.scale = rule != null ? rule.scale() : 1.0f;
         e.hasLocation = true;
         e.worldX = x;
         e.worldY = y;
@@ -845,13 +1006,13 @@ public class SidebarAlerts{
         e.title = title;
         e.detail = "Destroyed";
         entries.add(e);
-        version++;
+        bumpTimelineAndLive();
         fireBuiltInExtraActions(AlertKind.blocksDestroyed, e.title, e.detail, e.icon, true, x, y);
     }
 
     public void recordReactorExplosion(@Nullable Block block, float x, float y, boolean allied){
         WatcherRules.WatcherRule rule = rules.getBuiltIn(AlertKind.reactorExplosion);
-        if(rule != null && !rule.enabled) return;
+        if(rule != null && !rules.isRuleEffectivelyEnabled(rule)) return;
         Severity sev = resolveBuiltInSeverity(AlertKind.reactorExplosion, Severity.critical);
         String defaultTitle = block != null ? block.localizedName : "Reactor";
         String title = resolveBuiltInTitle(AlertKind.reactorExplosion, "Reactor Explosion", defaultTitle);
@@ -863,7 +1024,8 @@ public class SidebarAlerts{
         }
         WatcherRules.CombineMode mode = rule != null ? rule.combineMode : WatcherRules.CombineMode.nearby;
         float param = rule != null ? rule.combineParam : 14f;
-        AlertEntry cluster = findCombinableAlert(AlertKind.reactorExplosion, null, mode, param, null, true, x, y, Time.millis());
+        long now = clock.simNowMs();
+        AlertEntry cluster = findCombinableAlert(AlertKind.reactorExplosion, null, mode, param, null, true, x, y, now);
         if(cluster != null){
             cluster.count++;
             cluster.severity = sev;
@@ -872,14 +1034,15 @@ public class SidebarAlerts{
             cluster.addClusterPoint(x, y);
             cluster.title = resolveBuiltInTitle(AlertKind.reactorExplosion, "Reactor Explosion", "Reactor") + " \u00D7" + cluster.count;
             cluster.detail = detail;
-            cluster.updatedMillis = Time.millis();
-            cluster.collapsedRemainingSec = Math.max(cluster.collapsedRemainingSec, EVENT_COLLAPSED_OVERWRITE_LIFETIME_SEC);
-            cluster.triggerFlash(cluster.updatedMillis);
-            version++;
+            refreshEventEntryToBottom(cluster, now);
+            bumpTimelineAndLive();
             return;
         }
 
-        AlertEntry e = new AlertEntry(nextId++, AlertKind.reactorExplosion, sev, false);
+        AlertEntry e = new AlertEntry(nextId++, AlertKind.reactorExplosion, sev, false, now);
+        e.triggeredMillis = nextTriggerMillis();
+        e.ruleId = builtInRuleId(AlertKind.reactorExplosion);
+        e.scale = rule != null ? rule.scale() : 1.0f;
         e.hasLocation = true;
         e.worldX = x;
         e.worldY = y;
@@ -890,7 +1053,7 @@ public class SidebarAlerts{
         e.title = title;
         e.detail = detail;
         entries.add(e);
-        version++;
+        bumpTimelineAndLive();
         fireBuiltInExtraActions(AlertKind.reactorExplosion, e.title, e.detail, e.icon, true, x, y);
     }
 
@@ -923,14 +1086,14 @@ public class SidebarAlerts{
             }
         }
         if(removed){
-            version++;
+            bumpTimelineAndLive();
             collapsedVersion++;
         }
     }
 
     public void updateEffectDedupState(boolean emergencyActive, int pressurePct){
         WatcherRules.WatcherRule r = rules.getBuiltIn(AlertKind.effectDedupEmergency);
-        boolean enabled = r == null || r.enabled;
+        boolean enabled = r == null || rules.isRuleEffectivelyEnabled(r);
         if(emergencyActive && enabled){
             if(r != null && !r.triggered){
                 r.triggered = true;
@@ -961,41 +1124,43 @@ public class SidebarAlerts{
             }
         }
         if(removed){
-            version++;
+            bumpTimelineAndLive();
         }
     }
 
     public void update(float deltaSeconds){
         if(state == null || !state.isGame() || player == null || player.team() == null) return;
+        float dt = clock.advance(deltaSeconds, state.isPaused());
+        if(dt <= 0f) return;
+
         if(coreDamageTimer > 0f){
-            coreDamageTimer = Math.max(0f, coreDamageTimer - deltaSeconds);
+            coreDamageTimer = Math.max(0f, coreDamageTimer - dt);
         }
-        tickCollapsedEventAlerts(deltaSeconds);
-        pollTimer += deltaSeconds;
+        tickCollapsedEventAlerts(dt);
+        pollTimer += dt;
         if(pollTimer < 0.35f) return;
         float pollDt = Mathf.clamp(pollTimer, 0.05f, 2.0f);
         pollTimer = 0f;
 
         Team team = player.team();
-        pruneStalePings(Time.millis());
+        long simNow = clock.simNowMs();
+        pruneStalePings(simNow);
         updateEffectDedupState(Effect.isDynamicEmergencySustained(), Math.round(Effect.dynamicPressure() * 100f));
         updateCoreAttackState(team);
         updatePowerState(team, pollDt);
 
-        Building core = team.core();
-        if(core != null && core.items != null && rules.isBuiltInEnabled(AlertKind.coreItemEmpty)){
-            updateCoreItemsState(core.items, core.x, core.y, core.block != null ? core.block.uiIcon : null);
-        }else{
-            removeStateEntry(AlertKind.coreItemEmpty);
+        CoreBlock.CoreBuild core = team.core();
+        if(core != null && core.items != null){
+            updateCoreItemsState(core.items, core.x, core.y, core.block != null ? core.block.uiIcon : null, core.storageCapacity);
         }
 
         rules.poll(pollDt, this);
-        pruneExpiredHistory(Time.millis(), ForkQoL.alertHistoryMin);
+        pruneExpiredHistory(simNow, ForkQoL.alertHistoryMin);
     }
 
     private void updateCoreAttackState(Team team){
         WatcherRules.WatcherRule r = rules.getBuiltIn(AlertKind.coreAttack);
-        if(r != null && !r.enabled){
+        if(r != null && !rules.isRuleEffectivelyEnabled(r)){
             if(r.triggered){
                 r.triggered = false;
                 rules.bumpVersion();
@@ -1053,7 +1218,7 @@ public class SidebarAlerts{
 
     private void updatePowerState(Team team, float pollDt){
         WatcherRules.WatcherRule r = rules.getBuiltIn(AlertKind.powerDeficit);
-        if(r != null && !r.enabled){
+        if(r != null && !rules.isRuleEffectivelyEnabled(r)){
             powerTrackers.clear();
             if(r.triggered){
                 r.triggered = false;
@@ -1236,10 +1401,10 @@ public class SidebarAlerts{
                     boolean escalated = (sev == Severity.critical && e.severity != Severity.critical) || c.gridCount > e.count;
                     if(e.severity != sev || !title.equals(e.title) || !detail.equals(e.detail) || e.icon != c.icon || !e.hasLocation){
                         changed = true;
-                        e.updatedMillis = Time.millis();
+                        e.updatedMillis = clock.simNowMs();
                     }
                     if(escalated){
-                        e.triggerFlash(Time.millis());
+                        e.triggerFlash(clock.uiNowMs());
                     }
                     e.severity = sev;
                     e.title = title;
@@ -1249,8 +1414,12 @@ public class SidebarAlerts{
                     e.worldX = c.worldX;
                     e.worldY = c.worldY;
                     e.count = c.gridCount;
+                    e.ruleId = builtInRuleId(AlertKind.powerDeficit);
+                    e.scale = pwrRule != null ? pwrRule.scale() : 1.0f;
                 }else{
-                    AlertEntry e = new AlertEntry(nextId++, AlertKind.powerDeficit, sev, true);
+                    AlertEntry e = new AlertEntry(nextId++, AlertKind.powerDeficit, sev, true, clock.simNowMs());
+                    e.ruleId = builtInRuleId(AlertKind.powerDeficit);
+                    e.scale = pwrRule != null ? pwrRule.scale() : 1.0f;
                     e.title = title;
                     e.detail = detail;
                     e.icon = c.icon;
@@ -1275,7 +1444,7 @@ public class SidebarAlerts{
         }
 
         if(changed){
-            version++;
+            bumpTimelineAndLive();
         }
         if(pwrRising && hasClusters){
             PowerCluster first = powerClusters.first();
@@ -1315,84 +1484,87 @@ public class SidebarAlerts{
     }
 
     public void updateCoreItemsState(ItemModule items, float coreX, float coreY){
-        updateCoreItemsState(items, coreX, coreY, null);
+        updateCoreItemsState(items, coreX, coreY, null, 0);
     }
 
     public void updateCoreItemsState(ItemModule items, float coreX, float coreY, @Nullable TextureRegion coreIcon){
+        updateCoreItemsState(items, coreX, coreY, coreIcon, 0);
+    }
+
+    public void updateCoreItemsState(ItemModule items, float coreX, float coreY, @Nullable TextureRegion coreIcon, int coreCapacity){
         if(items == null || content == null) return;
 
-        StringBuilder emptyNames = new StringBuilder();
-        StringBuilder emptySig = new StringBuilder();
-        Seq<Item> emptyItems = new Seq<>();
-        int emptyCount = 0;
-
-        Seq<Item> allItems = content.items();
-        for(int i = 0; i < allItems.size; i++){
-            Item item = allItems.get(i);
-            int amt = items.get(item);
-            if(amt > 0){
-                seenCoreItems.set(item.id);
-            }
-            if(seenCoreItems.get(item.id) && amt <= 0){
-                if(emptyCount > 0) emptyNames.append(", ");
-                if(emptyCount < 4) emptyNames.append(item.localizedName);
-                emptySig.append(item.id).append(',');
-                emptyItems.add(item);
-                emptyCount++;
-            }
-        }
+        long now = clock.simNowMs();
+        coreEmptyDetector.pollEmptied(items, coreCapacity, now, emptiedItemsScratch);
+        if(emptiedItemsScratch.isEmpty()) return;
 
         WatcherRules.WatcherRule emptyRule = rules.getBuiltIn(AlertKind.coreItemEmpty);
-        if(emptyRule != null && !emptyRule.enabled){
-            if(emptyRule.triggered){
-                emptyRule.triggered = false;
-                rules.bumpVersion();
-            }
-            removeStateEntry(AlertKind.coreItemEmpty);
-            return;
-        }
-        currentEmptySig = emptySig.toString();
-        if(emptyCount == 0){
-            dismissedEmptySig = "";
-            if(emptyRule != null && emptyRule.triggered){
-                emptyRule.triggered = false;
-                rules.bumpVersion();
-            }
-            removeStateEntry(AlertKind.coreItemEmpty);
-        }else if(!currentEmptySig.equals(dismissedEmptySig)){
-            boolean rising = emptyRule != null && !emptyRule.triggered;
-            if(emptyRule != null && !emptyRule.triggered){
-                emptyRule.triggered = true;
-                rules.bumpVersion();
-            }
-            if(emptyCount > 4) emptyNames.append(" +").append(emptyCount - 4);
-            Severity sev = resolveBuiltInSeverity(AlertKind.coreItemEmpty, Severity.warning);
-            String title = resolveBuiltInTitle(AlertKind.coreItemEmpty, "Core Item Empty", "Empty");
-            String detail = emptyNames.toString();
-            TextureRegion icon = coreIcon != null ? coreIcon : (mindustry.content.Blocks.coreShard != null ? mindustry.content.Blocks.coreShard.uiIcon : null);
-            if(emptyRule == null || emptyRule.actionNotify){
-                AlertEntry prev = entries.find(a -> a.kind == AlertKind.coreItemEmpty);
-                boolean addedNewEmpty = false;
-                if(prev != null){
-                    for(int i = 0; i < emptyItems.size; i++){
-                        if(!prev.items.contains(emptyItems.get(i), true)){
-                            addedNewEmpty = true;
-                            break;
+        if(emptyRule != null && !rules.isRuleEffectivelyEnabled(emptyRule)) return;
+
+        Severity sev = resolveBuiltInSeverity(AlertKind.coreItemEmpty, Severity.warning);
+        String title = resolveBuiltInTitle(AlertKind.coreItemEmpty, "Core Item Empty", "Empty");
+        String newDetail = formatItemListDetail(emptiedItemsScratch);
+        TextureRegion icon = coreIcon != null ? coreIcon : (mindustry.content.Blocks.coreShard != null ? mindustry.content.Blocks.coreShard.uiIcon : null);
+
+        if(emptyRule == null || emptyRule.actionNotify){
+            WatcherRules.CombineMode mode = emptyRule != null ? emptyRule.combineMode : WatcherRules.CombineMode.always;
+            float param = emptyRule != null ? emptyRule.combineParam : 60f;
+            AlertEntry existing = findCombinableAlert(AlertKind.coreItemEmpty, null, mode, param, null, true, coreX, coreY, now);
+            if(existing != null){
+                if(existing.collapsedRemainingSec > 0f){
+                    // Still active on Collapsed HUD: merge newly emptied items in-place (deduplicated)
+                    for(int i = 0; i < emptiedItemsScratch.size; i++){
+                        Item it = emptiedItemsScratch.get(i);
+                        if(!existing.items.contains(it, true)){
+                            existing.items.add(it);
                         }
                     }
+                }else{
+                    // Already faded off Collapsed HUD: replace stale icons with what just emptied
+                    existing.items.set(emptiedItemsScratch);
                 }
-                AlertEntry e = upsertStateEntry(AlertKind.coreItemEmpty, sev, title, detail, icon, true, coreX, coreY);
-                e.items.set(emptyItems);
-                if(addedNewEmpty){
-                    e.triggerFlash(Time.millis());
-                }
-            }else{
-                removeStateEntry(AlertKind.coreItemEmpty);
+                existing.severity = sev;
+                existing.scale = emptyRule != null ? emptyRule.scale() : 1.0f;
+                existing.equalWidthIcons = false;
+                existing.title = title;
+                existing.detail = formatItemListDetail(existing.items);
+                existing.icon = icon;
+                existing.worldX = coreX;
+                existing.worldY = coreY;
+                refreshEventEntryToBottom(existing, now);
+                bumpTimelineAndLive();
+                fireBuiltInExtraActions(AlertKind.coreItemEmpty, title, newDetail, icon, true, coreX, coreY);
+                return;
             }
-            if(rising){
-                fireBuiltInExtraActions(AlertKind.coreItemEmpty, title, detail, icon, true, coreX, coreY);
-            }
+
+            AlertEntry e = new AlertEntry(nextId++, AlertKind.coreItemEmpty, sev, false, now);
+            e.triggeredMillis = nextTriggerMillis();
+            e.ruleId = builtInRuleId(AlertKind.coreItemEmpty);
+            e.equalWidthIcons = false;
+            e.scale = emptyRule != null ? emptyRule.scale() : 1.0f;
+            e.title = title;
+            e.detail = newDetail;
+            e.icon = icon;
+            e.hasLocation = true;
+            e.worldX = coreX;
+            e.worldY = coreY;
+            e.items.addAll(emptiedItemsScratch);
+            entries.add(e);
+            bumpTimelineAndLive();
         }
+        fireBuiltInExtraActions(AlertKind.coreItemEmpty, title, newDetail, icon, true, coreX, coreY);
+    }
+
+    private static String formatItemListDetail(Seq<Item> list){
+        StringBuilder sb = new StringBuilder();
+        for(int i = 0; i < list.size; i++){
+            if(i > 0) sb.append(", ");
+            if(i < 4) sb.append(list.get(i).localizedName);
+        }
+        if(list.size > 4){
+            sb.append(" +").append(list.size - 4);
+        }
+        return sb.toString();
     }
 
     public void recordPlayerPing(@Nullable String playerName, float x, float y, @Nullable String pingText){
@@ -1401,7 +1573,7 @@ public class SidebarAlerts{
 
     public void recordPlayerPing(@Nullable String playerName, float x, float y, @Nullable String pingText, @Nullable Color playerColor){
         WatcherRules.WatcherRule rule = rules.getBuiltIn(AlertKind.playerPing);
-        if(rule != null && !rule.enabled) return;
+        if(rule != null && !rules.isRuleEffectivelyEnabled(rule)) return;
         String rawName = (playerName == null || playerName.trim().isEmpty()) ? "Player" : playerName.trim();
         String cleanText = pingText == null ? "" : pingText.trim();
         Severity sev = resolveBuiltInSeverity(AlertKind.playerPing, Severity.info);
@@ -1415,7 +1587,8 @@ public class SidebarAlerts{
 
         WatcherRules.CombineMode mode = rule != null ? rule.combineMode : WatcherRules.CombineMode.sameSource;
         float param = rule != null ? rule.combineParam : 60f;
-        AlertEntry existing = findCombinableAlert(AlertKind.playerPing, null, mode, param, rawName, true, x, y, Time.millis());
+        long now = clock.simNowMs();
+        AlertEntry existing = findCombinableAlert(AlertKind.playerPing, null, mode, param, rawName, true, x, y, now);
         if(existing != null){
             existing.severity = sev;
             existing.worldX = x;
@@ -1424,14 +1597,15 @@ public class SidebarAlerts{
             existing.detail = detail;
             existing.actorName = rawName;
             existing.iconTint = playerColor != null ? new Color(playerColor) : null;
-            existing.updatedMillis = Time.millis();
-            existing.collapsedRemainingSec = Math.max(existing.collapsedRemainingSec, EVENT_COLLAPSED_OVERWRITE_LIFETIME_SEC);
-            existing.triggerFlash(existing.updatedMillis);
-            version++;
+            refreshEventEntryToBottom(existing, now);
+            bumpTimelineAndLive();
             return;
         }
 
-        AlertEntry e = new AlertEntry(nextId++, AlertKind.playerPing, sev, false);
+        AlertEntry e = new AlertEntry(nextId++, AlertKind.playerPing, sev, false, now);
+        e.triggeredMillis = nextTriggerMillis();
+        e.ruleId = builtInRuleId(AlertKind.playerPing);
+        e.scale = rule != null ? rule.scale() : 1.0f;
         e.hasLocation = true;
         e.worldX = x;
         e.worldY = y;
@@ -1441,7 +1615,7 @@ public class SidebarAlerts{
         e.detail = detail;
         e.iconTint = playerColor != null ? new Color(playerColor) : null;
         entries.add(e);
-        version++;
+        bumpTimelineAndLive();
         fireBuiltInExtraActions(AlertKind.playerPing, e.title, e.detail, null, true, x, y);
     }
 
@@ -1471,18 +1645,18 @@ public class SidebarAlerts{
             existing.title = title;
             existing.detail = detail;
             existing.severity = severity;
-            existing.updatedMillis = Time.millis();
+            existing.updatedMillis = clock.simNowMs();
             if(stateChanged){
-                existing.triggerFlash(existing.updatedMillis);
+                existing.triggerFlash(clock.uiNowMs());
             }
-            version++;
+            bumpTimelineAndLive();
             return;
         }
-        AlertEntry e = new AlertEntry(nextId++, AlertKind.gameOver, severity, true);
+        AlertEntry e = new AlertEntry(nextId++, AlertKind.gameOver, severity, true, clock.simNowMs());
         e.title = title;
         e.detail = detail;
         entries.add(e);
-        version++;
+        bumpTimelineAndLive();
     }
 
     public void clearBlockedOverlayAlert(){
@@ -1521,25 +1695,27 @@ public class SidebarAlerts{
                 e.detail = detail;
                 e.icon = icon;
                 if(changed){
-                    e.updatedMillis = Time.millis();
                     if(newKeyAdded){
-                        e.collapsedRemainingSec = Math.max(e.collapsedRemainingSec, EVENT_COLLAPSED_OVERWRITE_LIFETIME_SEC);
-                        e.triggerFlash(e.updatedMillis);
+                        refreshEventEntryToBottom(e, clock.simNowMs());
+                    }else{
+                        e.updatedMillis = clock.simNowMs();
                     }
-                    version++;
+                    bumpTimelineAndLive();
                 }
                 return;
             }
         }
 
-        AlertEntry e = new AlertEntry(nextId++, AlertKind.serverOverlayBlocked, Severity.info, false);
+        AlertEntry e = new AlertEntry(nextId++, AlertKind.serverOverlayBlocked, Severity.info, false, clock.simNowMs());
+        e.triggeredMillis = nextTriggerMillis();
+        e.ruleId = builtInRuleId(AlertKind.serverOverlayBlocked);
         e.count = activeBlockedOverlayKeys.size;
         e.title = title;
         e.detail = detail;
         e.icon = icon;
         e.hasLocation = false;
         entries.add(e);
-        version++;
+        bumpTimelineAndLive();
     }
 
     private @Nullable AlertEntry findCluster(AlertKind kind, @Nullable String actorName, float x, float y){
@@ -1570,14 +1746,16 @@ public class SidebarAlerts{
                 e.hasLocation = hasLoc;
                 e.worldX = x;
                 e.worldY = y;
+                e.ruleId = builtInRuleId(kind);
                 if(changed){
-                    e.updatedMillis = Time.millis();
-                    version++;
+                    e.updatedMillis = clock.simNowMs();
+                    bumpTimelineAndLive();
                 }
                 return e;
             }
         }
-        AlertEntry e = new AlertEntry(nextId++, kind, severity, true);
+        AlertEntry e = new AlertEntry(nextId++, kind, severity, true, clock.simNowMs());
+        e.ruleId = builtInRuleId(kind);
         e.title = title;
         e.detail = detail;
         e.icon = icon;
@@ -1586,16 +1764,20 @@ public class SidebarAlerts{
         e.worldX = x;
         e.worldY = y;
         entries.add(e);
-        version++;
+        bumpTimelineAndLive();
         return e;
     }
 
     private void removeStateEntry(AlertKind kind){
+        boolean removed = false;
         for(int i = entries.size - 1; i >= 0; i--){
             if(entries.get(i).kind == kind){
                 entries.remove(i);
-                version++;
+                removed = true;
             }
+        }
+        if(removed){
+            bumpTimelineAndLive();
         }
     }
 }

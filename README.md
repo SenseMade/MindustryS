@@ -21,8 +21,9 @@ MindustryS is engineered to keep late-game sectors, massive waves, and dense fac
 
 - **Multi-Core Simulation:** Spreads heavy building, turret, unit, bullet, and physics updates across up to 8 CPU worker threads so megabases stay smooth instead of bottlenecking on a single core.
 - **Hardware-Accelerated World Rendering:** Uses OpenGL 3.3+ GPU acceleration to keep camera panning and zooming fluid over thousands of conveyors, ducts, conduits, turrets, and units (automatically falls back cleanly on older GPUs).
-- **Adaptive Effect De-Cluttering:** Intelligently merges stacked, overlapping visual effects during intense combat with 5 presets (**Off**, **Conservative**, **Balanced**, **Aggressive**, and **Dynamic**) — keeping frame rates high without hiding important combat cues.
-- **Compare Anytime In-Game:** Toggle **Multi-Core Engine**, **GPU Instanced Rendering**, and **Effect Deduplication** live under **Settings → Graphics** to feel the difference against vanilla on your own saves.
+- **Adaptive Effect De-Cluttering:** Intelligently merges stacked, overlapping visual effects during intense combat with 5 presets (**Off**, **Conservative**, **Balanced**, **Aggressive**, and **Dynamic**) — powered by a pre-baked vanilla effect cache for instant ~5–10 ms cold starts plus incremental post-launch frame-sliced probing that automatically learns modded effects.
+- **Smart Idle & Menu GPU Throttling:** Automatically caps unfocused/minimized frames at **30 FPS** and caps the Main Menu at **120 FPS** when FPS is set to Unlimited, preventing 100% GPU usage while idle.
+- **Compare Anytime In-Game:** Toggle **Multi-Core Engine**, **GPU Instanced Rendering**, and **Effect Deduplication** live under **Settings → MindustryS** (**Performance & Engine**) to feel the difference against vanilla on your own saves.
 
 ---
 
@@ -36,7 +37,10 @@ Features built specifically for MindustryS to make inspecting, managing, and pla
   - Includes an optional **Server Overlay Blocker** that catches intrusive left-side server overlays and routes them cleanly through Watchers.
 - **Active Watchers & Live Trackers:** Real-time alerts and live HUD trackers merged cleanly with Chat (with zero clutter — updated alerts flash in place without jumping around).
   - Includes 6 configurable gameplay built-ins (**Core Under Attack** with instant trigger, **Power Deficit**, **Core Item Empty**, **Reactor Explosion**, **Blocks Destroyed**, and **Player Pings**), 2 system toggles (**Effect Dedup**, **Overlay Blocked**), and 4 optional starter example watchers (*Support Fleet*, *Low Silicon & Graphite*, *Thorium Meltdown*, *Griefer Watch*).
-  - Full-height rule editor with quick presets, multi-unit & multi-item metric chips, **`Always` live tracker mode**, per-watcher **Scale (`80%–140%`)**, **Default ON/OFF** vs. this-match override, optional auto-pause/snapshot (SP/Host), sound, flash, auto-pan, chat alerts, and smart clustering.
+  - Full-height rule editor with custom **Watcher Groups** (including non-destructive group mute/unmute), per-rule notification colors, quick presets, multi-unit & multi-item metric chips, **`Always` live tracker mode**, demand-weighted active-grid power satisfaction & FPS-independent net power rate, per-watcher **Scale (`80%–140%`)**, **Default ON/OFF** vs. this-match override, optional auto-pause/snapshot (SP/Host), sound, flash, auto-pan, chat alerts, and smart clustering.
+- **Cursor-Centered Range Viewer:** Tap the **Range Viewer** keybind (**Controls → MindustryS**) to toggle ON/OFF, or hold + scroll wheel to resize the mouse probe circle (with a spinning dashed indicator).
+  - Highlights every combat turret (including off-screen long-range turrets, ammo range bonuses, and `minRange` deadzones) and weaponed unit that can reach the probe circle — even while paused — with team-colored dashed pointer lines, range rings, and a shared range opacity slider.
+- **Campaign Buildings in Custom Games & Mid-Game Rules:** Toggle **Allow Campaign Blocks** in custom rules to place campaign-only buildings like the **Landing Pad** (with infinite water-supplied configured item delivery in custom games), and adjust custom rules live mid-match via the **Rules** button in the Pause (`Esc`) menu (Singleplayer/Host).
 - **Built-In Chat Translation:** Seamless multiplayer communication powered by a 36-language Mindustry game-term glossary.
   - Click any incoming chat line (expanded or collapsed) to translate or toggle back to the original text, or enable optional **Auto-Translate** with a skip-language list.
   - Compact **Send-Chat Translation** globe picker right above the chat bar — supports `/t` & `/a` prefixes, passes slash commands through untouched, and offers `/tr <lang> <msg>` for one-off messages.
@@ -50,7 +54,7 @@ Features built specifically for MindustryS to make inspecting, managing, and pla
 - **Audio Balancer & Desktop Window QoL:**
   - **Audio Balancer** (**Settings → Sound**) provides zoom-aware spatial audio and per-category mixing with a live tuning dialog so distant action stays audible when zoomed out without blasting your ears up close.
   - **Mute In Background** silences music, sound effects, and ambient audio whenever you alt-tab while keeping UI cues active.
-  - **Flash Taskbar On Win/Lose** (**Settings → Game**) flashes the taskbar icon orange when a match ends while the window is in the background.
+  - **Flash Taskbar On Win/Lose** (**Settings → MindustryS**) flashes the taskbar icon orange when a match ends while the window is in the background.
 - **Logic Editor Autocomplete & Live Processor Inspector:**
   - Real-time ranked autocomplete popup as you type inside logic statement fields — covering linked buildings, local variables, `@` built-ins, sensors, and content names.
   - Hover any logic processor to view live variable values (with adjustable row limit and font size), highlighted building links, and bound units.
@@ -70,23 +74,25 @@ Every QoL feature below can be toggled individually under **Settings → Mindust
 
 - **Combat & World Overlays:** Compact unit HP & shield bars, active status effect timers, carried item counts on units, ally & enemy turret range circles, hovered unit range circles, placement range previews, enemy hover info & ranges (with team-colored names), building craft/factory progress bars with time-remaining labels, and aggregated floating damage & heal numbers (with configurable minimum threshold).
 - **HUD & Inspection:** Compact wave HUD (active vs. next wave HP & unit breakdown, low-tier summary, and **Multi-Wave Skip**), core item HUD showing all unlocked planet items even at `0` with configurable **Columns (`2–10`)**, core item net gain/loss rates with near-full tinting, building input item/payload progress bars, liquid volume & per-second flux bars, compact power HUD with net grid load %, numeric HP inside health bars, a unit carried-item bar, plus the **`MDTS` version badge** and relocated `fps / ping` metrics next to the minimap.
-- **Building, Database & Camera:** Unlimited schematic size (with clean scaled previews), expanded min/max camera zoom multipliers, Core Database **Show Hidden Content** toggle with a sandbox **Environmental** category, and an option to hide non-solid decorative blocks (**Settings → Graphics**).
+- **Building, Database, Branding & Camera:** Unlimited schematic size (with clean scaled previews), expanded min/max camera zoom multipliers, Core Database **Show Hidden Content** toggle with a sandbox **Environmental** category, an option to hide non-solid decorative blocks (**Settings → Graphics**), full **English & Simplified Chinese (`zh_CN`)** UI localization, and an in-game **Icon Studio** (**Settings → MindustryS**) to customize the MindustryS title emblem live.
 
 ---
 
 ## Benchmarks
 
-Headless simulation (MindustryS with P-core affinity enabled vs. default vanilla):
+Headless simulation (warmed JIT, MindustryS with P-core affinity enabled vs. default vanilla):
 
-| Scenario | Vanilla | MindustryS | Speedup |
-| :--- | :---: | :---: | :---: |
-| **Standard Heavy** (~1,900 buildings, 800 turrets, 1,600 units) | `6.08 ms/tick` | `3.08 ms/tick` | **1.97x faster** |
-| **Mega Late-Game** (~5,500 buildings, 1,600 turrets, 2,400 units) | `6.63 ms/tick` | `2.80 ms/tick` | **2.37x faster** |
+| Scenario | Vanilla | MindustryS | Frame Time Decrease | Speedup |
+| :--- | :---: | :---: | :---: | :---: |
+| **Standard Heavy** (~1,900 buildings, 800 turrets, 1,600 units) | `6.08 ms/tick` | `1.49 ms/tick` | **-75% frame time** (`-4.59 ms`) | **4.08x faster** |
+| **Mega Late-Game** (~5,500 buildings, 1,600 turrets, 2,400 units) | `6.63 ms/tick` | `2.40 ms/tick` | **-64% frame time** (`-4.23 ms`) | **2.76x faster** |
 
-In heavy-base rendering (~2,600 visible blocks), MindustryS averages **~2.18 ms/frame** with roughly **80% fewer fallback draw calls** on OpenGL 3.3+ GPUs.
+Even when vanilla is also pinned to P-cores (`4.33 ms` / `4.67 ms`), MindustryS cuts simulation tick time by **-66%** (`2.91x`) on Standard Heavy and **-49%** (`1.94x`) on Mega Late-Game.
+
+In heavy-base rendering (~2,600 visible blocks), MindustryS averages **~2.18 ms/frame** with roughly **80% fewer fallback draw calls** on OpenGL 3.3+ GPUs (and eliminates periodic `glGetError()` pipeline stalls, chunked minimap upload spikes, and viewport rebuild hitches while panning).
 
 > [!NOTE]
-> Actual gains depend on your CPU core count, GPU, and map layout. You can toggle **Multi-Core Engine** and **GPU Instanced Rendering** in **Settings → Graphics** anytime to compare directly on your own saves.
+> Actual gains depend on your CPU core count, GPU, and map layout. You can toggle **Multi-Core Engine** and **GPU Instanced Rendering** in **Settings → MindustryS** anytime to compare directly on your own saves.
 
 ---
 
@@ -128,7 +134,7 @@ Make sure [JDK 17](https://adoptium.net/temurin/releases/?os=any&arch=any&versio
   - Desktop JAR: `gradlew.bat desktop:dist` → `desktop/build/libs/Mindustry.jar`
   - Server JAR: `gradlew.bat server:dist` → `server/build/libs/server-release.jar`
   - Launcher JAR: `gradlew.bat :launcher:jar` → `launcher/build/libs/MindustryS-Launcher.jar`
-  - Tests: `gradlew.bat :tests:test --tests MultiCoreTests --tests ForkQoLTests --tests ApplicationTests` and `gradlew.bat :launcher:test`
+  - Tests: `gradlew.bat :tests:test :launcher:test` (runs all 499 upstream + MindustryS tests, including `MultiCoreTests`, `ForkQoLTests`, `WatcherSimulationTests`, `WatcherEngineTests`, `MindustrySSimulationTests`, and `LauncherTests`)
 - **Linux / macOS:** Replace `gradlew.bat` with `./gradlew` (run `chmod +x ./gradlew` once if needed).
 
 </details>

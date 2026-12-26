@@ -47,9 +47,22 @@ public final class ParallelMiscUpdater{
             return;
         }
 
+        // Fast pre-check: avoid copying Groups.all into parallelAll/tailAll unless enough parallelizable entities exist
+        Entityc[] raw = seq.items;
+        int parallelEligible = 0;
+        for(int i = 0; i < total; i++){
+            Entityc e = raw[i];
+            if(e instanceof Decal || e instanceof Fire){
+                parallelEligible++;
+            }
+        }
+        if(!MultiCoreConfig.useParallelMisc(parallelEligible)){
+            group.update();
+            return;
+        }
+
         parallelAll.size = 0;
         tailAll.size = 0;
-        Entityc[] raw = seq.items;
         for(int i = 0; i < total; i++){
             Entityc e = raw[i];
             if(e == null) continue;
@@ -61,27 +74,16 @@ public final class ParallelMiscUpdater{
         }
 
         if(parallelAll.size > 0){
-            if(MultiCoreConfig.useParallelMisc(parallelAll.size)){
-                Entityc[] items = parallelAll.items;
-                ParallelContext.forEachRange(parallelAll.size, 128, true, (slice, start, end) -> {
-                    for(int i = start; i < end; i++){
-                        Entityc e = items[i];
-                        if(e != null){
-                            e.update();
-                            items[i] = null;
-                        }
-                    }
-                });
-            }else{
-                Entityc[] items = parallelAll.items;
-                for(int i = 0, n = parallelAll.size; i < n; i++){
+            Entityc[] items = parallelAll.items;
+            ParallelContext.forEachRange(parallelAll.size, 128, true, (slice, start, end) -> {
+                for(int i = start; i < end; i++){
                     Entityc e = items[i];
-                    if(e != null && e.isAdded()){
+                    if(e != null){
                         e.update();
+                        items[i] = null;
                     }
-                    items[i] = null;
                 }
-            }
+            });
             parallelAll.size = 0;
         }
 

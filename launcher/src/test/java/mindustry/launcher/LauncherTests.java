@@ -355,4 +355,105 @@ public class LauncherTests{
         Files.write(realSteam.resolve("Mindustry.json"), "{}".getBytes(StandardCharsets.UTF_8));
         assertTrue(SteamLocator.hasSteamMindustryJson(realSteam));
     }
+
+    @Test
+    void testStageRuntimeJarIsolatesSourceAndCleansStaleCopies(@TempDir Path tempDir) throws Exception{
+        Path source = tempDir.resolve("Mindustry.jar");
+        Path dataDir = tempDir.resolve("data");
+        byte[] v1 = "jar-bytes-v1".getBytes(StandardCharsets.UTF_8);
+        byte[] v2 = "jar-bytes-v2-rebuilt".getBytes(StandardCharsets.UTF_8);
+        Files.write(source, v1);
+
+        Path staged1 = GameProcessLauncher.stageRuntimeJar(source, dataDir);
+        assertNotEquals(source, staged1);
+        assertTrue(Files.isRegularFile(staged1));
+        assertArrayEquals(v1, Files.readAllBytes(staged1));
+
+        // Overwriting source JAR does NOT mutate the staged runtime copy used by an already-running JVM
+        Files.write(source, v2);
+        assertArrayEquals(v1, Files.readAllBytes(staged1));
+
+        // Next launch cleans up the old unlocked staged copy and stages v2
+        Path staged2 = GameProcessLauncher.stageRuntimeJar(source, dataDir);
+        assertFalse(Files.exists(staged1), "Stale unlocked runtime jar should be cleaned on next launch");
+        assertTrue(Files.isRegularFile(staged2));
+        assertArrayEquals(v2, Files.readAllBytes(staged2));
+    }
+
+    @Test
+    void testModernLauncherFrameConstructionAndViewToggle(@TempDir Path tempDir) throws Exception{
+        if(java.awt.GraphicsEnvironment.isHeadless()) return;
+        LauncherConfig cfg = new LauncherConfig();
+        cfg.mode = "steam";
+        cfg.cachedPCoreMask = "00FF";
+        Path cfgFile = tempDir.resolve("launcher.properties");
+
+        javax.swing.SwingUtilities.invokeAndWait(() -> {
+            LauncherFrame frame = new LauncherFrame(cfg, tempDir, cfgFile, tempDir, true, false);
+            try{
+                assertTrue(frame.isUndecorated());
+                assertEquals("MindustryS Launcher", frame.getTitle());
+                int homeHeight = frame.getHeight();
+                frame.showSettingsView(true);
+                int settingsHeight = frame.getHeight();
+                assertTrue(settingsHeight > homeHeight, "Settings view should expand cleanly beyond Home view");
+                frame.showSettingsView(false);
+                assertEquals(homeHeight, frame.getHeight());
+            }finally{
+                frame.dispose();
+            }
+        });
+    }
+
+    @Test
+    void testHiDpiRelaunchDetectionAndJavawSibling(@TempDir Path tempDir) throws Exception{
+        assertTrue(GameProcessLauncher.shouldRelaunchForHiDpi(8, new String[0]));
+        assertFalse(GameProcessLauncher.shouldRelaunchForHiDpi(8, new String[]{"--no-relaunch"}));
+        assertFalse(GameProcessLauncher.shouldRelaunchForHiDpi(17, new String[0]));
+        assertFalse(GameProcessLauncher.shouldRelaunchForHiDpi(21, null));
+
+        // Steam's stripped jlink JRE lacks java.desktop and must NEVER be selected for Swing relaunch
+        assertFalse(GameProcessLauncher.hasDesktopModuleOutput("java.base@25.0.1\njdk.unsupported@25.0.1\n"));
+        assertTrue(GameProcessLauncher.hasDesktopModuleOutput("java.base@17.0.21\njava.desktop@17.0.21\n"));
+
+        if(SteamLocator.isWindows()){
+            Path javaExe = tempDir.resolve("java.exe");
+            Path javawExe = tempDir.resolve("javaw.exe");
+            Files.write(javaExe, new byte[0]);
+            Files.write(javawExe, new byte[0]);
+            assertEquals(javawExe, GameProcessLauncher.preferJavawSibling(javaExe));
+        }
+    }
+
+    @Test
+    void testEvaluateUpdateCheckStates(@TempDir Path tempDir) throws Exception{
+        LauncherConfig cfg = new LauncherConfig();
+        cfg.mode = "standalone";
+        cfg.githubRepo = "SenseMade/MindustryS";
+        cfg.installedTag = "v1.0.0";
+
+        Map<String, String> assets = new LinkedHashMap<String, String>();
+        assets.put("Mindustry.jar", "https://example.invalid/Mindustry.jar");
+        UpdateManager.ReleaseInfo newer = new UpdateManager.ReleaseInfo("v1.1.0", assets);
+        UpdateManager.ReleaseInfo same = new UpdateManager.ReleaseInfo("v1.0.0", assets);
+
+        // Newer release available -> UPDATE_AVAILABLE
+        UpdateManager.UpdateCheckResult rNew = UpdateManager.evaluateUpdateCheck(cfg, tempDir, newer);
+        assertEquals(UpdateManager.UpdateCheckResult.State.UPDATE_AVAILABLE, rNew.state());
+        assertEquals("v1.1.0", rNew.latestTag());
+
+        // Same tag but JAR not cached locally yet -> still UPDATE_AVAILABLE
+        UpdateManager.UpdateCheckResult rMissingJar = UpdateManager.evaluateUpdateCheck(cfg, tempDir, same);
+        assertEquals(UpdateManager.UpdateCheckResult.State.UPDATE_AVAILABLE, rMissingJar.state());
+
+        // Same tag AND JAR cached -> UP_TO_DATE
+        Files.write(tempDir.resolve("Mindustry.jar"), "cached".getBytes(StandardCharsets.UTF_8));
+        UpdateManager.UpdateCheckResult rCurrent = UpdateManager.evaluateUpdateCheck(cfg, tempDir, same);
+        assertEquals(UpdateManager.UpdateCheckResult.State.UP_TO_DATE, rCurrent.state());
+        assertEquals("v1.0.0", rCurrent.latestTag());
+
+        // Blank repo -> NO_REPO without hitting network
+        cfg.githubRepo = "";
+        assertEquals(UpdateManager.UpdateCheckResult.State.NO_REPO, UpdateManager.checkForUpdate(cfg, tempDir).state());
+    }
 }

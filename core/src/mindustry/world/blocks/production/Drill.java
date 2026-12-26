@@ -349,6 +349,46 @@ public class Drill extends Block{
             float s = 0.3f;
             float ts = 0.6f;
 
+            if(getClass() == DrillBuild.class && minfo.mod == null && renderer != null && renderer.instanced.isBlockLayerActive(Layer.block)){
+                boolean needRim = drawRim && warmup > 0.001f;
+                boolean needItem = dominantItem != null && drawMineItem;
+                int afterSlots = (drawSpinSprite ? 2 : 1) + 1 + (needItem ? 1 : 0);
+                boolean regionsOk = region != null && region.texture != null
+                    && rotatorRegion != null && rotatorRegion.texture != null
+                    && topRegion != null && topRegion.texture != null
+                    && (!needRim || (rimRegion != null && rimRegion.texture != null))
+                    && (!needItem || (itemRegion != null && itemRegion.texture != null));
+                if(regionsOk
+                    && renderer.instanced.canAcceptBlockBase(1)
+                    && (!needRim || renderer.instanced.canAcceptBlockAfterCracksAdditive(1))
+                    && renderer.instanced.canAcceptBlockAfterCracks(afterSlots)){
+                    renderer.instanced.addBlockBase(region, x, y);
+                    if(damaged()){
+                        Draw.z(Layer.blockCracks);
+                        drawDefaultCracks();
+                        Draw.z(Layer.block);
+                    }
+                    if(needRim){
+                        float rimAlpha = warmup * ts * (1f - s + Mathf.absin(Time.time, 3f, s));
+                        if(rimAlpha >= 1f / 255f){
+                            renderer.instanced.addBlockAfterCracksAdditive(rimRegion, x, y, 0f, heatColor.r, heatColor.g, heatColor.b, rimAlpha);
+                        }
+                    }
+                    float rot = timeDrilled * rotateSpeed;
+                    if(drawSpinSprite){
+                        renderer.instanced.addBlockAfterCracksSpin(rotatorRegion, x, y, rot, 1f, 1f, 1f, 1f);
+                    }else{
+                        renderer.instanced.addBlockAfterCracks(rotatorRegion, x, y, rot, 1f, 1f, 1f, 1f);
+                    }
+                    renderer.instanced.addBlockAfterCracks(topRegion, x, y, 0f, 1f, 1f, 1f, 1f);
+                    if(needItem){
+                        Color ic = dominantItem.color;
+                        renderer.instanced.addBlockAfterCracks(itemRegion, x, y, 0f, ic.r, ic.g, ic.b, ic.a);
+                    }
+                    return;
+                }
+            }
+
             Draw.rect(region, x, y);
             Draw.z(Layer.blockCracks);
             drawDefaultCracks();

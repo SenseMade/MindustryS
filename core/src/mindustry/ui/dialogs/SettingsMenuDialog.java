@@ -428,7 +428,6 @@ public class SettingsMenuDialog extends BaseDialog{
 
         if(!mobile){
             game.checkPref("backgroundpause", true);
-            game.checkPref("qol.flashtaskbaronend", true, b -> ForkQoL.flashTaskbarOnEnd = b);
             game.checkPref("buildautopause", false);
             game.checkPref("distinctcontrolgroups", true);
         }
@@ -542,7 +541,7 @@ public class SettingsMenuDialog extends BaseDialog{
         settings.defaults("qol.minimapquality", ForkQoL.MINIMAP_DETAILED_SPRITES);
         ForkQoL.minimapQuality = arc.math.Mathf.clamp(settings.getInt("qol.minimapquality", ForkQoL.MINIMAP_DETAILED_SPRITES), ForkQoL.MINIMAP_VANILLA, ForkQoL.MINIMAP_DETAILED_SPRITES);
         graphics.pref(new SettingsTable.Setting("qol.minimapquality"){
-            final String[] labels = {"Vanilla", "Block Colors", "Detailed Sprites"};
+            final String[] keys = {"@setting.qol.minimapquality.vanilla", "@setting.qol.minimapquality.blockcolors", "@setting.qol.minimapquality.sprites"};
 
             @Override
             public void add(SettingsTable t){
@@ -554,9 +553,9 @@ public class SettingsMenuDialog extends BaseDialog{
 
                 Table btns = new Table();
                 btns.left();
-                for(int i = 0; i < labels.length; i++){
+                for(int i = 0; i < keys.length; i++){
                     final int mode = i;
-                    TextButton btn = btns.button(labels[i], Styles.togglet, () -> {
+                    TextButton btn = btns.button(keys[i], Styles.togglet, () -> {
                         settings.put(name, mode);
                         ForkQoL.minimapQuality = mode;
                         if(renderer != null && renderer.minimap != null){
@@ -614,42 +613,6 @@ public class SettingsMenuDialog extends BaseDialog{
         graphics.checkPref("skipcoreanimation", false);
         graphics.checkPref("hidedisplays", false);
         graphics.checkPref("logiclocalization", true);
-        graphics.checkPref("multicore", true, b -> MultiCoreConfig.enabled = b);
-        graphics.checkPref("gpuinstancing", true, b -> MultiCoreConfig.gpuInstancing = b);
-
-        if(!Core.settings.has("effectdedupmode") && Core.settings.has("effectdedup")){
-            Core.settings.put("effectdedupmode", Core.settings.getBool("effectdedup", true) ? MultiCoreConfig.DEDUP_DYNAMIC : MultiCoreConfig.DEDUP_OFF);
-        }
-        settings.defaults("effectdedupmode", MultiCoreConfig.DEDUP_DYNAMIC);
-        MultiCoreConfig.setEffectDedupMode(Core.settings.getInt("effectdedupmode", MultiCoreConfig.DEDUP_DYNAMIC));
-        graphics.pref(new SettingsTable.Setting("effectdedupmode"){
-            final String[] labels = {"Off", "Conservative", "Balanced", "Aggressive", "Dynamic"};
-
-            @Override
-            public void add(SettingsTable t){
-                MultiCoreConfig.setEffectDedupMode(settings.getInt(name, MultiCoreConfig.DEDUP_DYNAMIC));
-
-                Table row = new Table();
-                row.left();
-                row.add(title, Styles.outlineLabel).left().padRight(12f);
-
-                Table btns = new Table();
-                btns.left();
-                for(int i = 0; i < labels.length; i++){
-                    final int mode = i;
-                    TextButton btn = btns.button(labels[i], Styles.togglet, () -> {
-                        settings.put(name, mode);
-                        MultiCoreConfig.setEffectDedupMode(mode);
-                    }).height(36f).minWidth(80f).padRight(4f).get();
-                    btn.getLabel().setFontScale(0.88f);
-                    btn.update(() -> btn.setChecked(MultiCoreConfig.effectDedupMode == mode));
-                }
-
-                row.add(btns).left();
-                addDesc(t.add(row).minWidth(Math.min(500f, Core.graphics.getWidth() / 1.2f / Scl.scl(1f))).left().padTop(7f).get());
-                t.row();
-            }
-        });
 
         if(OS.isMac){
             graphics.checkPref("macnotch", false);
@@ -672,8 +635,13 @@ public class SettingsMenuDialog extends BaseDialog{
             if(!b) mindustry.graphics.RenderProfiler.reset();
         });
 
+        if(!Core.settings.has("effectdedupmode") && Core.settings.has("effectdedup")){
+            Core.settings.put("effectdedupmode", Core.settings.getBool("effectdedup", true) ? MultiCoreConfig.DEDUP_DYNAMIC : MultiCoreConfig.DEDUP_OFF);
+        }
+        settings.defaults("multicore", true, "gpuinstancing", true, "effectdedupmode", MultiCoreConfig.DEDUP_DYNAMIC);
         MultiCoreConfig.enabled = Core.settings.getBool("multicore", true);
         MultiCoreConfig.gpuInstancing = Core.settings.getBool("gpuinstancing", true);
+        MultiCoreConfig.setEffectDedupMode(Core.settings.getInt("effectdedupmode", MultiCoreConfig.DEDUP_DYNAMIC));
         MultiCoreConfig.profileBuildings = Core.settings.getBool("profilebuildings", false);
         MultiCoreConfig.profileRender = Core.settings.getBool("profilerender", false);
 
@@ -690,7 +658,45 @@ public class SettingsMenuDialog extends BaseDialog{
                 }
             });
 
-            addQoLSection(table, "Camera");
+            addQoLSection(table, "@setting.qol.section.performance");
+            table.checkPref("multicore", true, b -> MultiCoreConfig.enabled = b);
+            table.checkPref("gpuinstancing", true, b -> MultiCoreConfig.gpuInstancing = b);
+            table.pref(new SettingsTable.Setting("effectdedupmode"){
+                final String[] keys = {
+                    "@setting.effectdedupmode.off",
+                    "@setting.effectdedupmode.conservative",
+                    "@setting.effectdedupmode.balanced",
+                    "@setting.effectdedupmode.aggressive",
+                    "@setting.effectdedupmode.dynamic"
+                };
+
+                @Override
+                public void add(SettingsTable t){
+                    MultiCoreConfig.setEffectDedupMode(settings.getInt(name, MultiCoreConfig.DEDUP_DYNAMIC));
+
+                    Table row = new Table();
+                    row.left();
+                    row.add(title, Styles.outlineLabel).left().padRight(12f);
+
+                    Table btns = new Table();
+                    btns.left();
+                    for(int i = 0; i < keys.length; i++){
+                        final int mode = i;
+                        TextButton btn = btns.button(keys[i], Styles.togglet, () -> {
+                            settings.put(name, mode);
+                            MultiCoreConfig.setEffectDedupMode(mode);
+                        }).height(36f).minWidth(80f).padRight(4f).get();
+                        btn.getLabel().setFontScale(0.88f);
+                        btn.update(() -> btn.setChecked(MultiCoreConfig.effectDedupMode == mode));
+                    }
+
+                    row.add(btns).left();
+                    addDesc(t.add(row).minWidth(Math.min(500f, Core.graphics.getWidth() / 1.2f / Scl.scl(1f))).left().padTop(7f).get());
+                    t.row();
+                }
+            });
+
+            addQoLSection(table, "@setting.qol.section.camera");
             table.sliderPref("qol.minzoompct", 100, 20, 200, 10, i -> {
                 ForkQoL.minZoomMult = i / 100f;
                 return i + "%";
@@ -700,17 +706,21 @@ public class SettingsMenuDialog extends BaseDialog{
                 return i + "%";
             });
 
-            addQoLSection(table, "World Overlays");
+            addQoLSection(table, "@setting.qol.section.overlays");
             table.checkPref("qol.unitbars", true, b -> ForkQoL.unitBars = b);
             table.checkPref("qol.unitstatustimers", true, b -> ForkQoL.unitStatusTimers = b);
             table.checkPref("qol.unititemcounts", true, b -> ForkQoL.unitItemCounts = b);
             table.checkPref("qol.turretranges", false, b -> ForkQoL.turretRanges = b);
             table.checkPref("qol.enemyturretranges", true, b -> ForkQoL.enemyTurretRanges = b);
+            table.sliderPref("qol.rangeopacity", 80, 10, 100, 5, i -> {
+                ForkQoL.rangeOpacity = i / 100f;
+                return i + "%";
+            });
             table.checkPref("qol.placeitemranges", true, b -> ForkQoL.placeItemRanges = b);
             table.checkPref("qol.enemyhoverinfo", true, b -> ForkQoL.enemyHoverInfo = b);
             table.checkPref("qol.buildprogress", true, b -> ForkQoL.buildProgress = b);
 
-            addQoLSection(table, "Combat & Logic");
+            addQoLSection(table, "@setting.qol.section.combatlogic");
             table.checkPref("qol.logiclinks", true, b -> ForkQoL.logicLinks = b);
             table.sliderPref("qol.logicvarmaxrows", 12, 0, 40, 1, i -> {
                 ForkQoL.logicVarMaxRows = i;
@@ -723,10 +733,10 @@ public class SettingsMenuDialog extends BaseDialog{
             table.checkPref("qol.damagepopup", true, b -> ForkQoL.damagePopup = b);
             table.sliderPref("qol.damagepopupmin", 10, 1, 100, 5, i -> {
                 ForkQoL.damagePopupMin = i;
-                return i + " dmg";
+                return Core.bundle.format("setting.qol.value.dmg", i);
             });
 
-            addQoLSection(table, "HUD");
+            addQoLSection(table, "@setting.qol.section.hud");
             table.checkPref("qol.leftsidebar", true, b -> {
                 ForkQoL.leftSidebar = b;
                 if(!b && ui != null && ui.sidebarfrag != null){
@@ -745,13 +755,13 @@ public class SettingsMenuDialog extends BaseDialog{
             });
             table.sliderPref("qol.poweralertwarnsec", 60, 0, ForkQoL.POWER_ALERT_ALWAYS, 10, i -> {
                 ForkQoL.powerAlertWarnSec = i;
-                if(i <= 0) return "Down Only";
-                if(i >= ForkQoL.POWER_ALERT_ALWAYS) return "Always";
+                if(i <= 0) return Core.bundle.get("setting.qol.value.downonly", "Down Only");
+                if(i >= ForkQoL.POWER_ALERT_ALWAYS) return Core.bundle.get("setting.qol.value.always", "Always");
                 return i >= 60 ? (i / 60) + "m" + (i % 60 > 0 ? " " + (i % 60) + "s" : "") : i + "s";
             });
             table.sliderPref("qol.alerthistorymin", 5, 1, ForkQoL.ALERT_HISTORY_FOREVER, 1, i -> {
                 ForkQoL.alertHistoryMin = i;
-                return i >= ForkQoL.ALERT_HISTORY_FOREVER ? "Forever" : i + "m";
+                return i >= ForkQoL.ALERT_HISTORY_FOREVER ? Core.bundle.get("setting.qol.value.forever", "Forever") : i + "m";
             });
             table.checkPref("qol.coreitemrates", true, b -> ForkQoL.coreItemRates = b);
             table.checkPref("qol.coreitemshowzero", true, b -> ForkQoL.coreItemShowZero = b);
@@ -766,7 +776,7 @@ public class SettingsMenuDialog extends BaseDialog{
             table.checkPref("qol.buildinghealthbarnumbers", true, b -> ForkQoL.buildingHealthBarNumbers = b);
             table.checkPref("qol.unititembar", true, b -> ForkQoL.unitItemBar = b);
 
-            addQoLSection(table, "Snapshots & Rewind");
+            addQoLSection(table, "@setting.qol.section.snapshots");
             table.checkPref("qol.autosnapshots", true, b -> ForkQoL.autoSnapshots = b);
             table.sliderPref("qol.snapshotintervalmin", 3, 1, 15, 1, i -> {
                 ForkQoL.snapshotIntervalMin = i;
@@ -778,11 +788,15 @@ public class SettingsMenuDialog extends BaseDialog{
             });
             table.sliderPref("qol.snapshotretentiondays", 14, 1, ForkQoL.SNAPSHOT_RETENTION_NEVER, 1, i -> {
                 ForkQoL.snapshotRetentionDays = i;
-                return i >= ForkQoL.SNAPSHOT_RETENTION_NEVER ? "Never" : i + (i == 1 ? " day" : " days");
+                if(i >= ForkQoL.SNAPSHOT_RETENTION_NEVER) return Core.bundle.get("setting.qol.value.never", "Never");
+                return Core.bundle.format(i == 1 ? "setting.qol.value.day" : "setting.qol.value.days", i);
             });
             table.checkPref("qol.gameoverforcedpause", true, b -> ForkQoL.gameOverForcedPause = b);
+            if(!mobile){
+                table.checkPref("qol.flashtaskbaronend", true, b -> ForkQoL.flashTaskbarOnEnd = b);
+            }
 
-            addQoLSection(table, "Chat Translation");
+            addQoLSection(table, "@setting.qol.section.chattranslate");
             table.checkPref("qol.chatautotranslate", false, b -> ForkQoL.chatAutoTranslate = b);
             table.checkPref("qol.chattranslateglossary", true, b -> ForkQoL.chatTranslateGlossary = b);
             table.pref(new SettingsTable.Setting("qol.chattranslatetarget"){
@@ -792,7 +806,7 @@ public class SettingsMenuDialog extends BaseDialog{
                     row.left();
                     row.add(title, Styles.outlineLabel).left().padRight(12f);
                     TextButton btn = row.button("", Styles.flatt, () -> {
-                        BaseDialog dialog = new BaseDialog("Target Translation Language");
+                        BaseDialog dialog = new BaseDialog("@setting.qol.chattranslatetarget.title");
                         Table list = new Table();
                         list.margin(8f);
                         ScrollPane pane = new ScrollPane(list);
@@ -835,7 +849,7 @@ public class SettingsMenuDialog extends BaseDialog{
                     row.left();
                     row.add(title, Styles.outlineLabel).left().padRight(12f);
                     TextButton btn = row.button("", Styles.flatt, () -> {
-                        BaseDialog dialog = new BaseDialog("Skip Languages (Auto-Translate)");
+                        BaseDialog dialog = new BaseDialog("@setting.qol.chattranslateskiplangs.title");
                         dialog.cont.add("[lightgray]Languages selected below will not be auto-translated.\nManual click-to-translate always works.[]").wrap().width(360f).padBottom(8f).row();
                         dialog.cont.button("Clear All", Icon.trash, Styles.flatt, () -> {
                             ForkQoL.saveChatTranslateSkipLangs(new Seq<>());
@@ -896,7 +910,7 @@ public class SettingsMenuDialog extends BaseDialog{
                     row.add(field).width(240f).left();
                     addDesc(t.add(row).minWidth(Math.min(500f, Core.graphics.getWidth() / 1.2f / Scl.scl(1f))).left().padTop(7f).get());
                     t.row();
-                    t.add("[lightgray]Powered by MyMemory (mymemory.translated.net). Translated text and any optional email are sent to MyMemory under their Terms & Conditions (5,000 chars/day anonymous; 50,000/day with a valid contact email).[]", Styles.smallLabel)
+                    t.add("@setting.qol.chattranslate.disclaimer", Styles.smallLabel)
                         .wrap().width(Math.min(500f, Core.graphics.getWidth() / 1.2f / Scl.scl(1f))).left().padTop(4f).padBottom(4f);
                     t.row();
                 }
@@ -905,7 +919,7 @@ public class SettingsMenuDialog extends BaseDialog{
             table.pref(new SettingsTable.Setting(null){
                 @Override
                 public void add(SettingsTable t){
-                    t.button("Reset to Vanilla Defaults", Icon.refresh, Styles.flatt, () -> {
+                    t.button("@setting.qol.reset", Icon.refresh, Styles.flatt, () -> {
                         ForkQoL.resetDefaults();
                         if(ui != null && ui.sidebarfrag != null){
                             ui.sidebarfrag.onDisabled();
@@ -916,9 +930,17 @@ public class SettingsMenuDialog extends BaseDialog{
                         if(renderer != null && renderer.blocks != null && world != null && world.tiles != null && !state.isMenu()){
                             renderer.blocks.reload();
                         }
-                        if(ui != null) ui.showInfoFade("Restored MindustryS settings to vanilla defaults.");
+                        if(ui != null) ui.showInfoFade("@setting.qol.reset.done");
                     }).width(260f).height(46f).padTop(12f).padBottom(6f);
                     t.row();
+                }
+            });
+
+            addQoLSection(table, "@setting.qol.section.iconstudio");
+            table.pref(new SettingsTable.Setting(null){
+                @Override
+                public void add(SettingsTable t){
+                    MindustrySBranding.buildInlineStudio(t);
                 }
             });
         });

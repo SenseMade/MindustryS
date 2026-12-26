@@ -1171,7 +1171,7 @@ abstract class BuildingComp implements Posc, Teamc, Healthc, Buildingc, Timerc, 
     /** Called when anything adjacent to this building is placed/removed, including itself. */
     public void onProximityUpdate(){
         noSleep();
-        if(block.parallelGroup == 3 && isAdded() && logic != null){
+        if(block.parallelGroup == mindustry.async.ParallelBuildingUpdater.GROUP_UNLOADER && isAdded() && logic != null){
             logic.onBuildingProximityChanged(self());
         }
     }

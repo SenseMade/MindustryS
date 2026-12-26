@@ -765,6 +765,24 @@ public class DesktopLauncher extends ClientLauncher{
         }
     }
 
+    @Override
+    public void setWindowIcon(arc.graphics.Pixmap icon){
+        if(icon == null) return;
+        if(Core.app instanceof SdlApplication sdl){
+            long window = sdl.getWindow();
+            if(window != 0L){
+                try{
+                    long surface = SDL.SDL_CreateRGBSurfaceFrom(icon.pixels, icon.width, icon.height);
+                    if(surface != 0L){
+                        SDL.SDL_SetWindowIcon(window, surface);
+                        SDL.SDL_FreeSurface(surface);
+                    }
+                }catch(Throwable ignored){
+                }
+            }
+        }
+    }
+
     private static void message(String message){
         SDL.SDL_ShowSimpleMessageBox(SDL.SDL_MESSAGEBOX_ERROR, "oh no", message);
     }

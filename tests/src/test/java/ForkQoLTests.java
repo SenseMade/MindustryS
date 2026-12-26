@@ -2295,7 +2295,7 @@ public class ForkQoLTests{
         assertTrue(SidebarAlerts.isHighValueBlock(Blocks.coreShard));
         assertTrue(SidebarAlerts.isHighValueBlock(Blocks.spectre));
 
-        // 4. Core item empty tracking with seenCoreItems & dismiss hysteresis (coreItemFull removed)
+        // 4. Core item empty tracking: one-time discrete event on >0 -> 0 edge, no combining
         mindustry.world.modules.ItemModule coreItems = new mindustry.world.modules.ItemModule();
         coreItems.set(Items.copper, 4000);
         coreItems.set(Items.lead, 500);
@@ -2304,36 +2304,35 @@ public class ForkQoLTests{
         assertEquals(3, alerts.activeCount());
         assertFalse(alerts.entries.contains(e -> e.kind == SidebarAlerts.AlertKind.coreItemEmpty));
 
-        // Lead drops to 0 -> triggers coreItemEmpty (no flash on initial appearance)
+        // Lead drops to 0 -> triggers one-time discrete coreItemEmpty (no flash, non-persistent, natural icon spacing)
         coreItems.set(Items.lead, 0);
         alerts.updateCoreItemsState(coreItems, 80f, 80f);
         SidebarAlerts.AlertEntry emptyEntry = alerts.entries.find(e -> e.kind == SidebarAlerts.AlertKind.coreItemEmpty);
         assertNotNull(emptyEntry);
+        assertFalse(emptyEntry.persistentState);
+        assertFalse(emptyEntry.equalWidthIcons);
         assertEquals("Empty", emptyEntry.title);
         assertTrue(emptyEntry.items.contains(Items.lead));
         assertEquals(0L, emptyEntry.flashMillis);
 
-        // Repeating same empty set does NOT flash
+        // Repeating same empty set does NOT emit another alert or flash
         alerts.updateCoreItemsState(coreItems, 80f, 80f);
+        assertEquals(4, alerts.activeCount());
         assertEquals(0L, emptyEntry.flashMillis);
 
-        // Copper also drops to 0 -> flashes because a new empty item appeared
+        // Copper also drops to 0 -> refreshes the SAME Core Empty row in-place with flash (CombineMode.always)
         coreItems.set(Items.copper, 0);
         alerts.updateCoreItemsState(coreItems, 80f, 80f);
+        assertEquals(4, alerts.activeCount());
+        assertTrue(emptyEntry.items.contains(Items.copper));
         assertTrue(emptyEntry.flashMillis > 0L);
 
-        // Dismiss empty alert; same empty signature stays dismissed until it changes
-        int emptyId = alerts.entries.find(e -> e.kind == SidebarAlerts.AlertKind.coreItemEmpty).id;
+        // Dismiss empty alert; staying at 0 does not re-emit
+        int emptyId = emptyEntry.id;
         alerts.dismiss(emptyId);
-        assertFalse(alerts.entries.contains(e -> e.kind == SidebarAlerts.AlertKind.coreItemEmpty));
+        assertEquals(3, alerts.activeCount());
         alerts.updateCoreItemsState(coreItems, 80f, 80f);
-        assertFalse(alerts.entries.contains(e -> e.kind == SidebarAlerts.AlertKind.coreItemEmpty));
-
-        // Lead recovers -> empty cleared
-        coreItems.set(Items.lead, 100);
-        coreItems.set(Items.copper, 2000);
-        alerts.updateCoreItemsState(coreItems, 80f, 80f);
-        assertFalse(alerts.entries.contains(e -> e.kind == SidebarAlerts.AlertKind.coreItemEmpty));
+        assertEquals(3, alerts.activeCount());
 
         // Clear all dismissible alerts
         alerts.clearDismissible();
@@ -2495,6 +2494,30 @@ public class ForkQoLTests{
 
         sidebar.removeServerOverlay("hud1");
         assertEquals(0, sidebar.getServerOverlays().size);
+
+        // Periodic 1.0s refresh jitter within grace period must NOT blink out or swap sibling order
+        sidebar.putServerOverlay("First card", "slotA", 1.0f, Align.topLeft, 100, 8, 0, 0);
+        sidebar.putServerOverlay("Second card", "slotB", 5.0f, Align.topLeft, 100, 8, 0, 0);
+        assertEquals("slotA", sidebar.getServerOverlays().get(0).id);
+        assertEquals("slotB", sidebar.getServerOverlays().get(1).id);
+
+        // Packet arrives 200ms late (1.2s elapsed for a 1.0s popup): still present during grace window
+        sidebar.tickServerOverlays(1.2f);
+        assertEquals(2, sidebar.getServerOverlays().size);
+        assertEquals("slotA", sidebar.getServerOverlays().get(0).id);
+        sidebar.putServerOverlay("First card v2", "slotA", 1.0f, Align.topLeft, 100, 8, 0, 0);
+        assertEquals(2, sidebar.getServerOverlays().size);
+        assertEquals("First card v2", sidebar.getServerOverlays().get(0).text);
+        assertEquals("slotA", sidebar.getServerOverlays().get(0).id);
+
+        // Even if slotA genuinely expires past grace and later returns, it restores its original vertical slot
+        sidebar.tickServerOverlays(1.0f + LeftSidebarFragment.ServerOverlayEntry.REFRESH_GRACE_SEC + 0.1f);
+        assertEquals(1, sidebar.getServerOverlays().size);
+        assertEquals("slotB", sidebar.getServerOverlays().get(0).id);
+        sidebar.putServerOverlay("First card returned", "slotA", 2.0f, Align.topLeft, 100, 8, 0, 0);
+        assertEquals(2, sidebar.getServerOverlays().size);
+        assertEquals("slotA", sidebar.getServerOverlays().get(0).id);
+        assertEquals("slotB", sidebar.getServerOverlays().get(1).id);
     }
 
     @Test
@@ -2586,12 +2609,8 @@ public class ForkQoLTests{
         assertFalse(sidebar.alerts.hasVisibleCollapsed());
         assertEquals(6, sidebar.buildMergedFeedChronological().size); // only Chat 3..8 remain on collapsed HUD
 
-        // Persistent alerts (e.g. coreItemEmpty) stay visible on the collapsed HUD even after 30s
-        mindustry.world.modules.ItemModule emptyTest = new mindustry.world.modules.ItemModule();
-        emptyTest.set(Items.copper, 10);
-        sidebar.alerts.updateCoreItemsState(emptyTest, 0f, 0f);
-        emptyTest.set(Items.copper, 0);
-        sidebar.alerts.updateCoreItemsState(emptyTest, 0f, 0f);
+        // Persistent alerts (e.g. powerDeficit) stay visible on the collapsed HUD even after 30s
+        sidebar.alerts.updatePowerClusters(Seq.with(new SidebarAlerts.PowerNetworkSample(2000f, 500f, 30f, false, false, 64f, 64f, null)), 2000f);
         sidebar.alerts.tickCollapsedEventAlerts(30f);
         assertTrue(sidebar.alerts.hasVisibleCollapsed());
         assertEquals(7, sidebar.buildMergedFeedChronological().size);
@@ -2601,12 +2620,12 @@ public class ForkQoLTests{
         assertEquals(8, sidebar.buildMergedFeedChronological().size);
 
         // History retention pruning: old one-time alerts are pruned past retentionMinutes, persistent stays, Forever keeps all
-        long now = Time.millis() + 10L * 60_000L;
+        long now = sidebar.alerts.clock.simNowMs() + 10L * 60_000L;
         sidebar.alerts.pruneExpiredHistory(now, ForkQoL.ALERT_HISTORY_FOREVER);
         assertEquals(2, sidebar.alerts.activeCount());
         sidebar.alerts.pruneExpiredHistory(now, 5);
         assertEquals(1, sidebar.alerts.activeCount());
-        assertEquals(SidebarAlerts.AlertKind.coreItemEmpty, sidebar.alerts.entries.get(0).kind);
+        assertEquals(SidebarAlerts.AlertKind.powerDeficit, sidebar.alerts.entries.get(0).kind);
     }
 
     @Test
@@ -4662,5 +4681,658 @@ public class ForkQoLTests{
         nearbyAlerts.entries.first().updatedMillis -= SidebarAlerts.NEARBY_COMBINE_WINDOW_MS + 1000L;
         nearbyAlerts.recordCustomEventAlert("r.nearwin", SidebarAlerts.Severity.warning, "Hit", "3", null, true, 32f, 0f, WatcherRules.CombineMode.nearby, 10f, null);
         assertEquals(2, nearbyAlerts.entries.size);
+    }
+
+    @Test
+    void testRangeViewerControllerHoldTapResizeSpinAndGeometry(){
+        var ctrl = new mindustry.graphics.RangeViewerOverlay.Controller();
+        assertFalse(ctrl.isActive());
+        assertFalse(ctrl.isHolding());
+        assertEquals(mindustry.graphics.RangeViewerOverlay.DEFAULT_RADIUS_TILES, ctrl.probeRadiusTiles(), 1e-4f);
+
+        // 1. OFF -> tap (no scroll) => turns ON and stays ON after release
+        assertFalse(ctrl.update(true, 0f, 0.25f, false));
+        assertTrue(ctrl.isActive());
+        assertTrue(ctrl.isHolding());
+        float spinAfterHold = ctrl.dashSpinDeg();
+        assertTrue(spinAfterHold > 2f && spinAfterHold < 8f, "Dashed indicator must spin slowly while key is held");
+        assertFalse(ctrl.update(false, 0f, 0.25f, false));
+        assertTrue(ctrl.isActive(), "Tap from OFF must leave Range Viewer ON");
+        assertFalse(ctrl.isHolding());
+        // Not held => dash spin stays stationary
+        assertFalse(ctrl.update(false, 0f, 0.5f, false));
+        assertEquals(spinAfterHold, ctrl.dashSpinDeg(), 1e-4f);
+
+        // 2. ON -> hold + scroll => resizes probe and STAYS ON on release!
+        float beforeRad = ctrl.probeRadiusTiles();
+        assertTrue(ctrl.update(true, 1f, 0.1f, false));
+        assertTrue(ctrl.probeRadiusTiles() > beforeRad);
+        assertTrue(ctrl.wasResizedDuringHold());
+        assertFalse(ctrl.update(false, 0f, 0.1f, false));
+        assertTrue(ctrl.isActive(), "Releasing after resizing while ON must NOT toggle OFF");
+
+        // 3. ON -> hold without scrolling => toggles OFF on release
+        assertFalse(ctrl.update(true, 0f, 0.1f, false));
+        assertTrue(ctrl.isActive());
+        assertFalse(ctrl.update(false, 0f, 0.1f, false));
+        assertFalse(ctrl.isActive(), "Tap without resizing while ON must toggle OFF");
+
+        // 4. OFF -> hold + scroll => turns ON immediately, resizes, stays ON on release
+        float r0 = ctrl.probeRadiusTiles();
+        assertTrue(ctrl.update(true, -1f, 0.1f, false));
+        assertTrue(ctrl.isActive());
+        assertTrue(ctrl.probeRadiusTiles() < r0);
+        assertFalse(ctrl.update(false, 0f, 0.1f, false));
+        assertTrue(ctrl.isActive());
+
+        // 5. Input blocked (dialog/chat) while holding cancels hold without toggling OFF
+        assertFalse(ctrl.update(true, 0f, 0.1f, false));
+        assertTrue(ctrl.isHolding());
+        assertFalse(ctrl.update(true, 0f, 0.1f, true));
+        assertFalse(ctrl.isHolding());
+        assertTrue(ctrl.isActive());
+
+        // 6. Probe circle hit geometry (normal range, probe radius, minRange deadzone)
+        assertTrue(mindustry.graphics.RangeViewerOverlay.canHitProbeCircle(0f, 0f, 100f, 0f, 120f, 0f, 25f));
+        assertFalse(mindustry.graphics.RangeViewerOverlay.canHitProbeCircle(0f, 0f, 100f, 0f, 130f, 0f, 25f));
+        // Completely inside minRange deadzone -> cannot hit
+        assertFalse(mindustry.graphics.RangeViewerOverlay.canHitProbeCircle(0f, 0f, 200f, 80f, 20f, 0f, 40f));
+        // Probe circle overlaps outer edge of minRange -> CAN hit
+        assertTrue(mindustry.graphics.RangeViewerOverlay.canHitProbeCircle(0f, 0f, 200f, 80f, 50f, 0f, 40f));
+
+        // 7. Dashed line starts on probe circle edge when threat is outside
+        arc.math.geom.Vec2 edge = mindustry.graphics.RangeViewerOverlay.computeEdgeStartPoint(100f, 100f, 40f, 300f, 100f, new arc.math.geom.Vec2());
+        assertEquals(140f, edge.x, 1e-3f);
+        assertEquals(100f, edge.y, 1e-3f);
+
+        // Threat inside probe circle falls back cleanly to cursor center
+        arc.math.geom.Vec2 inside = mindustry.graphics.RangeViewerOverlay.computeEdgeStartPoint(100f, 100f, 40f, 115f, 100f, new arc.math.geom.Vec2());
+        assertEquals(100f, inside.x, 1e-3f);
+        assertEquals(100f, inside.y, 1e-3f);
+
+        // Off-screen ray clipping stays within padded camera bounds
+        arc.math.geom.Rect cam = new arc.math.geom.Rect(0f, 0f, 200f, 100f);
+        arc.math.geom.Vec2 clipped = mindustry.graphics.RangeViewerOverlay.clipRayToRect(100f, 50f, 500f, 50f, cam, 10f, new arc.math.geom.Vec2());
+        assertEquals(190f, clipped.x, 1e-3f);
+        assertEquals(50f, clipped.y, 1e-3f);
+
+        // 8. Shared Range Overlay Opacity setting sync & clamping [10%, 100%]
+        int prevOp = Core.settings.getInt("qol.rangeopacity", 80);
+        try{
+            Core.settings.put("qol.rangeopacity", 45);
+            ForkQoL.syncFromSettings();
+            assertEquals(0.45f, ForkQoL.rangeOpacity, 1e-4f);
+
+            Core.settings.put("qol.rangeopacity", 0);
+            ForkQoL.syncFromSettings();
+            assertEquals(0.10f, ForkQoL.rangeOpacity, 1e-4f);
+
+            Core.settings.put("qol.rangeopacity", 250);
+            ForkQoL.syncFromSettings();
+            assertEquals(1.00f, ForkQoL.rangeOpacity, 1e-4f);
+        }finally{
+            Core.settings.put("qol.rangeopacity", prevOp);
+            ForkQoL.syncFromSettings();
+        }
+    }
+
+    @Test
+    void testAllowCampaignBlocksRuleAndLandingPadInfiniteSupplyInCustomGame(){
+        var prevState = Vars.state.getState();
+        var prevRules = Vars.state.rules;
+        float prevDelta = arc.util.Time.delta;
+        try{
+            arc.util.Time.delta = 1f;
+            mindustry.world.Tiles tiles = Vars.world.resize(12, 12);
+            Vars.world.beginMapLoad();
+            tiles.fill();
+            for(int x = 0; x < 12; x++){
+                for(int y = 0; y < 12; y++){
+                    tiles.getn(x, y).setFloor(Blocks.stone.asFloor());
+                }
+            }
+            Vars.world.endMapLoad();
+
+            Rules rules = new Rules();
+            assertFalse(rules.allowCampaignBlocks, "allowCampaignBlocks must default to false for vanilla compatibility");
+            String defaultJson = mindustry.io.JsonIO.write(rules);
+            assertFalse(defaultJson.contains("allowCampaignBlocks"), "Default false rule should not pollute vanilla JSON");
+
+            rules.planet = Planets.serpulo;
+            rules.sector = null; // custom game (non-campaign)
+            Vars.state.rules = rules;
+            Vars.state.set(mindustry.core.GameState.State.playing);
+
+            // Disabled in custom game: campaign-only blocks hidden & landing pad not configurable by player team
+            assertFalse(mindustry.world.meta.BuildVisibility.campaignOnly.visible());
+            assertFalse(mindustry.world.meta.BuildVisibility.notLegacyLaunchPadOnly.visible());
+            assertFalse(mindustry.world.meta.BuildVisibility.legacyLaunchPadOnly.visible());
+
+            Vars.world.tile(6, 6).setBlock(Blocks.landingPad, Team.sharded, 0);
+            var pad = (mindustry.world.blocks.campaign.LandingPad.LandingPadBuild)Vars.world.tile(6, 6).build;
+            assertFalse(pad.accessible());
+
+            // Enabled via custom rule: JSON round-trip preserves true, all 4 campaign buildings visible, landing pad accessible & infinite supply!
+            rules.allowCampaignBlocks = true;
+            Rules roundTrip = mindustry.io.JsonIO.read(Rules.class, mindustry.io.JsonIO.write(rules));
+            assertTrue(roundTrip.allowCampaignBlocks);
+
+            assertTrue(mindustry.world.meta.BuildVisibility.campaignOnly.visible());
+            assertTrue(mindustry.world.meta.BuildVisibility.notLegacyLaunchPadOnly.visible());
+            assertTrue(mindustry.world.meta.BuildVisibility.legacyLaunchPadOnly.visible());
+            assertTrue(Blocks.landingPad.isVisible());
+            assertTrue(Blocks.launchPad.isVisible());
+            assertTrue(Blocks.advancedLaunchPad.isVisible());
+            assertTrue(Blocks.interplanetaryAccelerator.isVisible());
+
+            assertTrue(pad.accessible());
+            assertTrue(pad.isFake(), "LandingPad in custom game must act as infinite supply source");
+
+            // Configure item & supply water -> pod lands and delivers full itemCapacity (100) repeatedly
+            pad.configureAny(Items.titanium);
+            assertEquals(Items.titanium, pad.config);
+
+            var padBlock = (mindustry.world.blocks.campaign.LandingPad)Blocks.landingPad;
+            pad.liquids.add(padBlock.consumeLiquid, padBlock.liquidCapacity);
+            pad.updateConsumption();
+            assertTrue(pad.efficiency > 0f);
+
+            // Trigger landing + simulate arrival
+            pad.updateTile();
+            assertEquals(Items.titanium, pad.arriving, "Landing pad should initiate pod arrival automatically in custom game");
+
+            for(int step = 0; step < 200 && pad.arriving != null; step++){
+                pad.updateTile();
+            }
+            assertNull(pad.arriving);
+            assertEquals(padBlock.itemCapacity, pad.items.get(Items.titanium), "Pod landing must deliver full stack of configured item");
+
+            // Empty pad, refill water, let cooldown finish -> second pod lands automatically (infinite supply)
+            pad.items.clear();
+            pad.liquids.add(padBlock.consumeLiquid, padBlock.liquidCapacity);
+            pad.updateConsumption();
+            for(int step = 0; step < 220 && pad.arriving == null; step++){
+                pad.updateTile();
+            }
+            assertEquals(Items.titanium, pad.arriving, "Landing pad must continue receiving infinite pods after cooldown");
+
+            // PausedDialog bottom-left Rules button: always visible in solo/hosted custom games even when allowEditRules is false,
+            // while remaining hidden in campaign unless allowEditRules is explicitly enabled.
+            rules.allowEditRules = false;
+            rules.sector = null;
+            assertTrue(mindustry.ui.dialogs.PausedDialog.canShowInGameRulesButton(),
+                "Custom games should always allow editing rules in solo/hosted pause menu");
+
+            rules.sector = new Sector(Planets.serpulo, Planets.serpulo.grid.tiles[0]);
+            assertFalse(mindustry.ui.dialogs.PausedDialog.canShowInGameRulesButton(),
+                "Campaign sectors must remain protected when allowEditRules is false");
+
+            rules.allowEditRules = true;
+            assertTrue(mindustry.ui.dialogs.PausedDialog.canShowInGameRulesButton());
+        }finally{
+            arc.util.Time.delta = prevDelta;
+            Vars.state.rules = prevRules;
+            Vars.state.set(prevState);
+        }
+    }
+
+    @Test
+    void testMindustrySBrandingStudioRenderingAndUnifiedOutline(){
+        var templateFile = Core.files.internal("sprites/mindustrys-s-template.png");
+        var bakedIconFile = Core.files.internal("icons/icon.png");
+        assertTrue(templateFile.exists(), "mindustrys-s-template.png must exist in core assets");
+        assertTrue(bakedIconFile.exists(), "Baked icons/icon.png must exist in core assets");
+
+        var template = new arc.graphics.Pixmap(templateFile);
+        var bakedIcon = new arc.graphics.Pixmap(bakedIconFile);
+        try{
+            assertEquals(86, template.width);
+            assertEquals(107, template.height);
+            assertEquals(256, bakedIcon.width);
+            assertEquals(256, bakedIcon.height);
+            assertEquals(0, bakedIcon.get(4, 4) & 0xff, "Baked startup icon corners must be transparent");
+            assertEquals(255, bakedIcon.get(128, 128) & 0xff, "Baked startup icon center must be opaque");
+
+            // 1. Trimmed wire modes & defaults
+            assertArrayEquals(new String[]{"mt3", "mt2", "clean"}, mindustry.ui.MindustrySBranding.WIRE_MODES);
+            mindustry.ui.MindustrySBranding.resetDefaults();
+            assertEquals(mindustry.ui.MindustrySBranding.MATERIAL_ROLLING, mindustry.ui.MindustrySBranding.materialId);
+            assertEquals("machined", mindustry.ui.MindustrySBranding.effectiveIconMaterial(),
+                "Rolling mode must keep steady Machined Alloy taskbar icon");
+            assertEquals("mt3", mindustry.ui.MindustrySBranding.wireMode);
+            assertEquals("engraved", mindustry.ui.MindustrySBranding.wireFinish);
+            assertEquals(0xffd37f, mindustry.ui.MindustrySBranding.faceRgb);
+            assertTrue(mindustry.ui.MindustrySBranding.iconPlanar);
+
+            // 2. All 4 single-color palette recipes must preserve unified vanilla #444444 outline,
+            //    and Complementary must produce a distinct wire color from Tone-on-Tone
+            var monoPal = mindustry.ui.MindustrySBranding.computeGeneratedPalette(0x28b885, "mono");
+            var compPal = mindustry.ui.MindustrySBranding.computeGeneratedPalette(0x28b885, "comp");
+            assertNotEquals(monoPal.wire, compPal.wire, "Complementary recipe must give opposite-hue wire color");
+            for(String recipe : mindustry.ui.MindustrySBranding.RECIPE_IDS){
+                var pal = mindustry.ui.MindustrySBranding.computeGeneratedPalette(0x28b885, recipe);
+                assertEquals(mindustry.ui.MindustrySBranding.VANILLA_OUTLINE_RGB, pal.outline,
+                    "Recipe " + recipe + " must keep unified vanilla #444444 outline");
+            }
+
+            // 3. Render all 9 physical materials in Depth (86x107) and Planar (86x96) and verify unified #444444 outline
+            var pal = mindustry.ui.MindustrySBranding.computeGeneratedPalette(0xffd37f, "mono");
+            for(String matId : mindustry.ui.MindustrySBranding.RENDER_MATERIAL_IDS){
+                var depthPix = mindustry.ui.MindustrySBranding.renderEmblemPixmap(
+                    template, pal, matId, "mt3", "engraved", 0.46f, false, false);
+                var planarPix = mindustry.ui.MindustrySBranding.renderEmblemPixmap(
+                    template, pal, matId, "mt3", "engraved", 0.46f, true, false);
+                try{
+                    assertEquals(86, depthPix.width);
+                    assertEquals(107, depthPix.height);
+                    assertEquals(86, planarPix.width);
+                    assertEquals(96, planarPix.height);
+
+                    int outPixel = depthPix.get(40, 2);
+                    assertEquals(0x44, (outPixel >>> 24) & 0xff, "Unified R outline mismatch for " + matId);
+                    assertEquals(0x44, (outPixel >>> 16) & 0xff, "Unified G outline mismatch for " + matId);
+                    assertEquals(0x44, (outPixel >>> 8) & 0xff, "Unified B outline mismatch for " + matId);
+                    assertEquals(0xff, outPixel & 0xff, "Unified solid outline alpha mismatch for " + matId);
+
+                    int facePixel = depthPix.get(40, 14);
+                    if("glass".equals(matId) || "frosted".equals(matId)){
+                        assertTrue((facePixel & 0xff) > 40 && (facePixel & 0xff) < 250,
+                            "Glass material " + matId + " must remain translucent on face interior");
+                    }else{
+                        assertEquals(255, facePixel & 0xff,
+                            "Opaque material " + matId + " must have solid alpha on face interior");
+                    }
+                }finally{
+                    depthPix.dispose();
+                    planarPix.dispose();
+                }
+            }
+
+            // 4. Rolling diagonal light-sweep transition keeps #444444 outline locked and blends from -> to cleanly,
+            //    and lifted Obsidian stays well above pure pitch-black on both face and 3D shade
+            var obsPix = mindustry.ui.MindustrySBranding.renderEmblemPixmap(
+                template, pal, "obsidian", "mt3", "engraved", 0.46f, false, false);
+            var glassPix = mindustry.ui.MindustrySBranding.renderEmblemPixmap(
+                template, pal, "glass", "mt3", "engraved", 0.46f, false, false);
+            var blendPix = new arc.graphics.Pixmap(86, 107);
+            try{
+                int obsFace = obsPix.get(40, 14);
+                int obsFaceLum = (((obsFace >>> 24) & 0xff) + ((obsFace >>> 16) & 0xff) + ((obsFace >>> 8) & 0xff)) / 3;
+                assertTrue(obsFaceLum >= 50, "Lifted obsidian face must not collapse into pitch black (lum=" + obsFaceLum + ")");
+
+                int obsExt = obsPix.get(40, 92);
+                int obsExtLum = (((obsExt >>> 24) & 0xff) + ((obsExt >>> 16) & 0xff) + ((obsExt >>> 8) & 0xff)) / 3;
+                assertTrue(obsExtLum >= 40, "Lifted obsidian 3D shade must stay sculpted above pitch black (lum=" + obsExtLum + ")");
+
+                mindustry.ui.MindustrySBranding.blendDiagonalLightSweep(obsPix, glassPix, template, 0f, blendPix);
+                assertEquals(obsPix.get(40, 14), blendPix.get(40, 14), "Start of sweep must match source material");
+
+                mindustry.ui.MindustrySBranding.blendDiagonalLightSweep(obsPix, glassPix, template, 0.5f, blendPix);
+                assertEquals(0x444444ff, blendPix.get(40, 2), "Outline must stay rock-steady #444444 mid-sweep");
+
+                mindustry.ui.MindustrySBranding.blendDiagonalLightSweep(obsPix, glassPix, template, 1f, blendPix);
+                assertEquals(glassPix.get(40, 14), blendPix.get(40, 14), "End of sweep must match target material");
+            }finally{
+                obsPix.dispose();
+                glassPix.dispose();
+                blendPix.dispose();
+            }
+
+            // 5. Standalone sculpted S taskbar icon (both Planar and Depth forms) on transparent canvas
+            var planarS = mindustry.ui.MindustrySBranding.renderEmblemPixmap(
+                template, pal, "machined", "mt3", "engraved", 0.46f, true, false);
+            var depthS = mindustry.ui.MindustrySBranding.renderEmblemPixmap(
+                template, pal, "machined", "mt3", "engraved", 0.46f, false, false);
+            var composedPlanar = mindustry.ui.MindustrySBranding.composeStandaloneIconPixmap(256, planarS);
+            var composedDepth = mindustry.ui.MindustrySBranding.composeStandaloneIconPixmap(256, depthS);
+            try{
+                assertEquals(256, composedPlanar.width);
+                assertEquals(256, composedPlanar.height);
+                assertEquals(256, composedDepth.width);
+                assertEquals(256, composedDepth.height);
+                // Center bar of S (128, 128) must be solid opaque
+                assertEquals(255, composedPlanar.get(128, 128) & 0xff);
+                assertEquals(255, composedDepth.get(128, 128) & 0xff);
+                // Outer corners (4, 4) and (250, 250) must stay transparent (no background box!)
+                assertEquals(0, composedPlanar.get(4, 4) & 0xff);
+                assertEquals(0, composedPlanar.get(250, 250) & 0xff);
+                // Planar open upper-right slot (175, 82) must remain transparent!
+                assertEquals(0, composedPlanar.get(175, 82) & 0xff,
+                    "Standalone Planar S must keep its horizontal slot transparent");
+            }finally{
+                planarS.dispose();
+                depthS.dispose();
+                composedPlanar.dispose();
+                composedDepth.dispose();
+            }
+
+            String cfg = mindustry.ui.MindustrySBranding.exportConfigString();
+            assertTrue(cfg.contains("mat=rolling"));
+            assertTrue(cfg.contains("iconMat=machined"));
+            assertTrue(cfg.contains("outline=#444444"));
+        }finally{
+            template.dispose();
+            bakedIcon.dispose();
+        }
+    }
+
+    @Test
+    void testPerformanceWave1AndWave2Optimizations(){
+        // 1. TrackedSpriteBatch.isBlockBuildLayer matches exact Layer.blockBuilding and excludes ±0.001f drawRange wrappers
+        assertTrue(TrackedSpriteBatch.isBlockBuildLayer(Layer.blockBuilding));
+        assertFalse(TrackedSpriteBatch.isBlockBuildLayer(Layer.blockBuilding - 0.001f));
+        assertFalse(TrackedSpriteBatch.isBlockBuildLayer(Layer.blockBuilding + 0.001f));
+        assertFalse(TrackedSpriteBatch.isBlockBuildLayer(Layer.blockBuilding + 1f));
+
+        // 2. BlockRenderer overscan hysteresis: panning inside overscan stays covered; leaving or extreme zoom-in invalidates
+        assertTrue(BlockRenderer.isCoveredByOverscan(100f, 100f, 300f, 300f, 68f, 68f, 332f, 332f));
+        assertFalse(BlockRenderer.isCoveredByOverscan(60f, 100f, 260f, 300f, 68f, 68f, 332f, 332f));
+        assertFalse(BlockRenderer.isCoveredByOverscan(100f, 100f, 150f, 150f, 0f, 0f, 600f, 600f),
+            "Extreme zoom-in must invalidate oversized overscan cache");
+
+        // 3. MinimapRenderer 16x16 dirty-chunk origin math covers every tile cleanly across aligned, unaligned, and tiny maps
+        int[][] mapDims = {{64, 64}, {20, 37}, {10, 10}, {257, 129}};
+        for(int[] dim : mapDims){
+            int mw = dim[0], mh = dim[1];
+            int pxPerTile = 4;
+            int chunkPx = MinimapRenderer.DIRTY_CHUNK_TILES * pxPerTile;
+            int chunksX = Math.max(1, (mw + MinimapRenderer.DIRTY_CHUNK_TILES - 1) / MinimapRenderer.DIRTY_CHUNK_TILES);
+            for(int ty = 0; ty < mh; ty += Math.max(1, mh / 5)){
+                for(int tx = 0; tx < mw; tx += Math.max(1, mw / 5)){
+                    int cIdx = MinimapRenderer.dirtyChunkIndex(tx, ty, chunksX);
+                    int cx = cIdx % chunksX;
+                    int cy = cIdx / chunksX;
+                    int ox = MinimapRenderer.chunkUploadOriginX(cx, mw, pxPerTile);
+                    int oy = MinimapRenderer.chunkUploadOriginY(cy, mh, pxPerTile);
+                    int tilePx = tx * pxPerTile;
+                    int tilePy = (mh - 1 - ty) * pxPerTile;
+                    if(mw * pxPerTile >= chunkPx){
+                        assertTrue(ox >= 0 && ox + chunkPx <= mw * pxPerTile, "Chunk X out of bounds");
+                        assertTrue(tilePx >= ox && tilePx + pxPerTile <= ox + chunkPx, "Tile X not inside uploaded chunk");
+                    }else{
+                        assertEquals(0, ox);
+                    }
+                    if(mh * pxPerTile >= chunkPx){
+                        assertTrue(oy >= 0 && oy + chunkPx <= mh * pxPerTile, "Chunk Y out of bounds");
+                        assertTrue(tilePy >= oy && tilePy + pxPerTile <= oy + chunkPx, "Tile Y not inside uploaded chunk");
+                    }else{
+                        assertEquals(0, oy);
+                    }
+                }
+            }
+        }
+
+        // 4. DamagePopupRenderer caches formatted popup text on add & updates on merge
+        boolean prevHeadless = Vars.headless;
+        boolean prevPopup = ForkQoL.damagePopup;
+        float prevMin = ForkQoL.damagePopupMin;
+        try{
+            Vars.headless = false;
+            ForkQoL.damagePopup = true;
+            ForkQoL.damagePopupMin = 1f;
+            DamagePopupRenderer.clear();
+            DamagePopupRenderer.record(100f, 100f, 450f, false, Team.crux);
+            DamagePopupRenderer.drainPending();
+            assertEquals(1, DamagePopupRenderer.activeCount());
+            assertEquals("-450", DamagePopupRenderer.activeText(0));
+
+            DamagePopupRenderer.record(102f, 101f, 850f, false, Team.crux);
+            DamagePopupRenderer.drainPending();
+            assertEquals(1, DamagePopupRenderer.activeCount());
+            assertEquals("-1.3k", DamagePopupRenderer.activeText(0));
+        }finally{
+            DamagePopupRenderer.clear();
+            Vars.headless = prevHeadless;
+            ForkQoL.damagePopup = prevPopup;
+            ForkQoL.damagePopupMin = prevMin;
+        }
+
+        // 5. ParallelContext pooled SoundEntry buffers cleanly during parallel slice execution
+        final int[] count = {0};
+        mindustry.async.ParallelContext.forEachRange(400, 100, true, (slice, start, end) -> {
+            mindustry.async.ParallelContext.playSound(mindustry.gen.Sounds.none, start, end);
+            mindustry.async.ParallelContext.playSound(mindustry.gen.Sounds.none, start, end, 1f, 0.5f);
+            synchronized(count){
+                count[0]++;
+            }
+        });
+        assertTrue(count[0] >= 1);
+
+        // 7. Wave 3 DrawMulti safety guards: ImpactReactor/DrawPlasma/DrawBlurSpin/DrawWarmupRegion/DrawGlowRegion
+        var impactMulti = new mindustry.world.draw.DrawMulti(
+            new mindustry.world.draw.DrawRegion("-bottom"),
+            new mindustry.world.draw.DrawPlasma(),
+            new mindustry.world.draw.DrawDefault()
+        );
+        assertTrue(impactMulti.canUseBlockLayerInstancing(), "ImpactReactor DrawMulti must be instancing-eligible");
+
+        var crafterMulti = new mindustry.world.draw.DrawMulti(
+            new mindustry.world.draw.DrawDefault(),
+            new mindustry.world.draw.DrawBlurSpin("-rotator", 6f),
+            new mindustry.world.draw.DrawWarmupRegion(),
+            new mindustry.world.draw.DrawGlowRegion()
+        );
+        assertTrue(crafterMulti.canUseBlockLayerInstancing(), "Standard blur-spin/warmup/glow DrawMulti must be instancing-eligible");
+
+        var customLayerGlow = new mindustry.world.draw.DrawMulti(
+            new mindustry.world.draw.DrawDefault(),
+            new mindustry.world.draw.DrawGlowRegion(-1f)
+        );
+        assertFalse(customLayerGlow.canUseBlockLayerInstancing(), "Non-blockAdditive DrawGlowRegion must fall back safely");
+
+        var liquidAfterPlasma = new mindustry.world.draw.DrawMulti(
+            new mindustry.world.draw.DrawPlasma(),
+            new mindustry.world.draw.DrawLiquidTile()
+        );
+        assertFalse(liquidAfterPlasma.canUseBlockLayerInstancing(), "DrawLiquidTile after DrawPlasma must fall back safely");
+
+        // 6. DuctBuild sleeps when empty and wakes on handleStack; PowerGraph leaf removal preserves parent graph
+        try{
+            Vars.world.loadMap(Vars.maps.defaultMaps().first());
+            Vars.state.set(mindustry.core.GameState.State.playing);
+            Time.delta = 1f;
+            mindustry.world.Tile ductTile = Vars.world.tile(8, 8);
+            ductTile.setNet(Blocks.duct, Team.sharded, 0);
+            var ductBuild = (mindustry.world.blocks.distribution.Duct.DuctBuild)ductTile.build;
+            assertNotNull(ductBuild);
+            assertTrue(ductBuild.isAdded());
+            for(int t = 0; t < 70; t++){
+                ductBuild.updateTile();
+            }
+            assertFalse(ductBuild.isAdded(), "Empty DuctBuild must go to sleep after timeToSleep");
+            ductBuild.handleStack(Items.beryllium, 1, null);
+            assertTrue(ductBuild.isAdded(), "handleStack must wake sleeping DuctBuild");
+
+            // PowerGraph O(1) leaf removal: producer + node + leaf consumer
+            mindustry.world.Tile genTile = Vars.world.tile(10, 10);
+            mindustry.world.Tile nodeTile = Vars.world.tile(12, 10);
+            mindustry.world.Tile leafTile = Vars.world.tile(14, 10);
+            genTile.setNet(Blocks.solarPanel, Team.sharded, 0);
+            nodeTile.setNet(Blocks.powerNode, Team.sharded, 0);
+            leafTile.setNet(Blocks.arc, Team.sharded, 0);
+            nodeTile.build.configure(genTile.pos());
+            nodeTile.build.configure(leafTile.pos());
+
+            mindustry.world.blocks.power.PowerGraph parentGraph = genTile.build.power.graph;
+            assertSame(parentGraph, nodeTile.build.power.graph);
+            assertSame(parentGraph, leafTile.build.power.graph);
+            assertEquals(3, parentGraph.all.size);
+
+            // Remove degree-1 leaf turret -> stays on same PowerGraph instance without BFS rebuild
+            leafTile.build.powerGraphRemoved();
+            assertSame(parentGraph, genTile.build.power.graph, "O(1) leaf removal must preserve remaining PowerGraph");
+            assertSame(parentGraph, nodeTile.build.power.graph);
+            assertEquals(2, parentGraph.all.size);
+            assertNotSame(parentGraph, leafTile.build.power.graph);
+        }finally{
+            Time.delta = 1f;
+            Vars.logic.reset();
+            Vars.state.set(mindustry.core.GameState.State.menu);
+        }
+    }
+
+    @Test
+    void testEngineRefactorLazyBucketsParallelBarrierAndPhysics() throws Exception{
+        // 1. InstancedSpriteBucket lazy allocation: 0 bytes allocated until first tryAdd, safe clear when unallocated
+        var tex = new arc.graphics.Texture(){};
+        var reg = new arc.graphics.g2d.TextureRegion(tex);
+        var lazyBucket = new mindustry.graphics.InstancedSpriteBucket(64, 512, true);
+        assertFalse(lazyBucket.isAllocated(), "Bucket must not allocate staging/native buffers before first use");
+        assertEquals(64, lazyBucket.capacity());
+        lazyBucket.clear();
+        assertFalse(lazyBucket.isAllocated(), "Clearing empty bucket must keep it unallocated");
+        assertTrue(lazyBucket.tryAdd(reg, 10f, 20f, 8f, 8f, 0f));
+        assertTrue(lazyBucket.isAllocated(), "First tryAdd must lazily allocate buffers");
+        assertEquals(1, lazyBucket.count());
+        lazyBucket.clear();
+        assertEquals(0, lazyBucket.count());
+
+        // 2. ParallelContext reusable barrier: exact coverage across odd sizes + deterministic slice flush + error recovery
+        int[] sizes = {1, 7, 100, 1001, 4099};
+        for(int n : sizes){
+            int[] hits = new int[n];
+            var order = new arc.struct.IntSeq();
+            mindustry.async.ParallelContext.forEachRange(n, 16, true, (slice, start, end) -> {
+                for(int i = start; i < end; i++){
+                    hits[i]++;
+                }
+                final int s = slice;
+                mindustry.async.ParallelContext.defer(() -> order.add(s));
+            });
+            for(int i = 0; i < n; i++){
+                assertEquals(1, hits[i], "Index " + i + " hit count mismatch for n=" + n);
+            }
+            for(int i = 1; i < order.size; i++){
+                assertTrue(order.get(i) >= order.get(i - 1), "Deferred flush must preserve deterministic slice order");
+            }
+        }
+
+        // Exception inside parallel task must propagate and leave pool unlocked for next call
+        assertThrows(IllegalStateException.class, () ->
+            mindustry.async.ParallelContext.forEachRange(500, 32, false, (slice, start, end) -> {
+                if(slice == 1) throw new IllegalStateException("expected-test-boom");
+            })
+        );
+        int[] afterBoom = new int[200];
+        mindustry.async.ParallelContext.runTasks(200, false, i -> afterBoom[i] = 1);
+        for(int v : afterBoom) assertEquals(1, v);
+
+        // Concurrent caller stress (simulates AvoidanceProcess + Logic.update calling ParallelContext simultaneously)
+        java.util.concurrent.atomic.AtomicBoolean bgFailed = new java.util.concurrent.atomic.AtomicBoolean(false);
+        Thread bg = new Thread(() -> {
+            try{
+                for(int iter = 0; iter < 80; iter++){
+                    int[] arr = new int[256];
+                    mindustry.async.ParallelContext.forEachRange(256, 16, (s, e) -> {
+                        for(int i = s; i < e; i++) arr[i]++;
+                    });
+                    for(int v : arr){
+                        if(v != 1){
+                            bgFailed.set(true);
+                            return;
+                        }
+                    }
+                }
+            }catch(Throwable t){
+                bgFailed.set(true);
+            }
+        });
+        bg.start();
+        for(int iter = 0; iter < 80; iter++){
+            int[] arr = new int[512];
+            mindustry.async.ParallelContext.forEachRange(512, 32, true, (slice, s, e) -> {
+                for(int i = s; i < e; i++) arr[i]++;
+            });
+            for(int v : arr) assertEquals(1, v);
+        }
+        bg.join(10_000);
+        assertFalse(bg.isAlive(), "Concurrent ParallelContext caller must never deadlock");
+        assertFalse(bgFailed.get(), "Concurrent ParallelContext caller must see exact 1x coverage");
+
+        // 3. PhysicsProcess deadlock-free parallel slicing (> 256 bodies in one layer) + clean reset
+        try{
+            Vars.world.loadMap(Vars.maps.defaultMaps().first());
+            Vars.state.set(mindustry.core.GameState.State.playing);
+            Vars.unitPhysics.init();
+            for(int i = 0; i < 280; i++){
+                mindustry.gen.Unit u = mindustry.content.UnitTypes.dagger.spawn(Team.sharded, 120f + (i % 16) * 4f, 120f + (i / 16) * 4f);
+                assertNotNull(u);
+            }
+            for(int step = 0; step < 5; step++){
+                Vars.unitPhysics.begin();
+            }
+            Vars.unitPhysics.reset();
+            for(mindustry.gen.Unit u : mindustry.gen.Groups.unit){
+                assertFalse(Float.isNaN(u.x) || Float.isNaN(u.y), "Physics positions must stay finite");
+            }
+        }finally{
+            Vars.logic.reset();
+            Vars.state.set(mindustry.core.GameState.State.menu);
+        }
+    }
+
+    @Test
+    void testClientLauncherFpsCapResolution(){
+        // Focused in-game respects configured FPS cap (including unlimited > 240 -> 0)
+        assertEquals(0, mindustry.ClientLauncher.resolveEffectiveFpsCap(245, false, false));
+        assertEquals(144, mindustry.ClientLauncher.resolveEffectiveFpsCap(144, false, false));
+        assertEquals(60, mindustry.ClientLauncher.resolveEffectiveFpsCap(60, false, false));
+
+        // Main menu caps Unlimited FPS to prevent 100% GPU spin while respecting lower explicit caps
+        assertEquals(mindustry.ClientLauncher.menuUnlimitedCapFps, mindustry.ClientLauncher.resolveEffectiveFpsCap(245, true, false));
+        assertEquals(60, mindustry.ClientLauncher.resolveEffectiveFpsCap(60, true, false));
+
+        // Background/unfocused always caps to <= backgroundCapFps (30) while preserving lower explicit caps
+        assertEquals(mindustry.ClientLauncher.backgroundCapFps, mindustry.ClientLauncher.resolveEffectiveFpsCap(245, false, true));
+        assertEquals(mindustry.ClientLauncher.backgroundCapFps, mindustry.ClientLauncher.resolveEffectiveFpsCap(245, true, true));
+        assertEquals(mindustry.ClientLauncher.backgroundCapFps, mindustry.ClientLauncher.resolveEffectiveFpsCap(144, false, true));
+        assertEquals(15, mindustry.ClientLauncher.resolveEffectiveFpsCap(15, false, true));
+    }
+
+    @Test
+    void testLightRendererLightsSeqIsTypedRunnableArray() throws Exception{
+        java.nio.file.Path lightPath = java.nio.file.Path.of("../src/mindustry/graphics/LightRenderer.java");
+        if(!java.nio.file.Files.exists(lightPath)) lightPath = java.nio.file.Path.of("../core/src/mindustry/graphics/LightRenderer.java");
+        java.nio.file.Path fogPath = lightPath.resolveSibling("FogRenderer.java");
+
+        String lightSrc = java.nio.file.Files.readString(lightPath);
+        assertTrue(lightSrc.contains("new Seq<>(Runnable.class)"), "LightRenderer.lights must use Runnable.class backing array");
+        String fogSrc = java.nio.file.Files.readString(fogPath);
+        assertFalse(fogSrc.contains("Unit[] uItems = units.items"), "FogRenderer must not cast untyped team.data().units.items to Unit[]");
+    }
+
+    @Test
+    void testMindustrySLocalizationBundlesComplete() throws Exception{
+        java.nio.file.Path enPath = java.nio.file.Path.of("bundles/bundle.properties");
+        if(!java.nio.file.Files.exists(enPath)) enPath = java.nio.file.Path.of("../core/assets/bundles/bundle.properties");
+        java.nio.file.Path zhPath = enPath.resolveSibling("bundle_zh_CN.properties");
+
+        var en = new java.util.Properties();
+        var zh = new java.util.Properties();
+        try(var r = java.nio.file.Files.newBufferedReader(enPath, java.nio.charset.StandardCharsets.UTF_8)){ en.load(r); }
+        try(var r = java.nio.file.Files.newBufferedReader(zhPath, java.nio.charset.StandardCharsets.UTF_8)){ zh.load(r); }
+
+        String[] requiredKeys = {
+            "setting.multicore.name", "setting.gpuinstancing.name", "setting.effectdedupmode.name",
+            "effectdedup.preparing", "effectdedup.ready", "effectdedup.emergency",
+            "rules.allowcampaignblocks", "rules.allowcampaignblocks.info", "keybind.range_viewer.name",
+            "landingpad.infinitesupply",
+            "setting.qol.section.performance", "setting.qol.section.camera", "setting.qol.section.overlays",
+            "setting.qol.section.combatlogic", "setting.qol.section.hud", "setting.qol.section.snapshots",
+            "setting.qol.section.chattranslate", "setting.qol.section.iconstudio",
+            "setting.qol.minimapquality.vanilla", "setting.qol.minimapquality.blockcolors", "setting.qol.minimapquality.sprites",
+            "setting.effectdedupmode.off", "setting.effectdedupmode.conservative", "setting.effectdedupmode.balanced",
+            "setting.effectdedupmode.aggressive", "setting.effectdedupmode.dynamic",
+            "setting.qol.reset", "setting.qol.reset.done",
+            "iconstudio.preview.rolling", "iconstudio.preview.static", "iconstudio.copy", "iconstudio.reset",
+            "iconstudio.material", "iconstudio.presets", "iconstudio.generate", "iconstudio.wires",
+            "iconstudio.taskbar", "iconstudio.form.planar", "iconstudio.form.depth", "iconstudio.icon.default"
+        };
+        for(String k : requiredKeys){
+            assertNotNull(en.getProperty(k), "Missing key in bundle.properties: " + k);
+            assertFalse(en.getProperty(k).trim().isEmpty(), "Empty value in bundle.properties: " + k);
+            assertNotNull(zh.getProperty(k), "Missing key in bundle_zh_CN.properties: " + k);
+            assertFalse(zh.getProperty(k).trim().isEmpty(), "Empty value in bundle_zh_CN.properties: " + k);
+        }
     }
 }

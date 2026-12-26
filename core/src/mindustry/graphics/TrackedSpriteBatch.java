@@ -15,6 +15,7 @@ public class TrackedSpriteBatch extends SpriteBatch{
     private final float[] staging;
     public boolean hasShieldDraw;
     public boolean hasBuildBeamDraw;
+    public boolean hasBlockBuildDraw;
     public int spriteDraws;
     public int runnableDraws;
 
@@ -30,6 +31,7 @@ public class TrackedSpriteBatch extends SpriteBatch{
     public void resetLayerTracking(){
         hasShieldDraw = false;
         hasBuildBeamDraw = false;
+        hasBlockBuildDraw = false;
         spriteDraws = 0;
         runnableDraws = 0;
     }
@@ -50,11 +52,18 @@ public class TrackedSpriteBatch extends SpriteBatch{
         return z >= Layer.buildBeam - 0.5f && z <= Layer.buildBeam + 0.5f;
     }
 
+    /** Matches exact {@link Layer#blockBuilding} draws while excluding {@code Draw.drawRange}'s ±0.001 wrapper runnables. */
+    public static boolean isBlockBuildLayer(float z){
+        return Math.abs(z - Layer.blockBuilding) < 0.0005f;
+    }
+
     private void trackLayer(){
         if(isShieldLayer(z)){
             hasShieldDraw = true;
         }else if(isBuildBeamLayer(z)){
             hasBuildBeamDraw = true;
+        }else if(isBlockBuildLayer(z)){
+            hasBlockBuildDraw = true;
         }
     }
 

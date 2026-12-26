@@ -74,6 +74,7 @@ public class Renderer implements ApplicationListener{
     private boolean launching;
     private Vec2 camShakeOffset = new Vec2();
     private int glErrors;
+    private int glErrorCheckBudget = 6;
 
     public float shakeOffsetX(){
         return camShakeOffset.x;
@@ -90,8 +91,12 @@ public class Renderer implements ApplicationListener{
         Events.on(ResetEvent.class, e -> {
             shakeTime = shakeIntensity = shakeReduction = 0f;
             camShakeOffset.setZero();
+            glErrorCheckBudget = 6;
             DamagePopupRenderer.clear();
             Effect.resetDedup();
+        });
+        Events.on(WorldLoadEvent.class, e -> {
+            glErrorCheckBudget = 6;
         });
     }
 
@@ -249,8 +254,9 @@ public class Renderer implements ApplicationListener{
             }
         }
 
-        //glGetError can be expensive, so only check it periodically
-        if(glErrors < maxGlErrors && graphics.getFrameId() % 10 == 0){
+        //glGetError forces a synchronous CPU-GPU pipeline stall; only poll briefly after startup/world-load or when debuggl is enabled
+        if((glErrorCheckBudget > 0 || settings.getBool("debuggl", false)) && glErrors < maxGlErrors && graphics.getFrameId() % 10 == 0){
+            if(glErrorCheckBudget > 0) glErrorCheckBudget--;
             long tg = prof ? System.nanoTime() : 0L;
             int error = Gl.getError();
             if(error != Gl.noError){
@@ -372,7 +378,15 @@ public class Renderer implements ApplicationListener{
             blocks.floor.drawLayer(CacheLayer.walls);
         }));
 
-        Draw.drawRange(Layer.blockBuilding, () -> Draw.shader(Shaders.blockbuild, true), Draw::shader);
+        Draw.drawRange(Layer.blockBuilding, () -> {
+            if(!(Core.batch instanceof TrackedSpriteBatch tsb) || tsb.hasBlockBuildDraw){
+                Draw.shader(Shaders.blockbuild, true);
+            }
+        }, () -> {
+            if(!(Core.batch instanceof TrackedSpriteBatch tsb) || tsb.hasBlockBuildDraw){
+                Draw.shader();
+            }
+        });
 
         //render all matching environments
         for(var renderer : envRenderers){
@@ -523,9 +537,7 @@ public class Renderer implements ApplicationListener{
             Draw.sort(false);
         }
 
-        if(!disableUI){
-            Draw.proj(camera);
-            overlays.drawStickerSpectatedHighlight();
+        if(!disableUI && overlays.drawStickerSpectatedHighlight()){
             Draw.flush();
         }
 

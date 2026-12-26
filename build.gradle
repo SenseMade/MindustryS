@@ -471,6 +471,9 @@ project(":tests"){
         //fork every test so mods don't interact with each other
         forkEvery = 1
         jvmArgs = ["-XX:+HeapDumpOnOutOfMemoryError"]
+        if(System.getProperty("mindustry.bakeDedupProbe") != null){
+            systemProperty "mindustry.bakeDedupProbe", System.getProperty("mindustry.bakeDedupProbe")
+        }
         useJUnitPlatform()
         workingDir = new File("../core/assets")
         testLogging{

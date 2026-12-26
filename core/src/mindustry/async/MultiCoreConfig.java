@@ -31,6 +31,7 @@ public final class MultiCoreConfig{
 
     public static volatile int minUnitsForParallel = 160;
     public static volatile int minBuildingsForParallel = 600;
+    public static volatile int minColorBuildingsForParallel = 128;
     public static volatile int minTurretsForParallel = 96;
     public static volatile int minBulletsForParallel = 256;
     public static volatile int minBulletsForUpdateParallel = 256;

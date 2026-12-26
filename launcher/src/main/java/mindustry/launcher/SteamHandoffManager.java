@@ -1,6 +1,7 @@
 package mindustry.launcher;
 
 import java.io.*;
+import java.nio.channels.*;
 import java.nio.charset.*;
 import java.nio.file.*;
 import java.util.*;
@@ -141,7 +142,7 @@ public final class SteamHandoffManager{
         if(!Files.isRegularFile(targetJson)){
             throw new IOException("Steam Mindustry.json not found at: " + targetJson);
         }
-        if(!Files.isWritable(targetJson)){
+        if(!canOpenForWrite(targetJson)){
             throw new IOException("Steam Mindustry.json is not writable: " + targetJson);
         }
 
@@ -439,5 +440,15 @@ public final class SteamHandoffManager{
             }
         }
         return sb.toString();
+    }
+
+    private static boolean canOpenForWrite(Path file){
+        if(file == null || !Files.isRegularFile(file)) return false;
+        if(Files.isWritable(file)) return true;
+        try(FileChannel ignored = FileChannel.open(file, StandardOpenOption.WRITE)){
+            return true;
+        }catch(IOException | SecurityException e){
+            return false;
+        }
     }
 }

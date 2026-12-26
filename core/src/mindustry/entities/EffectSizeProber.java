@@ -1,50 +1,69 @@
 package mindustry.entities;
 
 import arc.*;
+import arc.files.*;
 import arc.graphics.*;
 import arc.graphics.g2d.*;
 import arc.graphics.gl.*;
 import arc.math.*;
+import arc.struct.*;
 import arc.util.*;
 import mindustry.content.*;
 import mindustry.entities.Effect.*;
+import mindustry.entities.EffectProbeStore.*;
 import mindustry.entities.effect.*;
 import mindustry.graphics.*;
 
+import java.io.*;
+import java.util.*;
+
 /**
- * Probes registered {@link Effect} instances once at startup (with zero GL calls) to classify each effect's
- * spatial footprint: fixed round, dynamic size, hollow ring, directional, or fallback.
+ * Probes registered {@link Effect} instances (with zero GL calls) to classify each effect's
+ * spatial footprint and visual saturation caps at a shared {@code 64x64} raster resolution.
+ * <p>
+ * At runtime startup, loads the bundled high-precision vanilla pre-bake merged with the
+ * cumulative user cache ({@link EffectProbeStore}) in a few milliseconds, then runs any
+ * brand-new mod effects and progressive rolling refinement in small main-thread frame slices
+ * between frames so startup never freezes.
  */
 public final class EffectSizeProber{
     private static final float[] PROBE_PROGRESS = {0.03f, 0.15f, 0.35f, 0.50f, 0.75f, 0.95f};
-    private static final int PROBE_SEEDS = 10;
-    private static final int MID_STEP_INDEX = 3; // fin == 0.50f
+    private static final float[] BAKE_PROGRESS = {0.02f, 0.08f, 0.16f, 0.25f, 0.35f, 0.44f, 0.50f, 0.58f, 0.68f, 0.78f, 0.88f, 0.96f};
+    private static final int SYNC_GEOM_SEEDS = 10;
+    private static final int SYNC_VIEW_TRIALS = 2;
+    private static final int INITIAL_NEW_GEOM_SEEDS = 6;
+    private static final int REFINE_GEOM_SEEDS_STEP = 2;
+    private static final int MID_STEP_INDEX = 3; // fin == 0.50f in PROBE_PROGRESS
+    private static final int BAKE_MID_STEP_INDEX = 6; // fin == 0.50f in BAKE_PROGRESS
     private static final float MAX_VALID_COORD = 4000f;
 
-    private static final int STAMP_SIZE = 32;
+    public static final int STAMP_SIZE = EffectProbeStore.STAMP_SIZE; // 64
     private static final int STAMP_MASK = STAMP_SIZE - 1;
     private static final int STAMP_CELLS = STAMP_SIZE * STAMP_SIZE;
-    private static final float[] STAMP_FINS = {0.04f, 0.20f, 0.40f, 0.62f, 0.84f};
-    private static final int STAMP_COUNT = 10;
-    private static final int MAX_SIMULATED_INSTANCES = Effect.DEDUP_MAX_AREA_CAP;
-    private static final int VIEW_TRIALS = 2;
+    private static final float[] STAMP_FINS = {0.05f, 0.20f, 0.36f, 0.52f, 0.68f, 0.85f};
+    private static final int STAMPS_PER_TRIAL = STAMP_FINS.length; // 6
+    private static final int MAX_SIMULATED_INSTANCES = EffectProbeStore.MAX_SIMULATED_INSTANCES;
     private static final float R2_A1 = 0.75487767f;
     private static final float R2_A2 = 0.56984029f;
     private static final float PIXEL_OBSCURED_VISIBILITY = 0.40f;
-    private static final float AREA_SATURATION_AGG = 0.20f;
-    private static final float AREA_SATURATION_BAL = 0.35f;
-    private static final float AREA_SATURATION_CONS = 0.55f;
-    private static final float POINT_VISIBILITY_AGG = 0.50f;
-    private static final float POINT_VISIBILITY_BAL = 0.28f;
-    private static final float POINT_VISIBILITY_CONS = 0.15f;
-    private static final int[][] TRIAL_ORDERS = {
-        {2, 1, 3, 0, 4, 7, 6, 8, 5, 9},
-        {8, 9, 5, 7, 6, 3, 4, 0, 2, 1}
-    };
+
+    // Physical point-jitter scaled proportionally with STAMP_SIZE (same +-1/32 of 2R as +-1 at 32x32)
+    private static final int JITTER_SCALE = STAMP_SIZE / 32;
     private static final int[] POINT_JITTER_X = {0, 1, -1, 0, 0, 1, -1, 1, -1, 0, 1, -1};
     private static final int[] POINT_JITTER_Y = {0, 0, 1, -1, 1, -1, 0, 1, -1, 0, -1, 1};
 
+    // Post-launch two-tier progressive refinement budgets (ms total per launch)
+    public static final double CATCHUP_BUDGET_MS = 80.0;
+    public static final double STEADY_BUDGET_MS = 15.0;
+    public static final float DEFAULT_SLICE_BUDGET_MS = 4.5f;
+
+    private static final long STATUS_HOLD_MS = 250L;
+    private static final long STATUS_FADE_MS = 600L;
+
     private static volatile boolean probing = false;
+
+    // Active post-launch frame-sliced session state (main thread only)
+    private static @Nullable SessionState session;
 
     private EffectSizeProber(){
     }
@@ -53,6 +72,399 @@ public final class EffectSizeProber{
         return probing;
     }
 
+    public static boolean hasPendingSessionWork(){
+        return session != null && session.active;
+    }
+
+    public static boolean isPreparingNewEffects(){
+        return session != null && session.newTotal > 0 && session.newDone < session.newTotal;
+    }
+
+    public static int preparingNewEffectsPercent(){
+        SessionState s = session;
+        if(s == null || s.newTotal <= 0) return 100;
+        if(s.newDone >= s.newTotal) return 100;
+        return Mathf.clamp((s.newDone * 100) / s.newTotal, 0, 99);
+    }
+
+    /**
+     * Plain-text status shown directly under the Main Menu version line while preparing
+     * brand-new (0-sample) mod effects, then smoothly fading out at 100%.
+     * Returns {@code null} when silent (including during normal rolling refinement).
+     */
+    public static @Nullable String menuStatusText(){
+        SessionState s = session;
+        if(s == null || s.newTotal <= 0) return null;
+        if(s.newDone < s.newTotal){
+            int pct = preparingNewEffectsPercent();
+            return Core.bundle != null && Core.bundle.has("effectdedup.preparing")
+                ? Core.bundle.format("effectdedup.preparing", pct)
+                : ("Preparing effect dedup... " + pct + "%");
+        }
+        long elapsed = Time.millis() - s.newFinishedMs;
+        if(elapsed > STATUS_HOLD_MS + STATUS_FADE_MS) return null;
+        return Core.bundle != null && Core.bundle.has("effectdedup.ready")
+            ? Core.bundle.get("effectdedup.ready")
+            : "Effect dedup ready";
+    }
+
+    public static float menuStatusAlpha(){
+        SessionState s = session;
+        if(s == null || s.newTotal <= 0) return 0f;
+        if(s.newDone < s.newTotal) return 1f;
+        long elapsed = Time.millis() - s.newFinishedMs;
+        if(elapsed <= STATUS_HOLD_MS) return 1f;
+        if(elapsed >= STATUS_HOLD_MS + STATUS_FADE_MS) return 0f;
+        return 1f - (float)(elapsed - STATUS_HOLD_MS) / STATUS_FADE_MS;
+    }
+
+    /**
+     * Fast startup hook called from {@link mindustry.ClientLauncher} right after mods finish loading.
+     * Loads the bundled pre-bake merged with the cumulative disk file (~2-4 ms), applies all cached
+     * effects immediately, and queues any 0-sample effects + progressive rolling refinement to run
+     * in small frame slices after the title screen opens.
+     */
+    public static void beginStartupSession(){
+        Fi bakedAsset = Core.files != null ? Core.files.internal(EffectProbeStore.BAKED_ASSET_PATH) : null;
+        Fi diskFile = Core.settings != null && Core.settings.getDataDirectory() != null
+            ? Core.settings.getDataDirectory().child(EffectProbeStore.CACHE_FILE_NAME)
+            : null;
+        beginStartupSession(bakedAsset, diskFile, Effect.all);
+    }
+
+    public static void beginStartupSession(@Nullable Fi bakedAsset, @Nullable Fi diskFile, Seq<Effect> effects){
+        long t0 = System.nanoTime();
+        boolean diskExisted = diskFile != null && diskFile.exists();
+        EffectProbeStore store = EffectProbeStore.loadMerged(bakedAsset, diskFile);
+        String[] keys = EffectProbeStore.computeKeys(effects);
+
+        LinkedHashMap<String, ProbeTarget> newMap = new LinkedHashMap<>();
+        LinkedHashMap<String, ProbeTarget> refineMap = new LinkedHashMap<>();
+        int cachedApplied = 0;
+
+        for(int i = 0; i < effects.size; i++){
+            Effect fx = effects.get(i);
+            String key = keys[i];
+            if(fx == null || key == null) continue;
+
+            Entry existing = store.entries.get(key);
+            if(existing != null && existing.kind() != DedupSizeKind.UNPROBED && (!existing.needsViewability() || existing.areaTrials > 0)){
+                existing.applyTo(fx);
+                cachedApplied++;
+                if(existing.needsViewability()){
+                    ProbeTarget target = refineMap.get(key);
+                    if(target == null){
+                        target = new ProbeTarget(key, existing);
+                        refineMap.put(key, target);
+                    }
+                    target.effects.add(fx);
+                }
+            }else{
+                ProbeTarget target = newMap.get(key);
+                if(target == null){
+                    target = new ProbeTarget(key, existing);
+                    newMap.put(key, target);
+                }
+                target.effects.add(fx);
+            }
+        }
+
+        SessionState st = new SessionState(store, diskFile, !diskExisted && !store.entries.isEmpty());
+        for(ProbeTarget t : newMap.values()){
+            st.newTargets.add(t);
+        }
+        st.newTotal = st.newTargets.size;
+
+        boolean hasUnderCeiling = st.newTotal > 0;
+        for(ProbeTarget t : refineMap.values()){
+            st.refineHeap.add(t);
+            if(t.entry != null && t.entry.areaTrials < EffectProbeStore.ROLLING_CEILING){
+                hasUnderCeiling = true;
+            }
+        }
+
+        st.phase2BudgetMs = hasUnderCeiling ? CATCHUP_BUDGET_MS : STEADY_BUDGET_MS;
+        st.active = st.newTotal > 0 || !st.refineHeap.isEmpty() || st.dirty;
+        session = st;
+
+        double loadMs = (System.nanoTime() - t0) / 1_000_000.0;
+        Log.info("[EffectSizeProber] Loaded @ cached effects in @ms (new=@, refinePool=@, budget=@ms)",
+            cachedApplied, Strings.fixed((float)loadMs, 1), st.newTotal, st.refineHeap.size(),
+            Strings.fixed((float)st.phase2BudgetMs, 0));
+    }
+
+    /**
+     * Executes up to {@code maxFrameMs} of post-launch probing safely on the main thread between frames.
+     * Phase 1 finishes all 0-sample effects first; Phase 2 refines {@code <64}-trial effects before
+     * rolling-refreshing the least-recently-refreshed {@code 64}-trial effects.
+     */
+    public static void stepFrameSlice(float maxFrameMs){
+        SessionState s = session;
+        if(s == null || !s.active) return;
+
+        long sliceStartNs = System.nanoTime();
+        long sliceLimitNs = sliceStartNs + (long)(Math.max(0.5f, maxFrameMs) * 1_000_000.0);
+
+        Batch prevBatch = Core.batch;
+        TextureAtlas prevAtlas = Core.atlas;
+        float prevScl = Draw.scl;
+        Texture stubTexture = null;
+
+        probing = true;
+        try{
+            Core.batch = s.probeBatch;
+            if(Core.atlas == null){
+                stubTexture = new StubTexture();
+                TextureAtlas.AtlasRegion stubRegion = new TextureAtlas.AtlasRegion(stubTexture, 0, 0, 16, 16);
+                stubRegion.name = "white";
+                Core.atlas = new StubAtlas(stubRegion);
+            }
+
+            // Phase 1: Brand-new 0-sample effects (runs to 100% completion across frames)
+            while(s.newDone < s.newTotal){
+                ProbeTarget target = s.newTargets.get(s.newDone);
+                Effect rep = target.effects.first();
+                Entry entry = new Entry(target.key, EffectProbeStore.SOURCE_LIVE);
+                classifyGeometryIntoEntry(rep, entry, INITIAL_NEW_GEOM_SEEDS, PROBE_PROGRESS, s.probeBatch, s.container, s.midStats);
+                if(entry.needsViewability()){
+                    runOneViewTrialIntoEntry(rep, entry, s.probeBatch, s.container, s.workspace);
+                    if(entry.areaTrials == 0 && entry.needsViewability()){
+                        runOneViewTrialIntoEntry(rep, entry, s.probeBatch, s.container, s.workspace);
+                    }
+                }
+                entry.lastRefreshSeq = s.store.nextRefreshSeq++;
+                s.store.entries.put(target.key, entry);
+                target.entry = entry;
+                target.applyAll();
+                if(entry.needsViewability() && entry.areaTrials > 0){
+                    s.refineHeap.add(target);
+                }
+                s.newDone++;
+                s.dirty = true;
+
+                if(s.newDone >= s.newTotal){
+                    s.newFinishedMs = Time.millis();
+                }
+                if(System.nanoTime() >= sliceLimitNs){
+                    return;
+                }
+            }
+
+            // Phase 2: Progressive refinement (<64 first, then oldest 64-trial effects) within phase2BudgetMs
+            while(!s.refineHeap.isEmpty() && s.phase2SpentMs < s.phase2BudgetMs){
+                long itemStartNs = System.nanoTime();
+                ProbeTarget target = s.refineHeap.poll();
+                Entry entry = target.entry;
+                Effect rep = target.effects.first();
+
+                if(entry != null && rep != null){
+                    if(!entry.geomStructured && entry.geomSeeds < EffectProbeStore.ROLLING_CEILING){
+                        addGeometrySeedsIntoEntry(rep, entry, REFINE_GEOM_SEEDS_STEP, PROBE_PROGRESS, s.probeBatch, s.container, s.midStats);
+                    }
+                    if(entry.needsViewability()){
+                        runOneViewTrialIntoEntry(rep, entry, s.probeBatch, s.container, s.workspace);
+                    }
+                    entry.lastRefreshSeq = s.store.nextRefreshSeq++;
+                    target.applyAll();
+                    s.refinedTrials++;
+                    s.dirty = true;
+                    if(entry.needsViewability()){
+                        s.refineHeap.add(target);
+                    }
+                }
+
+                long nowNs = System.nanoTime();
+                s.phase2SpentMs += (nowNs - itemStartNs) / 1_000_000.0;
+                if(nowNs >= sliceLimitNs){
+                    return;
+                }
+            }
+
+            // Both Phase 1 and Phase 2 finished for this launch
+            s.active = false;
+            if(s.dirty && s.cacheFile != null){
+                s.store.saveAsync(s.cacheFile);
+            }
+            Log.info("[EffectSizeProber] Post-launch pass complete: new=@, refined=@ trials in @ms (cache entries=@)",
+                s.newTotal, s.refinedTrials, Strings.fixed((float)s.phase2SpentMs, 1), s.store.entries.size());
+        }finally{
+            try{
+                Draw.reset();
+            }catch(Throwable ignored){
+            }
+            Draw.scl = prevScl;
+            Core.batch = prevBatch;
+            Core.atlas = prevAtlas;
+            if(stubTexture != null){
+                try{
+                    stubTexture.dispose();
+                }catch(Throwable ignored){
+                }
+            }
+            probing = false;
+        }
+    }
+
+    /** Clears any active post-launch session (for unit tests). */
+    public static void clearSessionForTests(){
+        session = null;
+    }
+
+    /**
+     * Generates a high-precision offline pre-bake file ({@code 64x64}, {@code geomSeeds}, {@code viewTrials})
+     * using real sprite region dimensions parsed from {@code sprites.aatls} (zero GL calls required).
+     */
+    public static EffectProbeStore bakeVanillaFromAatls(Fi aatlsFile, Fi outputFile, int geomSeeds, int viewTrials) throws IOException{
+        TextureAtlas prevAtlas = Core.atlas;
+        StubTexture stubTex = new StubTexture();
+        try{
+            if(aatlsFile != null && aatlsFile.exists()){
+                Core.atlas = buildHeadlessAtlasFromAatls(aatlsFile, stubTex);
+            }
+            return bakeAllToFile(outputFile, geomSeeds, viewTrials);
+        }finally{
+            Core.atlas = prevAtlas;
+            try{
+                stubTex.dispose();
+            }catch(Throwable ignored){
+            }
+        }
+    }
+
+    private static TextureAtlas buildHeadlessAtlasFromAatls(Fi aatlsFile, Texture stubTex){
+        TextureAtlas.TextureAtlasData data = new TextureAtlas.TextureAtlasData(aatlsFile, aatlsFile.parent(), false);
+        ObjectMap<String, TextureAtlas.AtlasRegion> byName = new ObjectMap<>(data.getRegions().size * 2);
+        TextureAtlas.AtlasRegion fallback = new TextureAtlas.AtlasRegion(stubTex, 0, 0, 16, 16);
+        fallback.name = "white";
+
+        for(var reg : data.getRegions()){
+            TextureAtlas.AtlasRegion ar = new TextureAtlas.AtlasRegion(stubTex, reg.left, reg.top, reg.width, reg.height);
+            ar.name = reg.name;
+            ar.offsetX = reg.offsetX;
+            ar.offsetY = reg.offsetY;
+            ar.originalWidth = reg.originalWidth;
+            ar.originalHeight = reg.originalHeight;
+            byName.put(reg.name, ar);
+        }
+        TextureAtlas.AtlasRegion whiteRegion = byName.get("white", fallback);
+        TextureAtlas atlas = new TextureAtlas(){
+            {
+                this.white = whiteRegion;
+                this.error = whiteRegion;
+            }
+
+            @Override
+            public AtlasRegion white(){
+                return whiteRegion;
+            }
+
+            @Override
+            public AtlasRegion find(String name){
+                AtlasRegion r = byName.get(name);
+                return r != null ? r : whiteRegion;
+            }
+
+            @Override
+            public TextureRegion find(String name, String def){
+                AtlasRegion r = byName.get(name);
+                if(r != null) return r;
+                AtlasRegion d = byName.get(def);
+                return d != null ? d : whiteRegion;
+            }
+
+            @Override
+            public TextureRegion find(String name, TextureRegion def){
+                AtlasRegion r = byName.get(name);
+                return r != null ? r : def;
+            }
+
+            @Override
+            public boolean has(String s){
+                return byName.containsKey(s);
+            }
+        };
+        return atlas;
+    }
+
+    /**
+     * Generates a high-precision offline pre-bake file ({@code 64x64}, {@code geomSeeds}, {@code viewTrials})
+     * for all currently registered effects in {@code Effect.all}.
+     */
+    public static EffectProbeStore bakeAllToFile(Fi outputFile, int geomSeeds, int viewTrials) throws IOException{
+        long startNs = System.nanoTime();
+        EffectProbeStore store = new EffectProbeStore();
+        store.bakedVersion = EffectProbeStore.BAKED_VERSION;
+
+        Batch prevBatch = Core.batch;
+        TextureAtlas prevAtlas = Core.atlas;
+        float prevScl = Draw.scl;
+        Texture stubTexture = null;
+
+        ProbeBoundsBatch probeBatch = new ProbeBoundsBatch();
+        EffectContainer container = new EffectContainer();
+        MidStats midStats = new MidStats();
+        StampWorkspace workspace = new StampWorkspace();
+
+        String[] keys = EffectProbeStore.computeKeys(Effect.all);
+
+        probing = true;
+        try{
+            Core.batch = probeBatch;
+            if(Core.atlas == null){
+                stubTexture = new StubTexture();
+                TextureAtlas.AtlasRegion stubRegion = new TextureAtlas.AtlasRegion(stubTexture, 0, 0, 16, 16);
+                stubRegion.name = "white";
+                Core.atlas = new StubAtlas(stubRegion);
+            }
+
+            for(int i = 0; i < Effect.all.size; i++){
+                Effect fx = Effect.all.get(i);
+                String key = keys[i];
+                if(fx == null || key == null) continue;
+
+                Entry existing = store.entries.get(key);
+                if(existing != null){
+                    existing.applyTo(fx);
+                    continue;
+                }
+
+                Entry entry = new Entry(key, EffectProbeStore.SOURCE_BAKED);
+                classifyGeometryIntoEntry(fx, entry, geomSeeds, BAKE_PROGRESS, probeBatch, container, midStats);
+                if(entry.needsViewability()){
+                    for(int t = 0; t < viewTrials && entry.needsViewability(); t++){
+                        runOneViewTrialIntoEntry(fx, entry, probeBatch, container, workspace);
+                    }
+                }
+                entry.lastRefreshSeq = store.nextRefreshSeq++;
+                store.entries.put(key, entry);
+                entry.applyTo(fx);
+            }
+        }finally{
+            try{
+                Draw.reset();
+            }catch(Throwable ignored){
+            }
+            Draw.scl = prevScl;
+            Core.batch = prevBatch;
+            Core.atlas = prevAtlas;
+            if(stubTexture != null){
+                try{
+                    stubTexture.dispose();
+                }catch(Throwable ignored){
+                }
+            }
+            probing = false;
+        }
+
+        store.saveSync(outputFile);
+        double elapsedMs = (System.nanoTime() - startNs) / 1_000_000.0;
+        Log.info("[EffectSizeProber] Baked @ unique entries (@ effects) at @x@ (@ seeds / @ trials) in @ms -> @",
+            store.entries.size(), Effect.all.size, STAMP_SIZE, STAMP_SIZE, geomSeeds, viewTrials,
+            Strings.fixed((float)elapsedMs, 1), outputFile.absolutePath());
+        return store;
+    }
+
+    /** Synchronous full probe (kept for tests and explicit full re-probes). */
     public static void probeAll(){
         probeAll(false);
     }
@@ -196,58 +608,45 @@ public final class EffectSizeProber{
         }
     }
 
-    private static void resetProbeFields(Effect fx){
-        fx.dedupSizeKind = DedupSizeKind.UNPROBED;
-        fx.hollowRing = false;
-        fx.visualRadius = 0f;
-        fx.visualRadiusBase = 0f;
-        fx.visualRadiusScale = 0f;
-        fx.dedupAreaCapConservative = 0;
-        fx.dedupAreaCapBalanced = 0;
-        fx.dedupAreaCapAggressive = 0;
-        fx.dedupPointCapConservative = 0;
-        fx.dedupPointCapBalanced = 0;
-        fx.dedupPointCapAggressive = 0;
-        fx.dedupSingleCoverage = 0f;
-    }
-
     private static void probeSingle(Effect fx, ProbeBoundsBatch batch, EffectContainer container, MidStats midStats, StampWorkspace ws){
-        resetProbeFields(fx);
-        classifySize(fx, batch, container, midStats);
-
-        if(fx.dedupSizeKind != DedupSizeKind.FALLBACK && !fx.hollowRing){
-            float probeRot = fx.dedupSizeKind == DedupSizeKind.DYNAMIC_SIZE ? 5f : 0f;
-            float probeR = fx.dedupSizeKind == DedupSizeKind.DYNAMIC_SIZE
-                ? Math.max(0.5f, fx.visualRadiusBase + 5f * fx.visualRadiusScale)
-                : fx.visualRadius;
-            if(probeR > 0.5f){
-                probeViewability(fx, batch, container, ws, probeRot, probeR);
+        Entry entry = new Entry("sync", EffectProbeStore.SOURCE_LIVE);
+        classifyGeometryIntoEntry(fx, entry, SYNC_GEOM_SEEDS, PROBE_PROGRESS, batch, container, midStats);
+        if(entry.needsViewability()){
+            for(int t = 0; t < SYNC_VIEW_TRIALS; t++){
+                runOneViewTrialIntoEntry(fx, entry, batch, container, ws);
             }
         }
+        entry.applyTo(fx);
     }
 
-    private static void classifySize(Effect fx, ProbeBoundsBatch batch, EffectContainer container, MidStats midStats){
+    private static void classifyGeometryIntoEntry(
+        Effect fx,
+        Entry entry,
+        int geomSeeds,
+        float[] progressSteps,
+        ProbeBoundsBatch batch,
+        EffectContainer container,
+        MidStats midStats
+    ){
         if(fx == Fx.none || !fx.allowDeduplicate || fx.dedupGroup == DedupGroup.NONE || fx.layer >= Layer.overlayUI){
-            fx.dedupSizeKind = DedupSizeKind.FALLBACK;
+            entry.setStructuredGeometry(DedupSizeKind.FALLBACK, false, 0f, 0f, 0f);
             return;
         }
 
         if(fx instanceof MultiEffect || fx instanceof WrapEffect || fx instanceof RadialEffect
             || fx instanceof SoundEffect || fx instanceof NoiseEffect){
-            fx.dedupSizeKind = DedupSizeKind.FALLBACK;
+            entry.setStructuredGeometry(DedupSizeKind.FALLBACK, false, 0f, 0f, 0f);
             return;
         }
 
         if(fx instanceof WaveEffect w){
             fx.ensureInitialized();
             if(Math.abs(w.offsetX) < 1f && Math.abs(w.offsetY) < 1f){
-                fx.dedupSizeKind = DedupSizeKind.ROUND_FIXED;
-                fx.hollowRing = true;
-                fx.visualRadius = Math.max(0f, Math.max(w.sizeFrom, w.sizeTo) + Math.max(w.strokeFrom, w.strokeTo) * 0.5f);
+                float r = Math.max(0f, Math.max(w.sizeFrom, w.sizeTo) + Math.max(w.strokeFrom, w.strokeTo) * 0.5f);
+                entry.setStructuredGeometry(DedupSizeKind.ROUND_FIXED, true, r, 0f, 0f);
             }else{
-                fx.dedupSizeKind = DedupSizeKind.DIRECTIONAL;
-                fx.hollowRing = false;
-                fx.visualRadius = Math.max(0f, (float)Math.hypot(w.offsetX, w.offsetY) + Math.max(w.sizeFrom, w.sizeTo));
+                float r = Math.max(0f, (float)Math.hypot(w.offsetX, w.offsetY) + Math.max(w.sizeFrom, w.sizeTo));
+                entry.setStructuredGeometry(DedupSizeKind.DIRECTIONAL, false, r, 0f, 0f);
             }
             return;
         }
@@ -266,9 +665,8 @@ public final class EffectSizeProber{
             float maxParticle = p.line
                 ? Math.max(p.lenFrom, p.lenTo)
                 : Math.max(p.sizeFrom, p.sizeTo) * Math.max(Math.max(p.widthFrom, p.widthTo), Math.max(p.heightFrom, p.heightTo));
-            fx.visualRadius = Math.max(0f, p.baseLength + p.length + maxParticle);
-            fx.hollowRing = false;
-            fx.dedupSizeKind = directional ? DedupSizeKind.DIRECTIONAL : DedupSizeKind.ROUND_FIXED;
+            float r = Math.max(0f, p.baseLength + p.length + maxParticle);
+            entry.setStructuredGeometry(directional ? DedupSizeKind.DIRECTIONAL : DedupSizeKind.ROUND_FIXED, false, r, 0f, 0f);
             return;
         }
 
@@ -277,9 +675,8 @@ public final class EffectSizeProber{
             float rWave = ex.waveRadBase + ex.waveRad + ex.waveStroke * 0.5f;
             float rSmoke = ex.smokeSize > 0f ? (2f + ex.smokeRad + ex.smokeSize + ex.smokeSizeBase) : 0f;
             float rSpark = 1f + ex.sparkRad + 1f + ex.sparkLen;
-            fx.visualRadius = Math.max(rWave, Math.max(rSmoke, rSpark));
-            fx.hollowRing = false;
-            fx.dedupSizeKind = DedupSizeKind.ROUND_FIXED;
+            float r = Math.max(rWave, Math.max(rSmoke, rSpark));
+            entry.setStructuredGeometry(DedupSizeKind.ROUND_FIXED, false, r, 0f, 0f);
             return;
         }
 
@@ -288,61 +685,59 @@ public final class EffectSizeProber{
             float maxOffset = Math.max((float)Math.hypot(tr.startX, tr.startY), (float)Math.hypot(tr.endX, tr.endY));
             float maxShape = Math.max(Math.max(Math.abs(tr.widthFrom), Math.abs(tr.widthTo)),
                 Math.max(Math.abs(tr.heightFrom), Math.abs(tr.heightTo)));
-            fx.visualRadius = Math.max(0f, maxOffset + maxShape);
-            fx.hollowRing = false;
-            fx.dedupSizeKind = DedupSizeKind.DIRECTIONAL;
+            float r = Math.max(0f, maxOffset + maxShape);
+            entry.setStructuredGeometry(DedupSizeKind.DIRECTIONAL, false, r, 0f, 0f);
             return;
         }
 
+        addGeometrySeedsIntoEntry(fx, entry, geomSeeds, progressSteps, batch, container, midStats);
+    }
+
+    private static void addGeometrySeedsIntoEntry(
+        Effect fx,
+        Entry entry,
+        int addedSeeds,
+        float[] progressSteps,
+        ProbeBoundsBatch batch,
+        EffectContainer container,
+        MidStats midStats
+    ){
+        if(addedSeeds <= 0) return;
         float savedScl = Draw.scl;
         try{
             fx.ensureInitialized();
-
             float defaultLife = Math.max(1f, fx.lifetime);
+            int seedStart = entry.geomSeeds + 1;
+            int seedEnd = entry.geomSeeds + addedSeeds;
+            boolean captureMid1 = !entry.midCaptured1;
+            boolean captureMid5 = !entry.midCaptured5;
 
-            // Probe A: rot = 1f (captures midStats on seed 1, fin = 0.50f)
-            ProbeResult resA = runDryProbe(fx, batch, container, 1f, defaultLife, midStats);
-            // Probe B: rot = 5f (captures midStats on seed 1, fin = 0.50f for dynamic rings)
-            MidStats midStatsB = new MidStats();
-            ProbeResult resB = runDryProbe(fx, batch, container, 5f, defaultLife, midStatsB);
+            ProbeResult resA = runDryProbeRange(fx, batch, container, 1f, defaultLife, seedStart, seedEnd, progressSteps, captureMid1 ? midStats : null);
+            boolean hollow1 = captureMid1 && isHollowRing(resA.regionDrawCount, midStats);
 
-            if(resA.vertexCount == 0 && resB.vertexCount == 0){
-                fx.dedupSizeKind = DedupSizeKind.FALLBACK;
-                return;
+            MidStats midStatsB = captureMid5 ? new MidStats() : null;
+            ProbeResult resB = runDryProbeRange(fx, batch, container, 5f, defaultLife, seedStart, seedEnd, progressSteps, midStatsB);
+            boolean hollow5 = captureMid5 && isHollowRing(resB.regionDrawCount, midStatsB);
+
+            boolean likelyDynamic = (Math.max(entry.maxR1, resA.maxR) < 0.25f && Math.max(entry.maxR5, resB.maxR) > 0.5f)
+                || (Math.max(entry.maxR5, resB.maxR) - Math.max(entry.maxR1, resA.maxR)
+                    > Math.max(1.0f, Math.max(entry.maxR1, resA.maxR) * 0.02f));
+
+            ProbeResult resC = likelyDynamic
+                ? new ProbeResult(0, 0, 0f, Float.POSITIVE_INFINITY, Float.NEGATIVE_INFINITY, Float.POSITIVE_INFINITY, Float.NEGATIVE_INFINITY)
+                : runDryProbeRange(fx, batch, container, 90f, defaultLife, seedStart, seedEnd, progressSteps, null);
+
+            entry.mergeGeometryBatch(
+                addedSeeds,
+                resA.vertexCount, resA.regionDrawCount, resA.maxR, resA.minX, resA.maxX, resA.minY, resA.maxY, captureMid1, hollow1,
+                resB.vertexCount, resB.regionDrawCount, resB.maxR, captureMid5, hollow5,
+                resC.vertexCount, resC.maxR, resC.minX, resC.maxX, resC.minY, resC.maxY
+            );
+        }catch(Throwable t){
+            Log.debug("[EffectSizeProber] Geometry probe fallback for @: @", Effect.debugName(fx), t);
+            if(entry.geomSeeds == 0){
+                entry.setStructuredGeometry(DedupSizeKind.FALLBACK, false, 0f, 0f, 0f);
             }
-
-            float r1 = resA.maxR;
-            float r5 = resB.maxR;
-            if((r1 < 0.25f && r5 > 0.5f) || (r5 - r1 > Math.max(1.0f, r1 * 0.02f))){
-                float scale = Math.max(0.01f, (r5 - r1) / 4f);
-                float base = Math.max(0f, r1 - scale);
-                fx.dedupSizeKind = DedupSizeKind.DYNAMIC_SIZE;
-                fx.visualRadiusBase = base;
-                fx.visualRadiusScale = scale;
-                fx.visualRadius = r5;
-                fx.hollowRing = isHollowRing(resB.regionDrawCount, midStatsB);
-                return;
-            }
-
-            // Probe C: rot = 90f (detect directional asymmetry without touching dynamic effects)
-            ProbeResult resC = runDryProbe(fx, batch, container, 90f, defaultLife, null);
-            boolean directional = isDirectional(resA, resC);
-
-            if(directional){
-                fx.dedupSizeKind = DedupSizeKind.DIRECTIONAL;
-                fx.hollowRing = false;
-                fx.visualRadius = Math.max(r1, resC.maxR);
-            }else{
-                fx.dedupSizeKind = DedupSizeKind.ROUND_FIXED;
-                fx.visualRadius = Math.max(r1, resC.maxR);
-                fx.hollowRing = isHollowRing(resA.regionDrawCount, midStats);
-            }
-        }catch(Throwable ignored){
-            fx.dedupSizeKind = DedupSizeKind.FALLBACK;
-            fx.hollowRing = false;
-            fx.visualRadius = 0f;
-            fx.visualRadiusBase = 0f;
-            fx.visualRadiusScale = 0f;
         }finally{
             try{
                 Draw.reset();
@@ -352,26 +747,43 @@ public final class EffectSizeProber{
         }
     }
 
-    private static void probeViewability(Effect fx, ProbeBoundsBatch batch, EffectContainer container, StampWorkspace ws, float rot, float r){
+    /**
+     * Runs exactly 1 fresh 64x64 viewability trial (6 fresh stamps -> Phase 2A area saturation
+     * + Phase 2B point stacking) using non-repeating deterministic seeds derived from {@code entry.seedCursor},
+     * then merges the result into {@code entry}.
+     */
+    private static void runOneViewTrialIntoEntry(
+        Effect fx,
+        Entry entry,
+        ProbeBoundsBatch batch,
+        EffectContainer container,
+        StampWorkspace ws
+    ){
+        float probeR = entry.expectedViewProbeR();
+        if(probeR <= 0.5f) return;
+        float rot = entry.expectedViewProbeRot();
+
         float savedScl = Draw.scl;
         float defaultLife = Math.max(1f, fx.lifetime);
+        int trialIdx = entry.seedCursor;
         int activeCount = 0;
         float inkSum = 0f;
 
         try{
             batch.reset(null);
             batch.setActiveStamp(null);
-            float seed1Life = sampleEffectiveLifetime(fx, batch, container, 1, rot, defaultLife);
-            boolean perSeedLife = Math.abs(seed1Life - fx.lifetime) > 0.01f;
+            int baseSeed = 1 + trialIdx * STAMPS_PER_TRIAL;
+            float seed0Life = sampleEffectiveLifetime(fx, batch, container, baseSeed, rot, defaultLife);
+            boolean perSeedLife = Math.abs(seed0Life - fx.lifetime) > 0.01f;
 
-            for(int i = 0; i < STAMP_COUNT; i++){
-                int seed = i + 1;
-                float fin = STAMP_FINS[i % STAMP_FINS.length];
-                float effLife = (seed == 1)
-                    ? seed1Life
-                    : (perSeedLife ? sampleEffectiveLifetime(fx, batch, container, seed, rot, defaultLife) : seed1Life);
+            for(int i = 0; i < STAMPS_PER_TRIAL; i++){
+                int seed = baseSeed + i;
+                float fin = STAMP_FINS[(i + trialIdx) % STAMPS_PER_TRIAL];
+                float effLife = (i == 0)
+                    ? seed0Life
+                    : (perSeedLife ? sampleEffectiveLifetime(fx, batch, container, seed, rot, defaultLife) : seed0Life);
                 Stamp stamp = ws.stamps[i];
-                stamp.reset(r);
+                stamp.reset(probeR);
                 batch.reset(null);
                 batch.setActiveStamp(stamp);
                 container.set(seed, Color.white, effLife * fin, effLife, rot, 0f, 0f, null);
@@ -384,6 +796,10 @@ public final class EffectSizeProber{
                 }
             }
         }catch(Throwable ignored){
+            entry.seedCursor++;
+            if(entry.areaTrials == 0){
+                entry.viewEmpty = true;
+            }
             return;
         }finally{
             batch.setActiveStamp(null);
@@ -395,104 +811,67 @@ public final class EffectSizeProber{
         }
 
         if(activeCount == 0){
+            entry.seedCursor++;
+            if(entry.areaTrials == 0 && entry.seedCursor >= 2){
+                entry.viewEmpty = true;
+            }
             return;
         }
 
-        fx.dedupSingleCoverage = Mathf.clamp(inkSum / (STAMP_COUNT * STAMP_CELLS), 0f, 1f);
+        float trialCoverage = Mathf.clamp(inkSum / (STAMPS_PER_TRIAL * STAMP_CELLS), 0f, 1f);
+        CompositeCanvas canvas = ws.canvas;
+
+        // Deterministic permutation of the 6 stamps for this trial index
+        int stride = ((trialIdx & 1) == 0) ? 1 : 5;
+        int start = (trialIdx * 3) % STAMPS_PER_TRIAL;
 
         // Phase 2A: Distributed toroidal 2R x 2R saturation test
-        float[] sumObscured = new float[MAX_SIMULATED_INSTANCES + 1];
-        CompositeCanvas canvas = ws.canvas;
-        for(int trial = 0; trial < VIEW_TRIALS; trial++){
-            canvas.reset();
-            int[] order = TRIAL_ORDERS[trial % TRIAL_ORDERS.length];
-            for(int k = 1; k <= MAX_SIMULATED_INSTANCES; k++){
-                Stamp stamp = ws.stamps[order[(k - 1) % STAMP_COUNT]];
-                int idx = k + trial * 17;
-                int ox = (int)(((0.5f + idx * R2_A1) % 1f) * STAMP_SIZE) & STAMP_MASK;
-                int oy = (int)(((0.5f + idx * R2_A2) % 1f) * STAMP_SIZE) & STAMP_MASK;
-                canvas.composite(stamp, ox, oy, true);
-                sumObscured[k] += canvas.obscuredAreaFraction();
-            }
-        }
-
-        int areaCapAgg = MAX_SIMULATED_INSTANCES, areaCapBal = MAX_SIMULATED_INSTANCES, areaCapCons = MAX_SIMULATED_INSTANCES;
-        boolean foundAreaAgg = false, foundAreaBal = false, foundAreaCons = false;
+        float[] trialObscured = ws.trialObscured;
+        canvas.reset();
         for(int k = 1; k <= MAX_SIMULATED_INSTANCES; k++){
-            float obscured = sumObscured[k] / VIEW_TRIALS;
-            if(!foundAreaAgg && obscured >= AREA_SATURATION_AGG){
-                areaCapAgg = k;
-                foundAreaAgg = true;
-            }
-            if(!foundAreaBal && obscured >= AREA_SATURATION_BAL){
-                areaCapBal = k;
-                foundAreaBal = true;
-            }
-            if(!foundAreaCons && obscured >= AREA_SATURATION_CONS){
-                areaCapCons = k;
-                foundAreaCons = true;
-            }
+            int sIdx = (start + (k - 1) * stride) % STAMPS_PER_TRIAL;
+            Stamp stamp = ws.stamps[sIdx];
+            int idx = k + trialIdx * 29;
+            int ox = (int)(((0.5f + idx * R2_A1) % 1f) * STAMP_SIZE) & STAMP_MASK;
+            int oy = (int)(((0.5f + idx * R2_A2) % 1f) * STAMP_SIZE) & STAMP_MASK;
+            canvas.composite(stamp, ox, oy, true);
+            trialObscured[k] = canvas.obscuredAreaFraction();
         }
 
         // Phase 2B: Point-source stacking around (0, 0) using non-empty stamps
-        float[] sumVisibility = new float[MAX_SIMULATED_INSTANCES + 1];
-        int[] visibilityCount = new int[MAX_SIMULATED_INSTANCES + 1];
-        for(int trial = 0; trial < VIEW_TRIALS; trial++){
-            canvas.reset();
-            int[] order = TRIAL_ORDERS[trial % TRIAL_ORDERS.length];
-            int nonEmptyCount = 0;
-            for(int s = 0; s < STAMP_COUNT; s++){
-                Stamp candidate = ws.stamps[order[s]];
-                if(candidate.totalInk > 0.001f){
-                    ws.activeStamps[nonEmptyCount++] = candidate;
-                }
+        float[] trialVis = ws.trialVis;
+        boolean[] trialVisValid = ws.trialVisValid;
+        Arrays.fill(trialVisValid, false);
+        int nonEmptyCount = 0;
+        for(int i = 0; i < STAMPS_PER_TRIAL; i++){
+            int sIdx = (start + i * stride) % STAMPS_PER_TRIAL;
+            Stamp candidate = ws.stamps[sIdx];
+            if(candidate.totalInk > 0.001f){
+                ws.activeStamps[nonEmptyCount++] = candidate;
             }
-            if(nonEmptyCount == 0) break;
+        }
 
+        boolean hasPoint = false;
+        if(nonEmptyCount > 0){
+            canvas.reset();
             for(int k = 1; k <= MAX_SIMULATED_INSTANCES; k++){
                 Stamp stamp = ws.activeStamps[(k - 1) % nonEmptyCount];
-                int jIdx = (k - 1 + trial * 5) % POINT_JITTER_X.length;
-                float visibility = canvas.composite(stamp, POINT_JITTER_X[jIdx], POINT_JITTER_Y[jIdx], false);
+                int jIdx = (k - 1 + trialIdx * 5) % POINT_JITTER_X.length;
+                float visibility = canvas.composite(
+                    stamp,
+                    POINT_JITTER_X[jIdx] * JITTER_SCALE,
+                    POINT_JITTER_Y[jIdx] * JITTER_SCALE,
+                    false
+                );
                 if(visibility >= 0f){
-                    sumVisibility[k] += visibility;
-                    visibilityCount[k]++;
+                    trialVis[k] = visibility;
+                    trialVisValid[k] = true;
+                    hasPoint = true;
                 }
             }
         }
 
-        int pointCapAgg = MAX_SIMULATED_INSTANCES, pointCapBal = MAX_SIMULATED_INSTANCES, pointCapCons = MAX_SIMULATED_INSTANCES;
-        boolean foundPtAgg = false, foundPtBal = false, foundPtCons = false;
-        for(int k = 2; k <= MAX_SIMULATED_INSTANCES; k++){
-            if(visibilityCount[k] == 0) continue;
-            float visibility = sumVisibility[k] / visibilityCount[k];
-            if(!foundPtAgg && visibility <= POINT_VISIBILITY_AGG){
-                pointCapAgg = k - 1;
-                foundPtAgg = true;
-            }
-            if(!foundPtBal && visibility <= POINT_VISIBILITY_BAL){
-                pointCapBal = k - 1;
-                foundPtBal = true;
-            }
-            if(!foundPtCons && visibility <= POINT_VISIBILITY_CONS){
-                pointCapCons = k - 1;
-                foundPtCons = true;
-            }
-        }
-
-        areaCapAgg = Mathf.clamp(areaCapAgg, 1, MAX_SIMULATED_INSTANCES);
-        areaCapBal = Mathf.clamp(Math.max(areaCapAgg, areaCapBal), 1, MAX_SIMULATED_INSTANCES);
-        areaCapCons = Mathf.clamp(Math.max(areaCapBal, areaCapCons), 1, MAX_SIMULATED_INSTANCES);
-
-        pointCapAgg = Mathf.clamp(Math.min(pointCapAgg, areaCapAgg), 1, MAX_SIMULATED_INSTANCES);
-        pointCapBal = Mathf.clamp(Math.min(Math.max(pointCapAgg, pointCapBal), areaCapBal), 1, MAX_SIMULATED_INSTANCES);
-        pointCapCons = Mathf.clamp(Math.min(Math.max(pointCapBal, pointCapCons), areaCapCons), 1, MAX_SIMULATED_INSTANCES);
-
-        fx.dedupAreaCapAggressive = areaCapAgg;
-        fx.dedupAreaCapBalanced = areaCapBal;
-        fx.dedupAreaCapConservative = areaCapCons;
-        fx.dedupPointCapAggressive = pointCapAgg;
-        fx.dedupPointCapBalanced = pointCapBal;
-        fx.dedupPointCapConservative = pointCapCons;
+        entry.mergeViewTrial(probeR, trialCoverage, trialObscured, hasPoint, trialVis, trialVisValid);
     }
 
     private static float sampleEffectiveLifetime(Effect fx, ProbeBoundsBatch batch, EffectContainer container, int seed, float rot, float fallbackLife){
@@ -504,28 +883,32 @@ public final class EffectSizeProber{
         return (!Float.isFinite(eff) || eff <= 0.001f) ? fallbackLife : eff;
     }
 
-    private static ProbeResult runDryProbe(
+    private static ProbeResult runDryProbeRange(
         Effect fx,
         ProbeBoundsBatch batch,
         EffectContainer container,
         float rot,
         float defaultLife,
+        int seedStart,
+        int seedEnd,
+        float[] progressSteps,
         @Nullable MidStats midStats
     ){
-        float seed1Life = sampleEffectiveLifetime(fx, batch, container, 1, rot, defaultLife);
-        boolean perSeedLife = Math.abs(seed1Life - fx.lifetime) > 0.01f;
+        float firstLife = sampleEffectiveLifetime(fx, batch, container, seedStart, rot, defaultLife);
+        boolean perSeedLife = Math.abs(firstLife - fx.lifetime) > 0.01f;
+        int midStep = progressSteps == BAKE_PROGRESS ? BAKE_MID_STEP_INDEX : MID_STEP_INDEX;
 
         batch.reset(null);
         if(midStats != null) midStats.reset();
 
-        for(int seed = 1; seed <= PROBE_SEEDS; seed++){
-            float effLife = (seed == 1)
-                ? seed1Life
-                : (perSeedLife ? sampleEffectiveLifetime(fx, batch, container, seed, rot, defaultLife) : seed1Life);
+        for(int seed = seedStart; seed <= seedEnd; seed++){
+            float effLife = (seed == seedStart)
+                ? firstLife
+                : (perSeedLife ? sampleEffectiveLifetime(fx, batch, container, seed, rot, defaultLife) : firstLife);
             batch.setActiveMidStats(null);
-            for(int s = 0; s < PROBE_PROGRESS.length; s++){
-                float p = PROBE_PROGRESS[s];
-                boolean captureMid = (midStats != null && seed == 1 && s == MID_STEP_INDEX);
+            for(int s = 0; s < progressSteps.length; s++){
+                float p = progressSteps[s];
+                boolean captureMid = (midStats != null && seed == seedStart && s == midStep);
                 batch.setActiveMidStats(captureMid ? midStats : null);
                 container.set(seed, Color.white, effLife * p, effLife, rot, 0f, 0f, null);
                 Draw.reset();
@@ -534,23 +917,6 @@ public final class EffectSizeProber{
         }
         batch.setActiveMidStats(null);
         return batch.snapshot();
-    }
-
-    private static boolean isDirectional(ProbeResult a, ProbeResult c){
-        float r = Math.max(a.maxR, c.maxR);
-        float cxA = (a.minX + a.maxX) * 0.5f;
-        float cyA = (a.minY + a.maxY) * 0.5f;
-        float cxC = (c.minX + c.maxX) * 0.5f;
-        float cyC = (c.minY + c.maxY) * 0.5f;
-        float centroidShift = (float)Math.hypot(cxC - cxA, cyC - cyA);
-        if(centroidShift > Math.max(2f, r * 0.25f)){
-            return true;
-        }
-        float edgeShift = Math.max(
-            Math.max(Math.abs(c.minX - a.minX), Math.abs(c.maxX - a.maxX)),
-            Math.max(Math.abs(c.minY - a.minY), Math.abs(c.maxY - a.maxY))
-        );
-        return edgeShift > Math.max(3f, r * 0.30f);
     }
 
     private static boolean isHollowRing(int totalRegionDraws, MidStats mid){
@@ -568,6 +934,66 @@ public final class EffectSizeProber{
             && mid.maxX > 0.5f * midMaxR
             && mid.minY < -0.5f * midMaxR
             && mid.maxY > 0.5f * midMaxR;
+    }
+
+    private static final class ProbeTarget{
+        final String key;
+        @Nullable Entry entry;
+        final Seq<Effect> effects = new Seq<>(false, 2, Effect.class);
+
+        ProbeTarget(String key, @Nullable Entry entry){
+            this.key = key;
+            this.entry = entry;
+        }
+
+        void applyAll(){
+            if(entry == null) return;
+            for(int i = 0; i < effects.size; i++){
+                entry.applyTo(effects.get(i));
+            }
+        }
+    }
+
+    /**
+     * Strictly prioritizes effects with {@code areaTrials < ROLLING_CEILING} (lowest trials first),
+     * then once all are at {@code ROLLING_CEILING} prioritizes the least-recently-refreshed entries.
+     */
+    private static final Comparator<ProbeTarget> REFINE_ORDER = (a, b) -> {
+        int ta = a.entry != null ? a.entry.areaTrials : 0;
+        int tb = b.entry != null ? b.entry.areaTrials : 0;
+        boolean aUnder = ta < EffectProbeStore.ROLLING_CEILING;
+        boolean bUnder = tb < EffectProbeStore.ROLLING_CEILING;
+        if(aUnder != bUnder) return aUnder ? -1 : 1;
+        if(aUnder && ta != tb) return Integer.compare(ta, tb);
+        long sa = a.entry != null ? a.entry.lastRefreshSeq : 0L;
+        long sb = b.entry != null ? b.entry.lastRefreshSeq : 0L;
+        return Long.compare(sa, sb);
+    };
+
+    private static final class SessionState{
+        final EffectProbeStore store;
+        final @Nullable Fi cacheFile;
+        final Seq<ProbeTarget> newTargets = new Seq<>(false, 16, ProbeTarget.class);
+        final PriorityQueue<ProbeTarget> refineHeap = new PriorityQueue<>(64, REFINE_ORDER);
+        final ProbeBoundsBatch probeBatch = new ProbeBoundsBatch();
+        final EffectContainer container = new EffectContainer();
+        final MidStats midStats = new MidStats();
+        final StampWorkspace workspace = new StampWorkspace();
+
+        int newTotal;
+        int newDone;
+        long newFinishedMs;
+        double phase2BudgetMs;
+        double phase2SpentMs;
+        int refinedTrials;
+        boolean dirty;
+        boolean active;
+
+        SessionState(EffectProbeStore store, @Nullable Fi cacheFile, boolean initiallyDirty){
+            this.store = store;
+            this.cacheFile = cacheFile;
+            this.dirty = initiallyDirty;
+        }
     }
 
     private static final class MidStats{
@@ -598,12 +1024,15 @@ public final class EffectSizeProber{
     ){}
 
     private static final class StampWorkspace{
-        final Stamp[] stamps = new Stamp[STAMP_COUNT];
-        final Stamp[] activeStamps = new Stamp[STAMP_COUNT];
+        final Stamp[] stamps = new Stamp[STAMPS_PER_TRIAL];
+        final Stamp[] activeStamps = new Stamp[STAMPS_PER_TRIAL];
         final CompositeCanvas canvas = new CompositeCanvas();
+        final float[] trialObscured = new float[MAX_SIMULATED_INSTANCES + 1];
+        final float[] trialVis = new float[MAX_SIMULATED_INSTANCES + 1];
+        final boolean[] trialVisValid = new boolean[MAX_SIMULATED_INSTANCES + 1];
 
         StampWorkspace(){
-            for(int i = 0; i < STAMP_COUNT; i++){
+            for(int i = 0; i < STAMPS_PER_TRIAL; i++){
                 stamps[i] = new Stamp();
             }
         }
@@ -614,8 +1043,8 @@ public final class EffectSizeProber{
         final float[] addBright = new float[STAMP_CELLS];
 
         void reset(){
-            java.util.Arrays.fill(trans, 1f);
-            java.util.Arrays.fill(addBright, 0f);
+            Arrays.fill(trans, 1f);
+            Arrays.fill(addBright, 0f);
         }
 
         float composite(Stamp s, int ox, int oy, boolean wrap){
@@ -680,8 +1109,8 @@ public final class EffectSizeProber{
         void reset(float halfExtent){
             this.halfExtent = Math.max(0.5f, halfExtent);
             this.cellStep = (2f * this.halfExtent) / STAMP_SIZE;
-            java.util.Arrays.fill(trans, 1f);
-            java.util.Arrays.fill(addBright, 0f);
+            Arrays.fill(trans, 1f);
+            Arrays.fill(addBright, 0f);
             minX = STAMP_SIZE;
             minY = STAMP_SIZE;
             maxX = -1;
@@ -1050,6 +1479,11 @@ public final class EffectSizeProber{
     }
 
     private static final class StubTexture extends Texture{
+        StubTexture(){
+            this.width = 4096;
+            this.height = 4096;
+        }
+
         @Override
         public boolean isDisposed(){
             return false;
@@ -1061,30 +1495,32 @@ public final class EffectSizeProber{
     }
 
     private static final class StubAtlas extends TextureAtlas{
-        private final AtlasRegion white;
+        private final AtlasRegion whiteRegion;
 
         StubAtlas(AtlasRegion white){
+            this.whiteRegion = white;
             this.white = white;
+            this.error = white;
         }
 
         @Override
         public AtlasRegion white(){
-            return white;
+            return whiteRegion;
         }
 
         @Override
         public AtlasRegion find(String name){
-            return white;
+            return whiteRegion;
         }
 
         @Override
         public TextureRegion find(String name, String def){
-            return white;
+            return whiteRegion;
         }
 
         @Override
         public TextureRegion find(String name, TextureRegion def){
-            return white;
+            return whiteRegion;
         }
 
         @Override

@@ -107,6 +107,8 @@ public class Rules{
     public boolean worldProcessorPlayerLink = true;
     /** If true, world processors can be edited and placed on this map. */
     public boolean allowEditWorldProcessors = false;
+    /** If true, campaign-only buildings (landing pads, launch pads, interplanetary accelerator) can be placed and configured in custom games. */
+    public boolean allowCampaignBlocks = false;
     /** If true, world processors no longer update. Used for testing. */
     public boolean disableWorldProcessors = false;
     /** How much health blocks start with. */

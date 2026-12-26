@@ -177,6 +177,10 @@ public class MultiCoreTests{
 
     @Test
     void benchmarkMultiCoreVsVanilla(){
+        // Full JIT warmup across both single-core and multi-core paths so Standard Heavy isn't skewed by C2 compilation
+        runStressBenchmark(false, false, 60, 0);
+        runStressBenchmark(true, false, 60, 0);
+
         BenchResult vanilla = runStressBenchmark(false, false);
         BenchResult multi = runStressBenchmark(true, false);
         BenchResult megaVanilla = runStressBenchmark(false, true);
@@ -218,6 +222,10 @@ public class MultiCoreTests{
     }
 
     private BenchResult runStressBenchmark(boolean multiCore, boolean mega){
+        return runStressBenchmark(multiCore, mega, 60, 100);
+    }
+
+    private BenchResult runStressBenchmark(boolean multiCore, boolean mega, int warmupTicks, int ticks){
         reset();
         MultiCoreConfig.enabled = multiCore;
         int mapSize = mega ? 340 : 240;
@@ -279,12 +287,14 @@ public class MultiCoreTests{
         }
 
         // Warmup JIT & caches
-        for(int w = 0; w < 30; w++){
+        for(int w = 0; w < warmupTicks; w++){
             stepTick();
+        }
+        if(ticks <= 0){
+            return new BenchResult(0, 0, 0, 0, 0, 0, 0);
         }
 
         long totalNs = 0, buildNs = 0, unitNs = 0, bulletNs = 0, powerNs = 0, physWaitNs = 0, miscNs = 0;
-        int ticks = 100;
         for(int t = 0; t < ticks; t++){
             long t0 = System.nanoTime();
             stepTick();
@@ -1117,7 +1127,7 @@ public class MultiCoreTests{
             MultiCoreConfig.gpuInstancing = true;
 
             float[] layers = ir.bucketLayers();
-            assertEquals(59, layers.length);
+            assertEquals(62, layers.length);
             for(int i = 1; i < layers.length; i++){
                 assertTrue(layers[i] > layers[i - 1], "Layer buckets must stay strictly ascending at index " + i + ": " + layers[i - 1] + " vs " + layers[i]);
             }
@@ -1307,7 +1317,7 @@ public class MultiCoreTests{
             assertTrue(((mindustry.world.draw.DrawMulti)((mindustry.world.blocks.power.Battery)Blocks.battery).drawer).canUseBlockLayerInstancing());
             assertTrue(((mindustry.world.draw.DrawMulti)((mindustry.world.blocks.power.Battery)Blocks.batteryLarge).drawer).canUseBlockLayerInstancing());
             assertTrue(((mindustry.world.draw.DrawMulti)((mindustry.world.blocks.production.GenericCrafter)Blocks.cryofluidMixer).drawer).canUseBlockLayerInstancing());
-            assertFalse(((mindustry.world.draw.DrawMulti)((mindustry.world.blocks.power.ImpactReactor)Blocks.impactReactor).drawer).canUseBlockLayerInstancing());
+            assertTrue(((mindustry.world.draw.DrawMulti)((mindustry.world.blocks.power.ImpactReactor)Blocks.impactReactor).drawer).canUseBlockLayerInstancing());
 
             var layeredMulti = new mindustry.world.draw.DrawMulti(
                 new mindustry.world.draw.DrawDefault(),
@@ -3036,6 +3046,206 @@ public class MultiCoreTests{
             if(prevNoSteam == null) System.clearProperty("mindustry.nosteam"); else System.setProperty("mindustry.nosteam", prevNoSteam);
             if(prevNoSteamShort == null) System.clearProperty("nosteam"); else System.setProperty("nosteam", prevNoSteamShort);
             mindustry.core.Version.init();
+        }
+    }
+
+    @Test
+    void testEffectProbeStoreCumulativeAndRollingReplacement() throws Exception{
+        // 1. Stable content keys: independent of insertion order / id, sensitive to geometric field edits
+        var peA1 = new mindustry.entities.effect.ParticleEffect(){{
+            particles = 8;
+            length = 24f;
+            sizeFrom = 4f;
+            sizeTo = 0f;
+            lifetime = 30f;
+        }};
+        var peA2 = new mindustry.entities.effect.ParticleEffect(){{
+            particles = 8;
+            length = 24f;
+            sizeFrom = 4f;
+            sizeTo = 0f;
+            lifetime = 30f;
+        }};
+        var peB = new mindustry.entities.effect.ParticleEffect(){{
+            particles = 14;
+            length = 40f;
+            sizeFrom = 6f;
+            sizeTo = 1f;
+            lifetime = 30f;
+        }};
+        String keyA1 = mindustry.entities.EffectProbeStore.computeSingleKey(peA1);
+        String keyA2 = mindustry.entities.EffectProbeStore.computeSingleKey(peA2);
+        String keyB = mindustry.entities.EffectProbeStore.computeSingleKey(peB);
+        assertEquals(keyA1, keyA2, "Identical ParticleEffects must produce the same stable key regardless of fx.id");
+        assertNotEquals(keyA1, keyB, "Changed ParticleEffect parameters must invalidate key automatically");
+        assertTrue(mindustry.entities.EffectProbeStore.computeSingleKey(Fx.blastExplosion).startsWith("fx:blastExplosion:"));
+
+        // 2. Cumulative exact mean for 1..63 trials, then 63/64 rolling replacement once at ceiling (64)
+        var entry = new mindustry.entities.EffectProbeStore.Entry("test:rolling", mindustry.entities.EffectProbeStore.SOURCE_LIVE);
+        entry.setStructuredGeometry(mindustry.entities.Effect.DedupSizeKind.ROUND_FIXED, false, 16f, 0f, 0f);
+
+        float[] highObscured = new float[13];
+        float[] lowObscured = new float[13];
+        float[] highVis = new float[13];
+        float[] lowVis = new float[13];
+        boolean[] allValid = new boolean[13];
+        for(int k = 1; k <= 12; k++){
+            highObscured[k] = Math.min(1f, k * 0.15f); // saturates early (~k=2..4)
+            lowObscured[k] = Math.min(1f, k * 0.03f);  // saturates late (~k=7..12)
+            highVis[k] = Math.max(0.05f, 1f - k * 0.25f);
+            lowVis[k] = Math.max(0.20f, 1f - k * 0.05f);
+            allValid[k] = k >= 2;
+        }
+
+        // Fill exactly 64 trials with high-saturation data
+        for(int t = 0; t < 64; t++){
+            entry.mergeViewTrial(16f, 0.50f, highObscured, true, highVis, allValid);
+        }
+        assertEquals(64, entry.areaTrials);
+        assertEquals(64, entry.seedCursor);
+        assertEquals(0.50f, entry.sumCoverage / entry.areaTrials, 1e-4f);
+
+        var dummyFx = new mindustry.entities.Effect(25f, 40f, e -> {});
+        entry.applyTo(dummyFx);
+        int initialBalArea = dummyFx.dedupAreaCapBalanced;
+        assertTrue(initialBalArea <= 4, "High-saturation data should yield low balanced area cap, got " + initialBalArea);
+
+        // Now feed 160 new low-saturation trials; ceiling stays pinned at 64 while old data gets replaced!
+        for(int t = 0; t < 160; t++){
+            entry.mergeViewTrial(16f, 0.08f, lowObscured, true, lowVis, allValid);
+        }
+        assertEquals(64, entry.areaTrials, "Effective window weight must remain capped at 64");
+        assertEquals(224, entry.seedCursor, "seedCursor must advance monotonically past 64 for non-repeating seeds");
+        assertTrue(entry.sumCoverage / entry.areaTrials < 0.14f, "Rolling EMA must phase out old coverage data");
+        entry.applyTo(dummyFx);
+        assertTrue(dummyFx.dedupAreaCapBalanced >= 9, "New low-saturation data must replace old caps, got " + dummyFx.dedupAreaCapBalanced);
+
+        // 3. Binary serialization round-trip + game-update bakedVersion merge (preserves SOURCE_LIVE mod entries)
+        java.nio.file.Path tmpDir = java.nio.file.Files.createTempDirectory("mdts-probe-store");
+        try{
+            arc.files.Fi bakedV1 = new arc.files.Fi(tmpDir.resolve("baked-v1.bin").toFile());
+            arc.files.Fi bakedV2 = new arc.files.Fi(tmpDir.resolve("baked-v2.bin").toFile());
+            arc.files.Fi diskFile = new arc.files.Fi(tmpDir.resolve("disk.bin").toFile());
+
+            var sV1 = new mindustry.entities.EffectProbeStore();
+            sV1.bakedVersion = 1;
+            var b1 = entry.copy();
+            b1.source = mindustry.entities.EffectProbeStore.SOURCE_BAKED;
+            sV1.entries.put("fx:test:1", b1);
+            sV1.saveSync(bakedV1);
+
+            // Simulate user disk cache containing baked v1 + a custom mod LIVE entry
+            var sDisk = mindustry.entities.EffectProbeStore.loadMerged(bakedV1, null);
+            var modEntry = new mindustry.entities.EffectProbeStore.Entry("pe:modcustom", mindustry.entities.EffectProbeStore.SOURCE_LIVE);
+            modEntry.setStructuredGeometry(mindustry.entities.Effect.DedupSizeKind.ROUND_FIXED, false, 12f, 0f, 0f);
+            modEntry.mergeViewTrial(12f, 0.2f, lowObscured, true, lowVis, allValid);
+            sDisk.entries.put(modEntry.key, modEntry);
+            sDisk.saveSync(diskFile);
+
+            // Simulate game update with bakedVersion=2 updating fx:test:1
+            var sV2 = new mindustry.entities.EffectProbeStore();
+            sV2.bakedVersion = 2;
+            var b2 = new mindustry.entities.EffectProbeStore.Entry("fx:test:1", mindustry.entities.EffectProbeStore.SOURCE_BAKED);
+            b2.setStructuredGeometry(mindustry.entities.Effect.DedupSizeKind.ROUND_FIXED, false, 22f, 0f, 0f);
+            b2.mergeViewTrial(22f, 0.4f, highObscured, true, highVis, allValid);
+            sV2.entries.put(b2.key, b2);
+            sV2.saveSync(bakedV2);
+
+            var merged = mindustry.entities.EffectProbeStore.loadMerged(bakedV2, diskFile);
+            assertEquals(2, merged.bakedVersion);
+            assertEquals(22f, merged.entries.get("fx:test:1").derivedVisualRadius, 1e-4f, "Newer bakedVersion must refresh BAKED vanilla entry");
+            assertNotNull(merged.entries.get("pe:modcustom"), "Game update must preserve accumulated LIVE mod entries");
+            assertEquals(1, merged.entries.get("pe:modcustom").areaTrials);
+        }finally{
+            try(var walk = java.nio.file.Files.walk(tmpDir)){
+                walk.sorted(java.util.Comparator.reverseOrder()).forEach(p -> p.toFile().delete());
+            }
+        }
+    }
+
+    @Test
+    void testBundledVanillaPreBakeAndFrameSlicedSession() throws Exception{
+        arc.files.Fi bakedFile = new arc.files.Fi(mindustry.entities.EffectProbeStore.BAKED_ASSET_PATH);
+        if(!bakedFile.exists()){
+            arc.files.Fi alt = new arc.files.Fi("../core/assets/" + mindustry.entities.EffectProbeStore.BAKED_ASSET_PATH);
+            if(alt.exists()) bakedFile = alt;
+        }
+
+        // Optional offline regeneration hook: -Dmindustry.bakeDedupProbe=true
+        if(Boolean.getBoolean("mindustry.bakeDedupProbe")){
+            arc.files.Fi aatls = new arc.files.Fi("sprites/sprites.aatls");
+            if(!aatls.exists()) aatls = new arc.files.Fi("../core/assets/sprites/sprites.aatls");
+            arc.files.Fi out = aatls.parent().parent().child(mindustry.entities.EffectProbeStore.BAKED_ASSET_PATH);
+            mindustry.entities.EffectSizeProber.bakeVanillaFromAatls(
+                aatls, out,
+                mindustry.entities.EffectProbeStore.PREBAKE_GEOM_SEEDS,
+                mindustry.entities.EffectProbeStore.PREBAKE_VIEW_TRIALS
+            );
+            bakedFile = out;
+        }
+
+        assertTrue(bakedFile.exists(), "Bundled vanilla pre-bake asset must exist at " + bakedFile.absolutePath());
+        var loaded = mindustry.entities.EffectProbeStore.loadMerged(bakedFile, null);
+        assertTrue(loaded.entries.size() >= 200, "Bundled pre-bake should contain vanilla effect entries, got " + loaded.entries.size());
+        var blastEntry = loaded.entries.get(mindustry.entities.EffectProbeStore.computeSingleKey(Fx.blastExplosion));
+        assertNotNull(blastEntry, "Bundled pre-bake must include Fx.blastExplosion");
+        assertEquals(mindustry.entities.EffectProbeStore.PREBAKE_VIEW_TRIALS, blastEntry.areaTrials,
+            "Bundled vanilla pre-bake must start at 32 trials");
+
+        // Verify cross-JVM key stability: ALL vanilla Effect.all must hit the bundled pre-bake with ZERO misses!
+        mindustry.entities.EffectSizeProber.beginStartupSession(bakedFile, null, mindustry.entities.Effect.all);
+        assertFalse(mindustry.entities.EffectSizeProber.isPreparingNewEffects(),
+            "All vanilla effects must hit the bundled pre-bake with 0 new misses across fresh JVM launches");
+        mindustry.entities.EffectSizeProber.clearSessionForTests();
+
+        // Test frame-sliced session with 1 brand-new 0-sample mod effect + bundled pre-bake
+        int prevEffectCount = mindustry.entities.Effect.all.size;
+        java.nio.file.Path tmpDir = java.nio.file.Files.createTempDirectory("mdts-probe-session");
+        try{
+            var customModFx = new mindustry.entities.effect.ParticleEffect(){{
+                particles = 9;
+                length = 27.5f;
+                sizeFrom = 4.25f;
+                sizeTo = 0.75f;
+                lifetime = 33f;
+                colorFrom = arc.graphics.Color.valueOf("ff9933");
+                colorTo = arc.graphics.Color.valueOf("662200");
+            }};
+            arc.files.Fi diskCache = new arc.files.Fi(tmpDir.resolve("effect-dedup-cache.bin").toFile());
+
+            mindustry.entities.EffectSizeProber.beginStartupSession(bakedFile, diskCache, mindustry.entities.Effect.all);
+            assertTrue(mindustry.entities.EffectSizeProber.isPreparingNewEffects(), "Brand-new mod effect must trigger Phase 1");
+            assertNotNull(mindustry.entities.EffectSizeProber.menuStatusText());
+            assertTrue(mindustry.entities.EffectSizeProber.menuStatusAlpha() > 0.9f);
+
+            // Step slices until session finishes
+            int guard = 0;
+            while(mindustry.entities.EffectSizeProber.hasPendingSessionWork() && guard++ < 200){
+                mindustry.entities.EffectSizeProber.stepFrameSlice(8f);
+            }
+            assertFalse(mindustry.entities.EffectSizeProber.isPreparingNewEffects(), "Phase 1 must complete");
+            assertFalse(mindustry.entities.EffectSizeProber.hasPendingSessionWork(), "Session must finish cleanly");
+            assertTrue(customModFx.dedupAreaCapBalanced >= 1 && customModFx.dedupAreaCapBalanced <= 12);
+            assertTrue(customModFx.dedupPointCapBalanced >= 1 && customModFx.dedupPointCapBalanced <= customModFx.dedupAreaCapBalanced);
+
+            // Wait briefly for async save thread to flush cumulative disk cache
+            long waitEnd = System.currentTimeMillis() + 3000L;
+            while(!diskCache.exists() && System.currentTimeMillis() < waitEnd){
+                Thread.sleep(20L);
+            }
+            assertTrue(diskCache.exists(), "Cumulative disk cache must be written asynchronously after session");
+
+            var reloaded = mindustry.entities.EffectProbeStore.loadMerged(bakedFile, diskCache);
+            var modSaved = reloaded.entries.get(mindustry.entities.EffectProbeStore.computeSingleKey(customModFx));
+            assertNotNull(modSaved, "Custom mod effect must be saved into cumulative disk file");
+            assertTrue(modSaved.areaTrials >= 2,
+                "Phase 2 catch-up must prioritize lowest-trial new mod effect (<64) first, got trials=" + modSaved.areaTrials);
+        }finally{
+            mindustry.entities.EffectSizeProber.clearSessionForTests();
+            mindustry.entities.Effect.all.size = prevEffectCount;
+            try(var walk = java.nio.file.Files.walk(tmpDir)){
+                walk.sorted(java.util.Comparator.reverseOrder()).forEach(p -> p.toFile().delete());
+            }
         }
     }
 
