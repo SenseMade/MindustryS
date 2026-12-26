@@ -47,6 +47,8 @@ public class DesktopLauncher extends ClientLauncher{
     boolean useDiscord = !OS.hasProp("nodiscord"), loadError = false;
     private volatile boolean steamShutdown = false;
     private final AtomicBoolean flashingTaskbar = new AtomicBoolean(false);
+    private volatile int detectedMonitorMaxHz = 0;
+    private final AtomicBoolean monitorHzProbeStarted = new AtomicBoolean(false);
     Throwable steamError;
 
     public static void main(String[] arg){
@@ -763,6 +765,73 @@ public class DesktopLauncher extends ClientLauncher{
             }catch(Throwable ignored){
             }
         }
+    }
+
+    @Override
+    public int getMonitorMaxRefreshRate(){
+        int cached = detectedMonitorMaxHz;
+        if(cached >= 30 && cached <= 500) return cached;
+        if(monitorHzProbeStarted.compareAndSet(false, true)){
+            int awtHz = probeMonitorRefreshViaAwt();
+            if(awtHz >= 30 && awtHz <= 500){
+                detectedMonitorMaxHz = awtHz;
+                return awtHz;
+            }
+            if(OS.isWindows){
+                Thread t = new Thread(() -> {
+                    int winHz = probeWindowsRefreshRate();
+                    if(winHz >= 30 && winHz <= 500){
+                        detectedMonitorMaxHz = winHz;
+                    }
+                }, "Monitor-Refresh-Probe");
+                t.setDaemon(true);
+                t.start();
+            }
+        }
+        return ClientLauncher.menuUnlimitedCapFps;
+    }
+
+    private static int probeMonitorRefreshViaAwt(){
+        try{
+            Class<?> geCls = Class.forName("java.awt.GraphicsEnvironment");
+            if((Boolean)geCls.getMethod("isHeadless").invoke(null)) return 0;
+            Object ge = geCls.getMethod("getLocalGraphicsEnvironment").invoke(null);
+            Object[] devices = (Object[])geCls.getMethod("getScreenDevices").invoke(ge);
+            int maxHz = 0;
+            for(Object dev : devices){
+                Object dm = dev.getClass().getMethod("getDisplayMode").invoke(dev);
+                int hz = (Integer)dm.getClass().getMethod("getRefreshRate").invoke(dm);
+                if(hz > maxHz) maxHz = hz;
+            }
+            return maxHz;
+        }catch(Throwable ignored){
+            return 0;
+        }
+    }
+
+    private static int probeWindowsRefreshRate(){
+        try{
+            Process proc = new ProcessBuilder(
+                "powershell", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command",
+                "(Get-CimInstance Win32_VideoController | Measure-Object -Property CurrentRefreshRate -Maximum).Maximum"
+            ).redirectErrorStream(true).start();
+            String out;
+            try(InputStream in = proc.getInputStream()){
+                out = new String(in.readAllBytes(), StandardCharsets.UTF_8).trim();
+            }
+            if(!proc.waitFor(4, TimeUnit.SECONDS)){
+                proc.destroyForcibly();
+                return 0;
+            }
+            for(String line : out.split("\\r?\\n")){
+                String trimmed = line.trim();
+                if(trimmed.matches("\\d{2,3}")){
+                    return Integer.parseInt(trimmed);
+                }
+            }
+        }catch(Throwable ignored){
+        }
+        return 0;
     }
 
     @Override

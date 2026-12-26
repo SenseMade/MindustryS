@@ -5278,9 +5278,14 @@ public class ForkQoLTests{
         assertEquals(144, mindustry.ClientLauncher.resolveEffectiveFpsCap(144, false, false));
         assertEquals(60, mindustry.ClientLauncher.resolveEffectiveFpsCap(60, false, false));
 
-        // Main menu caps Unlimited FPS to prevent 100% GPU spin while respecting lower explicit caps
+        // Main menu caps FPS to monitor max refresh rate (or lower user cap) while supporting >240Hz monitors
         assertEquals(mindustry.ClientLauncher.menuUnlimitedCapFps, mindustry.ClientLauncher.resolveEffectiveFpsCap(245, true, false));
-        assertEquals(60, mindustry.ClientLauncher.resolveEffectiveFpsCap(60, true, false));
+        assertEquals(165, mindustry.ClientLauncher.resolveEffectiveFpsCap(245, true, false, 165));
+        assertEquals(360, mindustry.ClientLauncher.resolveEffectiveFpsCap(245, true, false, 360));
+        assertEquals(60, mindustry.ClientLauncher.resolveEffectiveFpsCap(245, true, false, 60));
+        assertEquals(60, mindustry.ClientLauncher.resolveEffectiveFpsCap(144, true, false, 60));
+        assertEquals(60, mindustry.ClientLauncher.resolveEffectiveFpsCap(60, true, false, 165));
+        assertEquals(mindustry.ClientLauncher.menuUnlimitedCapFps, mindustry.ClientLauncher.resolveEffectiveFpsCap(245, true, false, 0));
 
         // Background/unfocused always caps to <= backgroundCapFps (30) while preserving lower explicit caps
         assertEquals(mindustry.ClientLauncher.backgroundCapFps, mindustry.ClientLauncher.resolveEffectiveFpsCap(245, false, true));
@@ -5306,11 +5311,14 @@ public class ForkQoLTests{
         java.nio.file.Path enPath = java.nio.file.Path.of("bundles/bundle.properties");
         if(!java.nio.file.Files.exists(enPath)) enPath = java.nio.file.Path.of("../core/assets/bundles/bundle.properties");
         java.nio.file.Path zhPath = enPath.resolveSibling("bundle_zh_CN.properties");
+        java.nio.file.Path ruPath = enPath.resolveSibling("bundle_ru.properties");
 
         var en = new java.util.Properties();
         var zh = new java.util.Properties();
+        var ru = new java.util.Properties();
         try(var r = java.nio.file.Files.newBufferedReader(enPath, java.nio.charset.StandardCharsets.UTF_8)){ en.load(r); }
         try(var r = java.nio.file.Files.newBufferedReader(zhPath, java.nio.charset.StandardCharsets.UTF_8)){ zh.load(r); }
+        try(var r = java.nio.file.Files.newBufferedReader(ruPath, java.nio.charset.StandardCharsets.UTF_8)){ ru.load(r); }
 
         String[] requiredKeys = {
             "setting.multicore.name", "setting.gpuinstancing.name", "setting.effectdedupmode.name",
@@ -5333,6 +5341,12 @@ public class ForkQoLTests{
             assertFalse(en.getProperty(k).trim().isEmpty(), "Empty value in bundle.properties: " + k);
             assertNotNull(zh.getProperty(k), "Missing key in bundle_zh_CN.properties: " + k);
             assertFalse(zh.getProperty(k).trim().isEmpty(), "Empty value in bundle_zh_CN.properties: " + k);
+            assertNotNull(ru.getProperty(k), "Missing key in bundle_ru.properties: " + k);
+            assertFalse(ru.getProperty(k).trim().isEmpty(), "Empty value in bundle_ru.properties: " + k);
+        }
+        // Ensure zero missing keys in bundle_ru.properties compared to bundle.properties
+        for(String k : en.stringPropertyNames()){
+            assertNotNull(ru.getProperty(k), "Missing key in bundle_ru.properties: " + k);
         }
     }
 }

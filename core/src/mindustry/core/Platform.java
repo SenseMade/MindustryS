@@ -136,6 +136,11 @@ public interface Platform{
         return mindustry.Vars.control != null && mindustry.Vars.control.isWindowInBackground();
     }
 
+    /** Returns the highest active monitor refresh rate in Hz (used to cap Main Menu FPS). */
+    default int getMonitorMaxRefreshRate(){
+        return mindustry.ClientLauncher.menuUnlimitedCapFps;
+    }
+
     /** Requests OS user attention (e.g. flashes the taskbar icon orange on Windows) while in the background. */
     default void flashTaskbar(){
     }

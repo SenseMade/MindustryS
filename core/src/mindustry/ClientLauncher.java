@@ -42,13 +42,19 @@ public abstract class ClientLauncher extends ApplicationCore implements Platform
 
     /**
      * Resolves the effective desktop FPS cap (0 = unlimited).
-     * Prevents uncapped GPU spin (100% utilization) when unfocused/minimized or sitting on the main menu
-     * while preserving full unlimited FPS during active focused gameplay.
+     * Caps the Main Menu at the monitor's max refresh rate (or user cap if lower) and unfocused/minimized
+     * windows at {@link #backgroundCapFps} to prevent 100% GPU spin while idle, preserving full configured
+     * FPS during active focused gameplay.
      */
     public static int resolveEffectiveFpsCap(int configuredFpsCap, boolean inMenu, boolean inBackground){
+        return resolveEffectiveFpsCap(configuredFpsCap, inMenu, inBackground, menuUnlimitedCapFps);
+    }
+
+    public static int resolveEffectiveFpsCap(int configuredFpsCap, boolean inMenu, boolean inBackground, int monitorMaxRefreshHz){
         int target = (configuredFpsCap > 0 && configuredFpsCap <= 240) ? configuredFpsCap : 0;
-        if(inMenu && target == 0){
-            target = menuUnlimitedCapFps;
+        if(inMenu){
+            int menuCap = (monitorMaxRefreshHz >= 30 && monitorMaxRefreshHz <= 500) ? monitorMaxRefreshHz : menuUnlimitedCapFps;
+            target = target == 0 ? menuCap : Math.min(target, menuCap);
         }
         if(inBackground){
             target = target == 0 ? backgroundCapFps : Math.min(target, backgroundCapFps);
@@ -239,9 +245,10 @@ public abstract class ClientLauncher extends ApplicationCore implements Platform
         int configuredFps = ios ? 0 : Core.settings.getInt("fpscap", 120);
         boolean inMenu = finished && state != null && state.isMenu();
         boolean inBackground = finished && !mobile && isWindowInBackground();
-        int targetfps = ios ? 0 : resolveEffectiveFpsCap(configuredFps, inMenu, inBackground);
+        int monitorMaxHz = inMenu && !mobile ? getMonitorMaxRefreshRate() : menuUnlimitedCapFps;
+        int targetfps = ios ? 0 : resolveEffectiveFpsCap(configuredFps, inMenu, inBackground, monitorMaxHz);
         boolean changed = lastTargetFps != targetfps;
-        boolean limitFps = targetfps > 0 && targetfps <= 240;
+        boolean limitFps = targetfps > 0;
 
         lastTargetFps = targetfps;
 
