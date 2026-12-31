@@ -604,6 +604,19 @@ public final class MinimapSpriteRenderer{
         }
 
         // Synthetic building tile
+        // Match vanilla minimap: blocks with dynamic minimapColor (Sorters, Inverted Sorters, Duct Routers,
+        // Illuminators / LightBlocks, and modded equivalents) render their exact configured color across the tile.
+        int dynamicColor = real.minimapColor(tile);
+        if(dynamicColor != 0){
+            int col = mulRgba(dynamicColor | 0xff, darkMul, darkMul, darkMul);
+            for(int sy = 0; sy < PX_PER_TILE; sy++){
+                for(int sx = 0; sx < PX_PER_TILE; sx++){
+                    out.set(basePx + sx, basePy + sy, col);
+                }
+            }
+            return;
+        }
+
         int floorOverride = (tile.overlay() == Blocks.air) ? tile.floor().minimapColor(tile) : 0;
         int baseFloor = floorOverride != 0 ? floorOverride : MapIO.colorFor(Blocks.air, tile.floor(), tile.overlay(), Team.derelict);
         baseFloor = mulRgba(baseFloor, darkMul, darkMul, darkMul);
@@ -913,7 +926,17 @@ public final class MinimapSpriteRenderer{
                 }
 
                 // Synthetic building tile
-                int baseFloor = tileColorOverrides[idx] != 0 && overlay == Blocks.air ? tileColorOverrides[idx] : MapIO.colorFor(Blocks.air, floor, overlay, Team.derelict);
+                if(tileColorOverrides[idx] != 0){
+                    int col = tileColorOverrides[idx] | 0xff;
+                    for(int sy = 0; sy < PX_PER_TILE; sy++){
+                        for(int sx = 0; sx < PX_PER_TILE; sx++){
+                            raw.set(basePx + sx, basePy + sy, col);
+                        }
+                    }
+                    continue;
+                }
+
+                int baseFloor = MapIO.colorFor(Blocks.air, floor, overlay, Team.derelict);
                 int teamRgba = team.color.rgba8888();
                 int size = Math.max(1, wall.size);
 

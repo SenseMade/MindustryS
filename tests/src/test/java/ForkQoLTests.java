@@ -2251,6 +2251,7 @@ public class ForkQoLTests{
     @Test
     void testSidebarAlertsClusteringAndPersistence(){
         SidebarAlerts alerts = new SidebarAlerts();
+        alerts.rules.getBuiltIn(SidebarAlerts.AlertKind.blocksDestroyed).triggerValue = 0f;
 
         // 1. Nearby block destruction clusters into one entry and keeps highest-value block icon/title
         alerts.recordBlockDestroyed(Blocks.conveyor, 100f, 100f);
@@ -2570,6 +2571,7 @@ public class ForkQoLTests{
     @Test
     void testLeftSidebarMergedChronologicalFeedAndExpiry(){
         LeftSidebarFragment sidebar = new LeftSidebarFragment();
+        sidebar.alerts.rules.getBuiltIn(SidebarAlerts.AlertKind.blocksDestroyed).triggerValue = 0f;
 
         // Add 8 chats (> vanilla 5 limit) and interleave an alert chronologically
         sidebar.addCollapsedChat("Chat 1", 1000L);
@@ -3931,6 +3933,7 @@ public class ForkQoLTests{
 
         // 2. Stale ping auto-expires at 60s regardless of alertHistoryMin
         SidebarAlerts alerts = new SidebarAlerts();
+        alerts.rules.getBuiltIn(SidebarAlerts.AlertKind.blocksDestroyed).triggerValue = 0f;
         long baseMs = 1_000_000L;
         alerts.recordPlayerPing("Alice", 100f, 100f, "Look here");
         alerts.entries.get(0).triggeredMillis = baseMs;
@@ -4111,12 +4114,38 @@ public class ForkQoLTests{
             assertFalse(ruMap.isEmpty());
             assertNotNull(ruMap.get("block.thorium-reactor.name"));
 
-            // Homograph skip-list protection
+            // Hybrid 3-tier glossary:
+            // 1. Hard-skipped ultra-generic word ("wave") -> untouched, zero glosses
             ChatTranslator.GlossaryMaskResult waveMask = ChatTranslator.GameGlossary.applyMask("next wave coming", "en", "zh-CN");
             assertEquals(0, waveMask.replacements.size);
+            assertEquals(0, waveMask.glossTerms.size);
+
+            // 2. Tier-1 unambiguous term ("Thorium Reactor") -> direct inline MNDTR0 replacement
             ChatTranslator.GlossaryMaskResult reactorMask = ChatTranslator.GameGlossary.applyMask("build a Thorium Reactor now", "en", "zh-CN");
             assertEquals(1, reactorMask.replacements.size);
             assertEquals("钍反应堆", reactorMask.replacements.get(0));
+            assertTrue(reactorMask.maskedText.contains("MNDTR0"));
+
+            // 3. Tier-2 dual-meaning single words in a mixed sentence -> sent untouched to MT + smart gold gloss!
+            ChatTranslator.GlossaryMaskResult hybridMask = ChatTranslator.GameGlossary.applyMask("build meltdown and flare, lead them north", "en", "zh-CN");
+            assertEquals("build meltdown and flare, lead them north", hybridMask.maskedText,
+                "Tier-2 terms must stay intact in mixed sentences so MT preserves full context/grammar");
+            assertEquals(0, hybridMask.replacements.size);
+            assertEquals(3, hybridMask.glossTerms.size);
+            assertTrue(hybridMask.glossTerms.contains("熔毁"));
+            assertTrue(hybridMask.glossTerms.contains("星辉"));
+            assertTrue(hybridMask.glossTerms.contains("铅"));
+
+            // Smart post-processing: already-correct term ("星辉") highlighted inline in gold; missed terms ("熔毁", "铅") appended cleanly!
+            String annotatedDisplay = ChatTranslator.GameGlossary.applyGlossAnnotations("建造崩溃和星辉，带他们去北边", hybridMask.glossTerms, true);
+            assertEquals("建造崩溃和[#e8d19c]星辉[white]，带他们去北边 [#e8d19c](熔毁 \u00B7 铅)[white]", annotatedDisplay);
+            String annotatedPlain = ChatTranslator.GameGlossary.applyGlossAnnotations("建造崩溃和星辉，带他们去北边", hybridMask.glossTerms, false);
+            assertEquals("建造崩溃和星辉，带他们去北边 (熔毁 \u00B7 铅)", annotatedPlain);
+
+            // 4. Pure Tier-2 message alone ("meltdown") -> instant offline 0-quota shortcut!
+            ChatTranslator.GlossaryMaskResult pureTier2 = ChatTranslator.GameGlossary.applyMask("meltdown", "en", "zh-CN");
+            assertTrue(pureTier2.fullyCovered);
+            assertEquals("熔毁", ChatTranslator.GameGlossary.restoreTerms(pureTier2.maskedText, pureTier2.replacements, false));
 
             // 5. Outgoing /tr command parser & aliases
             ChatTranslator.OutgoingTranslateCommand trZh = ChatTranslator.parseOutgoingTranslateCommand("/tr zh need cryo", "");
@@ -4597,6 +4626,7 @@ public class ForkQoLTests{
 
             SidebarAlerts chainAlerts = new SidebarAlerts();
             chainAlerts.rules.load();
+            chainAlerts.rules.getBuiltIn(SidebarAlerts.AlertKind.blocksDestroyed).triggerValue = 0f;
             float t = Vars.tilesize;
             chainAlerts.recordBlockDestroyed(null, 0f, 0f);
             chainAlerts.recordBlockDestroyed(null, 10f * t, 0f);
@@ -4695,7 +4725,7 @@ public class ForkQoLTests{
         assertTrue(ctrl.isActive());
         assertTrue(ctrl.isHolding());
         float spinAfterHold = ctrl.dashSpinDeg();
-        assertTrue(spinAfterHold > 2f && spinAfterHold < 8f, "Dashed indicator must spin slowly while key is held");
+        assertEquals(mindustry.graphics.RangeViewerOverlay.SPIN_DEG_PER_SEC * 0.25f, spinAfterHold, 0.01f, "Dashed indicator must spin smoothly while key is held");
         assertFalse(ctrl.update(false, 0f, 0.25f, false));
         assertTrue(ctrl.isActive(), "Tap from OFF must leave Range Viewer ON");
         assertFalse(ctrl.isHolding());
@@ -5287,10 +5317,10 @@ public class ForkQoLTests{
         assertEquals(60, mindustry.ClientLauncher.resolveEffectiveFpsCap(60, true, false, 165));
         assertEquals(mindustry.ClientLauncher.menuUnlimitedCapFps, mindustry.ClientLauncher.resolveEffectiveFpsCap(245, true, false, 0));
 
-        // Background/unfocused always caps to <= backgroundCapFps (30) while preserving lower explicit caps
-        assertEquals(mindustry.ClientLauncher.backgroundCapFps, mindustry.ClientLauncher.resolveEffectiveFpsCap(245, false, true));
-        assertEquals(mindustry.ClientLauncher.backgroundCapFps, mindustry.ClientLauncher.resolveEffectiveFpsCap(245, true, true));
-        assertEquals(mindustry.ClientLauncher.backgroundCapFps, mindustry.ClientLauncher.resolveEffectiveFpsCap(144, false, true));
+        // Background/unfocused does NOT throttle to 30 FPS (preserves full configured / menu cap)
+        assertEquals(0, mindustry.ClientLauncher.resolveEffectiveFpsCap(245, false, true));
+        assertEquals(mindustry.ClientLauncher.menuUnlimitedCapFps, mindustry.ClientLauncher.resolveEffectiveFpsCap(245, true, true));
+        assertEquals(144, mindustry.ClientLauncher.resolveEffectiveFpsCap(144, false, true));
         assertEquals(15, mindustry.ClientLauncher.resolveEffectiveFpsCap(15, false, true));
     }
 
@@ -5344,9 +5374,1877 @@ public class ForkQoLTests{
             assertNotNull(ru.getProperty(k), "Missing key in bundle_ru.properties: " + k);
             assertFalse(ru.getProperty(k).trim().isEmpty(), "Empty value in bundle_ru.properties: " + k);
         }
-        // Ensure zero missing keys in bundle_ru.properties compared to bundle.properties
+        // Ensure zero missing keys in bundle_ru.properties and bundle_zh_CN.properties across all EN bundle keys
         for(String k : en.stringPropertyNames()){
+            assertNotNull(zh.getProperty(k), "Missing key in bundle_zh_CN.properties: " + k);
             assertNotNull(ru.getProperty(k), "Missing key in bundle_ru.properties: " + k);
+            if(k.startsWith("iconstudio.") || k.startsWith("sidebar.") || k.startsWith("watcher.")
+                || k.startsWith("snapshots.") || k.startsWith("audiobalancer.") || k.startsWith("rangeviewer.")
+                || k.startsWith("setting.qol.") || k.startsWith("effectdedup.") || k.startsWith("hud.wave.")
+                || k.startsWith("keybind.") || k.equals("category.fork_qol.name")){
+                assertFalse(zh.getProperty(k).trim().isEmpty(), "Empty MindustryS key in bundle_zh_CN.properties: " + k);
+                assertFalse(ru.getProperty(k).trim().isEmpty(), "Empty MindustryS key in bundle_ru.properties: " + k);
+            }
+        }
+    }
+
+    @Test
+    void testSidebarScrollSettlesWithoutRollWhileClosed() throws Exception{
+        // 1. Verify Arc ScrollPane behavior: setScrollPercentY(1f) alone leaves visualScrollY lagging,
+        //    whereas setScrollPercentY(1f) + updateVisualScroll() snaps both to maxY with zero residual roll.
+        arc.scene.ui.layout.Table content = new arc.scene.ui.layout.Table();
+        for(int i = 0; i < 30; i++){
+            content.add(new arc.scene.Element()).size(260f, 30f).row();
+        }
+        arc.scene.ui.ScrollPane pane = new arc.scene.ui.ScrollPane(content, new arc.scene.ui.ScrollPane.ScrollPaneStyle());
+        pane.setSize(280f, 200f);
+        pane.layout();
+        assertTrue(pane.getMaxY() > 400f, "Overflow ScrollPane must have positive maxY");
+
+        // Smooth scroll while hidden leaves visualScrollY behind (would visibly roll when drawer becomes visible)
+        pane.setScrollPercentY(1f);
+        assertEquals(pane.getMaxY(), pane.getScrollY(), 0.01f);
+        assertEquals(0f, pane.getVisualScrollY(), 0.01f, "Without updateVisualScroll, visualScrollY stays at 0");
+
+        // Instant snap settles visualScrollY immediately
+        pane.updateVisualScroll();
+        assertEquals(pane.getMaxY(), pane.getVisualScrollY(), 0.01f, "updateVisualScroll must snap visualScrollY to maxY");
+
+        // 2. Bar.snap() must safely handle null fraction and settle value/blink immediately
+        mindustry.ui.Bar emptyBar = new mindustry.ui.Bar();
+        emptyBar.snap();
+        final float[] frac = {1f};
+        mindustry.ui.Bar liveBar = new mindustry.ui.Bar("HP", arc.graphics.Color.green, () -> frac[0]);
+        liveBar.flash();
+        frac[0] = 0.25f;
+        liveBar.snap();
+        java.lang.reflect.Field valField = mindustry.ui.Bar.class.getDeclaredField("value");
+        java.lang.reflect.Field blinkField = mindustry.ui.Bar.class.getDeclaredField("blink");
+        valField.setAccessible(true);
+        blinkField.setAccessible(true);
+        assertEquals(0.25f, valField.getFloat(liveBar), 1e-4f, "Bar.snap() must update value to current fraction");
+        assertEquals(0f, blinkField.getFloat(liveBar), 1e-4f, "Bar.snap() must clear stale damage blink");
+
+        // 3. Verify ChatPanel, ConsolePanel, SnapshotsPanel, and LeftSidebarFragment settle while closed & on reveal
+        java.nio.file.Path leftPath = java.nio.file.Path.of("../src/mindustry/ui/fragments/LeftSidebarFragment.java");
+        if(!java.nio.file.Files.exists(leftPath)) leftPath = java.nio.file.Path.of("../core/src/mindustry/ui/fragments/LeftSidebarFragment.java");
+        if(!java.nio.file.Files.exists(leftPath)) leftPath = java.nio.file.Path.of("core/src/mindustry/ui/fragments/LeftSidebarFragment.java");
+        java.nio.file.Path sidebarDir = leftPath.getParent().getParent().resolve("sidebar");
+
+        String leftSrc = java.nio.file.Files.readString(leftPath).replace("\r\n", "\n");
+        assertTrue(leftSrc.contains("private void scrollToBottomInstant(") && leftSrc.contains("pane.updateVisualScroll();"),
+            "LeftSidebarFragment must provide scrollToBottomInstant with updateVisualScroll()");
+        assertTrue(leftSrc.contains("prepareActiveTabForReveal();"),
+            "LeftSidebarFragment must settle active tab synchronously when drawer reveals or tab switches");
+        assertFalse(leftSrc.contains("if(nowReady && !wasReady){\n            if(activeTab == TabId.chat && chatPanel != null && chatPanel.autoScroll()){\n                chatPanel.scheduleScrollBottom();"),
+            "Opening animation ready check must snap instead of scheduling a delayed smooth roll");
+        assertTrue(leftSrc.contains("consolePanel.sync(vis);"),
+            "ConsolePanel must sync while closed via its built-in SidebarTool onUpdate so output settles before open");
+
+        String chatSrc = java.nio.file.Files.readString(sidebarDir.resolve("ChatPanel.java")).replace("\r\n", "\n");
+        assertTrue(chatSrc.contains("if(result.fullRebuild || !chatTabVisible){\n                snapScrollBottom();"),
+            "ChatPanel must snap scroll immediately when syncing while closed or on another tab");
+
+        String consoleSrc = java.nio.file.Files.readString(sidebarDir.resolve("ConsolePanel.java")).replace("\r\n", "\n");
+        assertTrue(consoleSrc.contains("public void sync(boolean consoleTabVisible)") && consoleSrc.contains("snapScrollBottom();"),
+            "ConsolePanel must snap scroll immediately while hidden");
+
+        String snapSrc = java.nio.file.Files.readString(sidebarDir.resolve("SnapshotsPanel.java")).replace("\r\n", "\n");
+        assertTrue(snapSrc.contains("public void sync(boolean snapshotsTabVisible)") && snapSrc.contains("host.scrollToBottomInstant(scroll);"),
+            "SnapshotsPanel must sync and snap scroll immediately while hidden");
+    }
+
+    @Test
+    void testRangeViewerCombinedUnionArcs(){
+        // 1. Single circle -> 1 full circle arc
+        Seq<mindustry.graphics.RangeViewerOverlay.UnionArc> single =
+            mindustry.graphics.RangeViewerOverlay.computeUnionArcs(new float[]{10f, 20f, 100f}, 1);
+        assertEquals(1, single.size);
+        assertTrue(single.first().isFullCircle());
+
+        // 2. Two disjoint circles -> 2 full circle arcs
+        Seq<mindustry.graphics.RangeViewerOverlay.UnionArc> disjoint =
+            mindustry.graphics.RangeViewerOverlay.computeUnionArcs(new float[]{0f, 0f, 50f, 200f, 0f, 50f}, 2);
+        assertEquals(2, disjoint.size);
+        assertTrue(disjoint.get(0).isFullCircle() && disjoint.get(1).isFullCircle());
+
+        // 3. Two overlapping equal circles at distance R -> each loses 120 deg (2pi/3), leaving 240 deg (4pi/3) stitched
+        float r = 100f;
+        Seq<mindustry.graphics.RangeViewerOverlay.UnionArc> overlap =
+            mindustry.graphics.RangeViewerOverlay.computeUnionArcs(new float[]{0f, 0f, r, r, 0f, r}, 2);
+        assertEquals(2, overlap.size, "Overlapping pair must stitch across 0/2pi seam into exactly 2 continuous arcs");
+        float expectedSpan = arc.math.Mathf.PI2 * (2f / 3f);
+        assertEquals(expectedSpan, overlap.get(0).endRad - overlap.get(0).startRad, 0.01f);
+        assertEquals(expectedSpan, overlap.get(1).endRad - overlap.get(1).startRad, 0.01f);
+
+        // 4. Strictly contained circle is completely pruned
+        Seq<mindustry.graphics.RangeViewerOverlay.UnionArc> contained =
+            mindustry.graphics.RangeViewerOverlay.computeUnionArcs(new float[]{0f, 0f, 120f, 15f, 10f, 40f}, 2);
+        assertEquals(1, contained.size);
+        assertEquals(120f, contained.first().radius, 0.01f);
+        assertTrue(contained.first().isFullCircle());
+
+        // 5. Two identical stacked circles must emit 1 outer boundary (not 0 or 2)
+        Seq<mindustry.graphics.RangeViewerOverlay.UnionArc> stacked =
+            mindustry.graphics.RangeViewerOverlay.computeUnionArcs(new float[]{50f, 50f, 80f, 50f, 50f, 80f}, 2);
+        assertEquals(1, stacked.size);
+        assertTrue(stacked.first().isFullCircle());
+
+        // 6. 3-circle cluster: every point on every emitted outer arc must not lie strictly inside any other circle
+        float[] cluster = {0f, 0f, 100f, 70f, 0f, 100f, 35f, 60f, 90f};
+        Seq<mindustry.graphics.RangeViewerOverlay.UnionArc> arcs =
+            mindustry.graphics.RangeViewerOverlay.computeUnionArcs(cluster, 3);
+        assertTrue(arcs.size >= 3);
+        for(var a : arcs){
+            for(int s = 1; s <= 7; s++){
+                float ang = a.startRad + (a.endRad - a.startRad) * (s / 8f);
+                float px = a.cx + arc.math.Mathf.cos(ang) * a.radius;
+                float py = a.cy + arc.math.Mathf.sin(ang) * a.radius;
+                for(int c = 0; c < 3; c++){
+                    float cx = cluster[c * 3], cy = cluster[c * 3 + 1], cr = cluster[c * 3 + 2];
+                    float dist = arc.math.Mathf.dst(px, py, cx, cy);
+                    assertTrue(dist >= cr - 0.1f, "Outer union arc point must never fall strictly inside another circle");
+                }
+            }
+        }
+    }
+
+    @Test
+    void testSmartSafeBridgeAutoLink(){
+        var itemBridge = (mindustry.world.blocks.distribution.ItemBridge)Blocks.itemBridge;
+        var liquidBridge = (mindustry.world.blocks.distribution.ItemBridge)Blocks.bridgeConduit;
+        try{
+            mindustry.world.blocks.distribution.ItemBridge.resetAutoLinkState();
+
+            // 1. Pure decision table
+            assertTrue(mindustry.world.blocks.distribution.ItemBridge.shouldAutoLink(false, null, -1));
+            assertFalse(mindustry.world.blocks.distribution.ItemBridge.shouldAutoLink(true, null, -1));
+            assertFalse(mindustry.world.blocks.distribution.ItemBridge.shouldAutoLink(false, new arc.math.geom.Point2(2, 0), -1));
+            assertFalse(mindustry.world.blocks.distribution.ItemBridge.shouldAutoLink(false, null, arc.math.geom.Point2.pack(5, 5)));
+
+            // Setup test world
+            mindustry.world.Tiles tiles = Vars.world.resize(24, 24);
+            Vars.world.beginMapLoad();
+            tiles.fill();
+            for(int x = 0; x < 24; x++){
+                for(int y = 0; y < 24; y++){
+                    tiles.getn(x, y).setFloor(Blocks.stone.asFloor());
+                }
+            }
+            Vars.world.endMapLoad();
+
+            // 2. Manual 3-click chain still auto-links: (4,4) -> (7,4) -> (10,4)
+            Vars.world.tile(4, 4).setBlock(Blocks.itemBridge, Team.sharded);
+            var b1 = (mindustry.world.blocks.distribution.ItemBridge.ItemBridgeBuild)Vars.world.tile(4, 4).build;
+            b1.playerPlaced(null);
+            assertSame(b1, itemBridge.lastBuild);
+
+            Vars.world.tile(7, 4).setBlock(Blocks.itemBridge, Team.sharded);
+            var b2 = (mindustry.world.blocks.distribution.ItemBridge.ItemBridgeBuild)Vars.world.tile(7, 4).build;
+            b2.playerPlaced(null);
+            assertEquals(b2.pos(), b1.link, "Manual click 2 must auto-link from click 1");
+            assertEquals(-1, b2.link);
+            assertSame(b2, itemBridge.lastBuild);
+
+            Vars.world.tile(10, 4).setBlock(Blocks.itemBridge, Team.sharded);
+            var b3 = (mindustry.world.blocks.distribution.ItemBridge.ItemBridgeBuild)Vars.world.tile(10, 4).build;
+            b3.playerPlaced(null);
+            assertEquals(b3.pos(), b2.link, "Manual click 3 must auto-link from click 2");
+            assertSame(b3, itemBridge.lastBuild);
+
+            // 3. Clearing lastBuild (deselect / block switch) breaks the chain cleanly across all subclasses
+            Vars.world.tile(4, 14).setBlock(Blocks.bridgeConduit, Team.sharded);
+            var lb1 = (mindustry.world.blocks.distribution.ItemBridge.ItemBridgeBuild)Vars.world.tile(4, 14).build;
+            lb1.playerPlaced(null);
+            assertSame(lb1, liquidBridge.lastBuild);
+
+            mindustry.world.blocks.distribution.ItemBridge.clearAllLastBuilds();
+            assertNull(itemBridge.lastBuild);
+            assertNull(liquidBridge.lastBuild);
+
+            Vars.world.tile(13, 4).setBlock(Blocks.itemBridge, Team.sharded);
+            var b4 = (mindustry.world.blocks.distribution.ItemBridge.ItemBridgeBuild)Vars.world.tile(13, 4).build;
+            b4.playerPlaced(null);
+            assertEquals(-1, b3.link, "Cleared anchor must not hijack next manual bridge");
+            assertSame(b4, itemBridge.lastBuild);
+
+            // 4. Suppressed schematic / rebuild / drag-line bridges do not hijack or arm lastBuild
+            int schemA = arc.math.geom.Point2.pack(13, 7);
+            int schemB = arc.math.geom.Point2.pack(16, 7);
+            mindustry.world.blocks.distribution.ItemBridge.suppressAutoLink(schemA);
+            mindustry.world.blocks.distribution.ItemBridge.suppressAutoLink(schemB);
+
+            Vars.world.tile(13, 7).setBlock(Blocks.itemBridge, Team.sharded);
+            var sa = (mindustry.world.blocks.distribution.ItemBridge.ItemBridgeBuild)Vars.world.tile(13, 7).build;
+            sa.playerPlaced(null);
+            assertEquals(-1, b4.link, "Suppressed bridge must not hijack armed lastBuild");
+            assertSame(b4, itemBridge.lastBuild, "Suppressed bridge must not overwrite lastBuild");
+
+            Vars.world.tile(16, 7).setBlock(Blocks.itemBridge, Team.sharded);
+            var sb = (mindustry.world.blocks.distribution.ItemBridge.ItemBridgeBuild)Vars.world.tile(16, 7).build;
+            sb.playerPlaced(null);
+            assertEquals(-1, sa.link, "Suppressed schematic bridges must not auto-link to each other");
+            assertEquals(-1, sb.link);
+
+            // 5. Explicit schematic/rebuild config (even unlinked exit config) never hijacks or arms lastBuild
+            Vars.world.tile(13, 1).setBlock(Blocks.itemBridge, Team.sharded);
+            var rebuiltExit = (mindustry.world.blocks.distribution.ItemBridge.ItemBridgeBuild)Vars.world.tile(13, 1).build;
+            var exitCfg = rebuiltExit.config(); // Point2(-1 - x, -1 - y), non-null even when link == -1
+            rebuiltExit.configured(null, exitCfg);
+            rebuiltExit.playerPlaced(exitCfg);
+            assertEquals(-1, b4.link, "Rebuilt exit bridge with explicit config must not hijack lastBuild");
+            assertEquals(-1, rebuiltExit.link);
+            assertSame(b4, itemBridge.lastBuild);
+
+            // 6. allowAutoLink clears stale suppression when user manually places on that tile
+            int stalePos = arc.math.geom.Point2.pack(16, 4);
+            mindustry.world.blocks.distribution.ItemBridge.suppressAutoLink(stalePos);
+            mindustry.world.blocks.distribution.ItemBridge.allowAutoLink(stalePos);
+            Vars.world.tile(16, 4).setBlock(Blocks.itemBridge, Team.sharded);
+            var b5 = (mindustry.world.blocks.distribution.ItemBridge.ItemBridgeBuild)Vars.world.tile(16, 4).build;
+            b5.playerPlaced(null);
+            assertEquals(b5.pos(), b4.link, "Manual placement after allowAutoLink must still connect");
+
+            // 7. Destroyed & replaced lastBuild must not be matched by findLink
+            Vars.world.tile(16, 4).setAir();
+            Vars.world.tile(16, 4).setBlock(Blocks.itemBridge, Team.sharded);
+            assertNull(itemBridge.findLink(19, 4), "findLink must ignore stale destroyed lastBuild");
+        }finally{
+            mindustry.world.blocks.distribution.ItemBridge.resetAutoLinkState();
+        }
+    }
+
+    @Test
+    void testPressReleaseBuildingConfig(){
+        boolean prevSetting = ForkQoL.pressReleaseConfig;
+        try{
+            ForkQoL.pressReleaseConfig = true;
+
+            mindustry.world.Tiles tiles = Vars.world.resize(24, 24);
+            Vars.world.beginMapLoad();
+            tiles.fill();
+            for(int x = 0; x < 24; x++){
+                for(int y = 0; y < 24; y++){
+                    tiles.getn(x, y).setFloor(Blocks.stone.asFloor());
+                }
+            }
+            Vars.world.endMapLoad();
+
+            var frag = new mindustry.ui.fragments.BlockConfigFragment();
+            var root = new arc.scene.ui.layout.WidgetGroup();
+            frag.build(root);
+
+            var selectedField = mindustry.ui.fragments.BlockConfigFragment.class.getDeclaredField("selected");
+            selectedField.setAccessible(true);
+            var tableField = mindustry.ui.fragments.BlockConfigFragment.class.getDeclaredField("table");
+            tableField.setAccessible(true);
+            var popupTable = (arc.scene.ui.layout.Table)tableField.get(frag);
+
+            // Place test buildings
+            Vars.world.tile(4, 4).setBlock(Blocks.itemBridge, Team.sharded);
+            Vars.world.tile(7, 4).setBlock(Blocks.itemBridge, Team.sharded);
+            Vars.world.tile(4, 10).setBlock(Blocks.powerNode, Team.sharded);
+            Vars.world.tile(7, 10).setBlock(Blocks.battery, Team.sharded);
+            Vars.world.tile(12, 10).setBlock(Blocks.microProcessor, Team.sharded);
+            Vars.world.tile(15, 10).setBlock(Blocks.vault, Team.sharded);
+            Vars.world.tile(12, 4).setBlock(Blocks.sorter, Team.sharded);
+
+            var bridgeA = (mindustry.world.blocks.distribution.ItemBridge.ItemBridgeBuild)Vars.world.tile(4, 4).build;
+            var bridgeB = (mindustry.world.blocks.distribution.ItemBridge.ItemBridgeBuild)Vars.world.tile(7, 4).build;
+            var node = (mindustry.world.blocks.power.PowerNode.PowerNodeBuild)Vars.world.tile(4, 10).build;
+            var battery = Vars.world.tile(7, 10).build;
+            var proc = (mindustry.world.blocks.logic.LogicBlock.LogicBuild)Vars.world.tile(12, 10).build;
+            var vault = Vars.world.tile(15, 10).build;
+            var sorter = Vars.world.tile(12, 4).build;
+
+            // 1. Bridge quick click (release on same building) -> stays open, no link
+            frag.showConfig(bridgeA);
+            frag.beginPressRelease(bridgeA, 100f, 100f);
+            assertTrue(frag.isPressReleaseActive());
+            assertFalse(frag.finishPressRelease(101f, 101f, bridgeA.x, bridgeA.y, bridgeA));
+            assertTrue(frag.isShown(), "Quick click on same building must keep config open");
+            assertEquals(-1, bridgeA.link);
+
+            // 2. Bridge press-drag-release onto valid target B -> links A -> B and closes immediately
+            frag.beginPressRelease(bridgeA, 100f, 100f);
+            assertTrue(frag.finishPressRelease(160f, 100f, bridgeB.x, bridgeB.y, bridgeB));
+            assertEquals(bridgeB.pos(), bridgeA.link, "Press-drag-release must link Bridge A -> B");
+            assertFalse(frag.isShown(), "Press-drag-release link must close selection immediately");
+
+            // 3. Bridge reverse press-drag-release B -> A -> reverses link and closes immediately
+            frag.showConfig(bridgeB);
+            frag.beginPressRelease(bridgeB, 160f, 100f);
+            assertTrue(frag.finishPressRelease(100f, 100f, bridgeA.x, bridgeA.y, bridgeA));
+            assertEquals(bridgeA.pos(), bridgeB.link, "Press-drag-release onto incoming bridge must reverse link");
+            assertEquals(-1, bridgeA.link);
+            assertFalse(frag.isShown());
+
+            // 4. Micro-jitter (< 5px) onto empty ground -> treated as quick click, stays open
+            frag.showConfig(bridgeA);
+            frag.beginPressRelease(bridgeA, 100f, 100f);
+            assertFalse(frag.finishPressRelease(102f, 101f, 0f, 0f, null));
+            assertTrue(frag.isShown(), "Sub-threshold micro-jitter must stay open like quick click");
+
+            // 5. Intentional drag (>= 5px) onto empty ground -> cancels and closes
+            frag.beginPressRelease(bridgeA, 100f, 100f);
+            assertTrue(frag.finishPressRelease(140f, 100f, 0f, 0f, null));
+            assertFalse(frag.isShown(), "Dragging off onto empty ground must close config");
+
+            // 6. Power Node: quick click stays open without auto-linking; drag-release onto battery links and closes
+            frag.showConfig(node);
+            frag.beginPressRelease(node, 200f, 200f);
+            assertFalse(frag.finishPressRelease(200f, 200f, node.x, node.y, node));
+            assertTrue(frag.isShown());
+            assertEquals(0, node.power.links.size, "Quick click on Power Node must not trigger double-tap auto-link");
+
+            frag.beginPressRelease(node, 200f, 200f);
+            assertTrue(frag.finishPressRelease(260f, 200f, battery.x, battery.y, battery));
+            assertTrue(node.power.links.contains(battery.pos()), "Press-drag-release must link Power Node -> Battery");
+            assertFalse(frag.isShown());
+
+            // 7. Logic Processor: press-drag-release onto Vault links it and closes
+            selectedField.set(frag, proc);
+            popupTable.clearChildren();
+            popupTable.visible = true;
+            frag.beginPressRelease(proc, 300f, 300f);
+            assertTrue(frag.finishPressRelease(360f, 300f, vault.x, vault.y, vault));
+            assertTrue(proc.links.contains(l -> l.x == vault.tileX() && l.y == vault.tileY() && l.valid),
+                "Press-drag-release must link Logic Processor -> Vault");
+            assertFalse(frag.isShown());
+
+            // 8. Popup button hit: releasing over an enabled popup Button fires click & closes;
+            //    releasing over non-button popup padding keeps open;
+            //    releasing over an unrelated building cancels without opening it.
+            boolean[] buttonFired = {false};
+            selectedField.set(frag, sorter);
+            popupTable.clearChildren();
+            popupTable.visible = true;
+            popupTable.setBounds(400f, 400f, 120f, 60f);
+            popupTable.setScale(1f, 1f);
+            var btn = new arc.scene.ui.Button(new arc.scene.ui.Button.ButtonStyle());
+            btn.clicked(() -> buttonFired[0] = true);
+            var padElem = new arc.scene.Element();
+            popupTable.add(btn).size(60f, 60f);
+            popupTable.add(padElem).size(60f, 60f);
+            popupTable.layout();
+
+            // Releasing on non-button popup area keeps popup open; hover target lookup ignores padding
+            assertSame(btn, frag.findHoveredMenuTarget(430f, 430f), "Hovering enabled popup button must resolve for select box");
+            assertNull(frag.findHoveredMenuTarget(490f, 430f), "Hovering non-button padding must not show select box");
+            frag.beginPressRelease(sorter, 380f, 380f);
+            assertTrue(frag.finishPressRelease(490f, 430f, sorter.x, sorter.y, sorter));
+            assertTrue(frag.isShown(), "Releasing on non-button popup area must keep popup open");
+            assertFalse(buttonFired[0]);
+
+            // Releasing on Button triggers click and closes popup (even if scaleX is mid-animation)
+            popupTable.scaleX = 0.25f;
+            frag.beginPressRelease(sorter, 380f, 380f);
+            assertTrue(frag.finishPressRelease(430f, 430f, sorter.x, sorter.y, sorter));
+            assertTrue(buttonFired[0], "Releasing on popup Button must fire its click action");
+            assertFalse(frag.isShown(), "Releasing on popup Button must close popup");
+
+            // Dragging off Sorter onto unrelated Vault cancels without opening Vault
+            selectedField.set(frag, sorter);
+            popupTable.clearChildren();
+            popupTable.visible = true;
+            frag.beginPressRelease(sorter, 380f, 380f);
+            assertTrue(frag.finishPressRelease(450f, 380f, vault.x, vault.y, vault));
+            assertFalse(frag.isShown(), "Dragging off Sorter onto unrelated building must cancel cleanly");
+
+            // 9. Link aid classification (possible targets only: none / link / unlink)
+            assertEquals(mindustry.ui.fragments.BlockConfigFragment.LinkPreviewKind.none,
+                mindustry.ui.fragments.BlockConfigFragment.classifyPressReleaseTarget(sorter, vault));
+            assertEquals(mindustry.ui.fragments.BlockConfigFragment.LinkPreviewKind.none,
+                mindustry.ui.fragments.BlockConfigFragment.classifyPressReleaseTarget(bridgeB, bridgeB));
+            assertEquals(mindustry.ui.fragments.BlockConfigFragment.LinkPreviewKind.none,
+                mindustry.ui.fragments.BlockConfigFragment.classifyPressReleaseTarget(bridgeB, null),
+                "Open space must show no aid line");
+            assertEquals(mindustry.ui.fragments.BlockConfigFragment.LinkPreviewKind.none,
+                mindustry.ui.fragments.BlockConfigFragment.classifyPressReleaseTarget(bridgeB, vault),
+                "Invalid target must show no aid line");
+            assertEquals(mindustry.ui.fragments.BlockConfigFragment.LinkPreviewKind.unlink,
+                mindustry.ui.fragments.BlockConfigFragment.classifyPressReleaseTarget(bridgeB, bridgeA),
+                "Hovering an already-linked bridge must preview unlink");
+            assertEquals(mindustry.ui.fragments.BlockConfigFragment.LinkPreviewKind.link,
+                mindustry.ui.fragments.BlockConfigFragment.classifyPressReleaseTarget(bridgeA, bridgeB),
+                "Hovering an incoming bridge must preview the reversed link");
+            assertEquals(mindustry.ui.fragments.BlockConfigFragment.LinkPreviewKind.unlink,
+                mindustry.ui.fragments.BlockConfigFragment.classifyPressReleaseTarget(node, battery),
+                "Hovering an already-linked power target must preview unlink");
+            assertEquals(mindustry.ui.fragments.BlockConfigFragment.LinkPreviewKind.unlink,
+                mindustry.ui.fragments.BlockConfigFragment.classifyPressReleaseTarget(proc, vault),
+                "Hovering an already-linked logic target must preview unlink");
+
+            // 10. Setting off disables press-and-release
+            ForkQoL.pressReleaseConfig = false;
+            frag.showConfig(bridgeA);
+            frag.beginPressRelease(bridgeA, 100f, 100f);
+            assertFalse(frag.isPressReleaseActive(), "Disabling setting must prevent press-and-release activation");
+        }catch(Exception e){
+            throw new RuntimeException(e);
+        }finally{
+            ForkQoL.pressReleaseConfig = prevSetting;
+        }
+    }
+
+    @Test
+    void testSorterFamilyTracksItemFlux(){
+        var prevState = Vars.state.getState();
+        float prevDelta = arc.util.Time.delta;
+        float prevTime = arc.util.Time.time;
+        var fragment = new mindustry.ui.fragments.PlacementFragment();
+        try{
+            Vars.state.set(GameState.State.playing);
+
+            mindustry.world.Tiles tiles = Vars.world.resize(20, 12);
+            Vars.world.beginMapLoad();
+            tiles.fill();
+            for(int x = 0; x < 20; x++){
+                for(int y = 0; y < 12; y++){
+                    tiles.getn(x, y).setFloor(Blocks.stone.asFloor());
+                }
+            }
+            Vars.world.endMapLoad();
+
+            mindustry.world.Block[] family = {
+                Blocks.sorter,
+                Blocks.invertedSorter,
+                Blocks.overflowGate,
+                Blocks.underflowGate,
+                Blocks.junction
+            };
+
+            arc.util.Time.delta = 1f;
+            for(int i = 0; i < family.length; i++){
+                int x = 2 + i * 3;
+                int y = 5;
+                // Place a source conveyor to the left, the block at (x, y), and an itemVoid to the right & above/below
+                Vars.world.tile(x - 1, y).setBlock(Blocks.conveyor, Team.sharded, 0);
+                Vars.world.tile(x, y).setBlock(family[i], Team.sharded);
+                Vars.world.tile(x + 1, y).setBlock(Blocks.itemVoid, Team.sharded);
+                Vars.world.tile(x, y + 1).setBlock(Blocks.itemVoid, Team.sharded);
+                Vars.world.tile(x, y - 1).setBlock(Blocks.itemVoid, Team.sharded);
+
+                var src = Vars.world.tile(x - 1, y).build;
+                var target = Vars.world.tile(x, y).build;
+                assertNotNull(target.flowItems(), family[i].name + " must expose flowItems()");
+
+                // Hover target and push items through it
+                for(int t = 0; t < 45; t++){
+                    arc.util.Time.time += 1f;
+                    fragment.updateFlowTracking(target);
+                    if(target.acceptItem(src, Items.copper)){
+                        target.handleItem(src, Items.copper);
+                    }
+                    if(target instanceof mindustry.world.blocks.distribution.Junction.JunctionBuild){
+                        target.updateTile();
+                    }
+                }
+
+                assertTrue(target.flowItems().getTotalFlowRate() > 0f,
+                    family[i].name + " must report positive total flux when items pass through");
+                assertTrue(target.flowItems().getFlowRate(Items.copper) > 0f,
+                    family[i].name + " must report positive copper flux");
+
+                // Unhover resets cleanly
+                fragment.updateFlowTracking(null);
+                assertTrue(target.flowItems().getTotalFlowRate() < 0f,
+                    family[i].name + " flux must stop cleanly when unhovered");
+            }
+        }finally{
+            fragment.updateFlowTracking(null);
+            arc.util.Time.delta = prevDelta;
+            arc.util.Time.time = prevTime;
+            Vars.state.set(prevState);
+        }
+    }
+
+    @Test
+    void testSidebarToolApiRegistryOrderIsolationAndConsoleFallback(){
+        boolean prevLeftSidebar = ForkQoL.leftSidebar;
+        try{
+            mindustry.ui.sidebar.SidebarTools.resetAllForTests();
+            ForkQoL.leftSidebar = true;
+
+            // Register core + optional built-in tools mimicking LeftSidebarFragment
+            var chat = new mindustry.ui.sidebar.SidebarTool(mindustry.ui.sidebar.SidebarTools.ID_CHAT).title("Chat").order(10);
+            chat.builtIn = true;
+            chat.core = true;
+            mindustry.ui.sidebar.SidebarTools.register(chat);
+
+            var alerts = new mindustry.ui.sidebar.SidebarTool(mindustry.ui.sidebar.SidebarTools.ID_ALERTS).title("Watcher").order(20);
+            alerts.builtIn = true;
+            alerts.core = true;
+            mindustry.ui.sidebar.SidebarTools.register(alerts);
+
+            var console = new mindustry.ui.sidebar.SidebarTool(mindustry.ui.sidebar.SidebarTools.ID_CONSOLE).title("Console").order(30);
+            console.builtIn = true;
+            mindustry.ui.sidebar.SidebarTools.register(console);
+
+            // Register external mod tools with structured pills
+            var modA = new mindustry.ui.sidebar.SidebarTool("testmod.alpha")
+                .title("Alpha Tool")
+                .order(5) // Even with lower numeric order, built-ins stay grouped before external tools by default
+                .pill(() -> mindustry.ui.sidebar.SidebarToolPill.of("Alpha 100%"));
+            var modB = new mindustry.ui.sidebar.SidebarTool("testmod.beta")
+                .title("Beta Tool")
+                .order(10)
+                .pill(() -> mindustry.ui.sidebar.SidebarToolPill.of("Beta Active"));
+            mindustry.ui.sidebar.SidebarTools.register(modA);
+            mindustry.ui.sidebar.SidebarTools.register(modB);
+
+            // 1. Default ordering: built-in tabs first, then external mod tools
+            var ordered = mindustry.ui.sidebar.SidebarTools.all();
+            assertEquals(5, ordered.size);
+            assertEquals(mindustry.ui.sidebar.SidebarTools.ID_CHAT, ordered.get(0).id);
+            assertEquals(mindustry.ui.sidebar.SidebarTools.ID_ALERTS, ordered.get(1).id);
+            assertEquals(mindustry.ui.sidebar.SidebarTools.ID_CONSOLE, ordered.get(2).id);
+            assertEquals("testmod.alpha", ordered.get(3).id);
+            assertEquals("testmod.beta", ordered.get(4).id);
+
+            // 2. Core tabs cannot be hidden or unregistered; optional built-in Console CAN be hidden and restores vanilla fallback
+            mindustry.ui.sidebar.SidebarTools.setHiddenByUser(mindustry.ui.sidebar.SidebarTools.ID_CHAT, true);
+            mindustry.ui.sidebar.SidebarTools.setHiddenByUser(mindustry.ui.sidebar.SidebarTools.ID_ALERTS, true);
+            assertFalse(mindustry.ui.sidebar.SidebarTools.isHiddenByUser(mindustry.ui.sidebar.SidebarTools.ID_CHAT));
+            assertFalse(mindustry.ui.sidebar.SidebarTools.isHiddenByUser(mindustry.ui.sidebar.SidebarTools.ID_ALERTS));
+            assertFalse(mindustry.ui.sidebar.SidebarTools.unregister(mindustry.ui.sidebar.SidebarTools.ID_CHAT));
+
+            assertTrue(mindustry.ui.sidebar.SidebarTools.isConsoleHostedInSidebar(),
+                "Console must be hosted in sidebar when leftSidebar is active and Console is shown");
+            mindustry.ui.sidebar.SidebarTools.setHiddenByUser(mindustry.ui.sidebar.SidebarTools.ID_CONSOLE, true);
+            assertTrue(mindustry.ui.sidebar.SidebarTools.isHiddenByUser(mindustry.ui.sidebar.SidebarTools.ID_CONSOLE));
+            assertFalse(mindustry.ui.sidebar.SidebarTools.isConsoleHostedInSidebar(),
+                "Hiding Console from sidebar must hand Console back to vanilla F8 Console");
+            mindustry.ui.sidebar.SidebarTools.setHiddenByUser(mindustry.ui.sidebar.SidebarTools.ID_CONSOLE, false);
+            assertTrue(mindustry.ui.sidebar.SidebarTools.isConsoleHostedInSidebar());
+
+            // 3. Custom drag-reordering works directly to any index and persists in display order
+            assertTrue(mindustry.ui.sidebar.SidebarTools.reorderTool("testmod.beta", 1));
+            var reordered = mindustry.ui.sidebar.SidebarTools.all();
+            assertEquals(mindustry.ui.sidebar.SidebarTools.ID_CHAT, reordered.get(0).id);
+            assertEquals("testmod.beta", reordered.get(1).id);
+            assertEquals(mindustry.ui.sidebar.SidebarTools.ID_ALERTS, reordered.get(2).id);
+
+            // Reordering pinned schematic tags directly by index also works cleanly
+            Seq<String> prevTags = ForkQoL.getSidebarSchematicTags();
+            try{
+                ForkQoL.saveSidebarSchematicTags(Seq.with("Power", "Defense", "Factory"));
+                assertTrue(ForkQoL.reorderSidebarSchematicTag("Factory", 0));
+                Seq<String> tagsAfter = ForkQoL.getSidebarSchematicTags();
+                assertEquals(Seq.with("Factory", "Power", "Defense"), tagsAfter);
+                assertFalse(ForkQoL.reorderSidebarSchematicTag("Factory", 0));
+            }finally{
+                ForkQoL.saveSidebarSchematicTags(prevTags);
+            }
+
+            // Move beta back below console for subsequent pill order check
+            assertTrue(mindustry.ui.sidebar.SidebarTools.reorderTool("testmod.beta", 3));
+
+            // 4. Collapsed-edge pills respect user toggle, hidden state, and MAX_VISIBLE_TOOL_PILLS cap
+            Seq<mindustry.ui.sidebar.SidebarTools.ResolvedPill> pills = new Seq<>();
+            mindustry.ui.sidebar.SidebarTools.collectActivePills(pills);
+            assertEquals(2, pills.size);
+            assertEquals("testmod.beta", pills.get(0).tool.id);
+            assertEquals("testmod.alpha", pills.get(1).tool.id);
+
+            mindustry.ui.sidebar.SidebarTools.setPillEnabledByUser("testmod.beta", false);
+            mindustry.ui.sidebar.SidebarTools.collectActivePills(pills);
+            assertEquals(1, pills.size);
+            assertEquals("testmod.alpha", pills.get(0).tool.id);
+
+            // Register 6 more pill-bearing mod tools to verify hard cap of MAX_VISIBLE_TOOL_PILLS (5)
+            for(int k = 0; k < 6; k++){
+                int idx = k;
+                mindustry.ui.sidebar.SidebarTools.register(
+                    new mindustry.ui.sidebar.SidebarTool("testmod.extra" + idx)
+                        .title("Extra " + idx)
+                        .pill(() -> mindustry.ui.sidebar.SidebarToolPill.of("Extra " + idx))
+                );
+            }
+            mindustry.ui.sidebar.SidebarTools.collectActivePills(pills);
+            assertEquals(mindustry.ui.sidebar.SidebarTools.MAX_VISIBLE_TOOL_PILLS, pills.size,
+                "Collapsed-edge pills must be capped so mods cannot flood the HUD");
+
+            // 5. Per-tool crash isolation catches exceptions without throwing and suppresses broken pills
+            var buggy = new mindustry.ui.sidebar.SidebarTool("testmod.buggy")
+                .title("Buggy Tool")
+                .pill(() -> { throw new IllegalStateException("boom in pill"); });
+            mindustry.ui.sidebar.SidebarTools.register(buggy);
+            var buggyRec = mindustry.ui.sidebar.SidebarTools.getRecord("testmod.buggy");
+            assertNotNull(buggyRec);
+            assertFalse(buggyRec.faulted);
+
+            boolean ran = mindustry.ui.sidebar.SidebarTools.runIsolated(buggyRec, "onUpdate", () -> {
+                throw new RuntimeException("boom in update");
+            });
+            assertFalse(ran);
+            assertTrue(buggyRec.faulted, "Exception must mark tool record faulted");
+            assertEquals("onUpdate", buggyRec.faultStage);
+            assertNotNull(buggyRec.lastError);
+
+            // Faulted tool must never appear in collapsed pills, and retryTool clears fault cleanly
+            mindustry.ui.sidebar.SidebarTools.collectActivePills(pills);
+            assertFalse(pills.contains(p -> p.tool.id.equals("testmod.buggy")));
+            mindustry.ui.sidebar.SidebarTools.retryTool("testmod.buggy");
+            assertFalse(buggyRec.faulted);
+
+            // 6. Reset restores default order, visibility, and pills; unregister removes external tool cleanly
+            mindustry.ui.sidebar.SidebarTools.resetUserPreferences();
+            assertTrue(mindustry.ui.sidebar.SidebarTools.isPillEnabledByUser("testmod.beta"));
+            assertTrue(mindustry.ui.sidebar.SidebarTools.unregister("testmod.buggy"));
+            assertFalse(mindustry.ui.sidebar.SidebarTools.isRegistered("testmod.buggy"));
+
+            // 7. Dynamic headerTitleSupplier must not overwrite canonical resolveTitle() shown in Manage Sidebar
+            var dynamicTool = new mindustry.ui.sidebar.SidebarTool("testmod.dynamic")
+                .title("Schematics")
+                .headerTitleSupplier(() -> "Power Tag");
+            assertEquals("Schematics", dynamicTool.resolveTitle());
+            assertEquals("Power Tag", dynamicTool.resolveHeaderTitle());
+
+            // 8. When leftSidebar is disabled, isConsoleHostedInSidebar returns false
+            ForkQoL.leftSidebar = false;
+            assertFalse(mindustry.ui.sidebar.SidebarTools.isConsoleHostedInSidebar());
+        }finally{
+            ForkQoL.leftSidebar = prevLeftSidebar;
+            mindustry.ui.sidebar.SidebarTools.resetAllForTests();
+        }
+    }
+
+    @Test
+    void testModHudMergerManualDockUndockAndBackgroundTick(){
+        try{
+            mindustry.ui.sidebar.ModHudMerger.resetAllForTests();
+            mindustry.ui.sidebar.SidebarTools.resetAllForTests();
+
+            var hudGroup = new arc.scene.ui.layout.WidgetGroup();
+            hudGroup.setSize(1280f, 720f);
+
+            // 1. Built-in HUD element snapshotted before mods load -> must never appear as a mod panel
+            var builtInBox = new arc.scene.ui.layout.Table();
+            builtInBox.name = "vanilla-box";
+            builtInBox.setSize(200f, 100f);
+            hudGroup.addChild(builtInBox);
+            mindustry.ui.sidebar.ModHudMerger.snapshotBuiltIns(hudGroup);
+
+            // 2. Third-party mod panel wrapped in a full-screen fillParent Table (classic Mindustry mod pattern)
+            final int[] actTicks = {0};
+            var innerModPanel = new arc.scene.ui.layout.Table(){
+                @Override
+                public void act(float delta){
+                    super.act(delta);
+                    actTicks[0]++;
+                }
+            };
+            innerModPanel.name = "time-control";
+            innerModPanel.setSize(180f, 44f);
+
+            var fillWrapper = new arc.scene.ui.layout.Table();
+            fillWrapper.setFillParent(true);
+            fillWrapper.setSize(1280f, 720f);
+            fillWrapper.bottom().left();
+            var origCell = fillWrapper.add(innerModPanel).size(180f, 44f);
+            fillWrapper.layout();
+            hudGroup.addChild(fillWrapper);
+
+            // Full-screen world overlay added by a mod -> must be filtered out as non-dockable
+            var fullOverlay = new arc.scene.Element();
+            fullOverlay.name = "world-canvas-overlay";
+            fullOverlay.setSize(1280f, 720f);
+            hudGroup.addChild(fullOverlay);
+
+            // Detection finds ONLY the unwrapped mod panel (not builtInBox, not fullOverlay), and nothing is auto-docked
+            var detected = mindustry.ui.sidebar.ModHudMerger.detectPanels(hudGroup);
+            assertEquals(1, detected.size, "Must detect exactly the 1 compact mod HUD panel");
+            var panel = detected.first();
+            assertSame(innerModPanel, panel.target, "Must unwrap full-screen alignment wrapper to reach inner mod panel");
+            assertEquals("Time Control", panel.title);
+            assertFalse(panel.docked, "Manual pick only: nothing may be auto-docked");
+            assertFalse(mindustry.ui.sidebar.SidebarTools.isRegistered(mindustry.ui.sidebar.ModHudMerger.TOOL_ID_PREFIX + panel.key));
+
+            // 3. Dock the panel -> registers its own SidebarTool, preserves original Table cell via placeholder
+            assertTrue(mindustry.ui.sidebar.ModHudMerger.dock(panel));
+            assertTrue(mindustry.ui.sidebar.ModHudMerger.isDocked(panel.key));
+            assertTrue(mindustry.ui.sidebar.ModHudMerger.isSavedForDocking(panel.key));
+            assertNotSame(innerModPanel, origCell.get(), "Original Table cell must hold placeholder while docked");
+
+            String toolId = mindustry.ui.sidebar.ModHudMerger.getToolIdForPanel(panel.key);
+            var tool = mindustry.ui.sidebar.SidebarTools.get(toolId);
+            assertNotNull(tool, "Docked mod panel must register a SidebarTool on the rail");
+            assertEquals("Time Control", tool.resolveTitle());
+
+            // Build its drawer page and verify background ticking while sidebar is collapsed (!visibleInDrawer)
+            var drawerPage = new arc.scene.ui.layout.Table();
+            tool.pageBuilder.get(drawerPage, new mindustry.ui.sidebar.SidebarToolContext(){
+                @Override public String id(){ return toolId; }
+                @Override public boolean isExpanded(){ return false; }
+                @Override public boolean isActive(){ return false; }
+                @Override public boolean isVisibleInDrawer(){ return false; }
+                @Override public void open(boolean focusInput){}
+                @Override public void close(){}
+                @Override public void setPinned(boolean pinned){}
+                @Override public boolean isPinned(){ return false; }
+                @Override public void focusField(arc.scene.ui.TextField field){}
+                @Override public void blurInputs(){}
+                @Override public void snapScrollBottom(arc.scene.ui.ScrollPane pane){}
+                @Override public void scrollToBottom(arc.scene.ui.ScrollPane pane){}
+                @Override public void guardScrollFocus(arc.scene.ui.ScrollPane pane){}
+                @Override public void refreshHeader(){}
+                @Override public void refreshPills(){}
+                @Override public mindustry.core.SidebarAlerts alerts(){ return null; }
+            });
+            assertTrue(innerModPanel.hasParent(), "Docked mod panel must be mounted inside its sidebar tool page");
+
+            int beforeTicks = actTicks[0];
+            tool.onUpdate.get(false, null); // collapsed -> must tick in background
+            assertEquals(beforeTicks + 1, actTicks[0], "Docked mod panel must tick in background while collapsed");
+            tool.onUpdate.get(true, null); // visible in drawer -> Scene.act handles it, must not double-tick
+            assertEquals(beforeTicks + 1, actTicks[0], "Docked mod panel must not double-tick when visible in drawer");
+
+            // 4. Undock -> unregisters SidebarTool, restores exact original element into original Cell, forgets pref
+            assertTrue(mindustry.ui.sidebar.ModHudMerger.undock(panel.key));
+            assertFalse(mindustry.ui.sidebar.ModHudMerger.isDocked(panel.key));
+            assertFalse(mindustry.ui.sidebar.ModHudMerger.isSavedForDocking(panel.key));
+            assertFalse(mindustry.ui.sidebar.SidebarTools.isRegistered(toolId));
+            assertSame(innerModPanel, origCell.get(), "Undock must restore the exact mod panel back into its original Table cell");
+
+            // 5. Real-world mod attachment patterns that previously failed detection:
+            // (a) Mod panel injected inside built-in "overlaymarker" -> "waves" container
+            var sceneRoot = new arc.scene.ui.layout.WidgetGroup();
+            sceneRoot.setSize(1280f, 720f);
+            sceneRoot.addChild(hudGroup);
+
+            var overlayMarker = new arc.scene.ui.layout.Table();
+            overlayMarker.name = "overlaymarker";
+            overlayMarker.setFillParent(true);
+            overlayMarker.setSize(1280f, 720f);
+            var wavesTable = new arc.scene.ui.layout.Table();
+            wavesTable.name = "waves";
+            var vanillaStatus = new arc.scene.ui.layout.Table();
+            vanillaStatus.name = "status";
+            wavesTable.add(vanillaStatus).row();
+            overlayMarker.add(wavesTable);
+            hudGroup.addChild(overlayMarker);
+
+            var opaqueBuiltIn = new arc.scene.ui.layout.Table();
+            opaqueBuiltIn.name = "vanilla-dynamic-box";
+            hudGroup.addChild(opaqueBuiltIn);
+
+            // Re-snapshot built-ins recursively BEFORE adding new mod patterns
+            mindustry.ui.sidebar.ModHudMerger.snapshotBuiltIns(sceneRoot, hudGroup);
+            mindustry.ui.sidebar.ModHudMerger.markBuiltInTree(opaqueBuiltIn);
+
+            // Dynamic vanilla children added inside opaque built-ins ("status", opaqueBuiltIn) AND rebuilt PlacementFragment ("placement") must NEVER be detected
+            var dynamicStatusChild = new arc.scene.ui.layout.Table();
+            dynamicStatusChild.setSize(120f, 32f);
+            vanillaStatus.add(dynamicStatusChild);
+            var dynamicOpaqueChild = new arc.scene.ui.layout.Table();
+            dynamicOpaqueChild.setSize(120f, 32f);
+            opaqueBuiltIn.add(dynamicOpaqueChild);
+            var rebuiltPlacement = new arc.scene.ui.layout.Table();
+            rebuiltPlacement.name = "placement";
+            rebuiltPlacement.setFillParent(true);
+            rebuiltPlacement.setSize(1280f, 720f);
+            var rebuiltPlacementInner = new arc.scene.ui.layout.Table();
+            rebuiltPlacementInner.setSize(280f, 220f);
+            rebuiltPlacement.bottom().right().add(rebuiltPlacementInner).size(280f, 220f);
+            hudGroup.addChild(rebuiltPlacement);
+
+            // (a) Mod injects panel directly into built-in "waves"
+            var wavesModPanel = new arc.scene.ui.layout.Table();
+            wavesModPanel.name = "scheme-size-bar";
+            wavesModPanel.setSize(160f, 40f);
+            var wavesModCell = wavesTable.add(wavesModPanel).size(160f, 40f);
+
+            // (b) Multi-child fillParent Table directly on hudGroup (e.g. hudGroup.fill(t -> { t.bottom().left(); t.add(a); t.add(b); }))
+            var multiChildFill = new arc.scene.ui.layout.Table();
+            multiChildFill.name = "mi2-toolbar";
+            multiChildFill.setFillParent(true);
+            multiChildFill.setSize(1280f, 720f);
+            multiChildFill.bottom().left().marginTop(120f);
+            var btnA = new arc.scene.Element();
+            btnA.setSize(40f, 40f);
+            var btnB = new arc.scene.Element();
+            btnB.setSize(40f, 40f);
+            multiChildFill.add(btnA).size(40f, 40f);
+            multiChildFill.add(btnB).size(40f, 40f);
+            multiChildFill.layout();
+            hudGroup.addChild(multiChildFill);
+
+            // (c) Full-screen transparent WidgetGroup holding 2 floating mod windows
+            var modLayer = new arc.scene.ui.layout.WidgetGroup();
+            modLayer.setFillParent(true);
+            modLayer.setSize(1280f, 720f);
+            modLayer.touchable = arc.scene.event.Touchable.childrenOnly;
+            var win1 = new arc.scene.ui.layout.Table();
+            win1.name = "mod-window-one";
+            win1.setSize(200f, 120f);
+            var win2 = new arc.scene.ui.layout.Table();
+            win2.name = "mod-window-two";
+            win2.setSize(200f, 120f);
+            modLayer.addChild(win1);
+            modLayer.addChild(win2);
+            hudGroup.addChild(modLayer);
+
+            // (d) Mod panel attached directly to Core.scene.root (plus transient vanilla toast/tooltip that must be skipped)
+            var sceneRootMod = new arc.scene.ui.layout.Table();
+            sceneRootMod.name = "floating-scene-mod";
+            sceneRootMod.setSize(150f, 60f);
+            sceneRoot.addChild(sceneRootMod);
+
+            var fakeTooltip = new arc.scene.ui.layout.Table();
+            fakeTooltip.name = "__tooltip__";
+            fakeTooltip.setSize(100f, 30f);
+            sceneRoot.addChild(fakeTooltip);
+
+            var fakeToast = new arc.scene.ui.layout.Table();
+            fakeToast.name = "__toast__";
+            fakeToast.setSize(200f, 50f);
+            sceneRoot.addChild(fakeToast);
+
+            // (e) Mod panel temporarily hidden while dialog is open (!Core.scene.hasDialog())
+            var dialogHiddenMod = new arc.scene.ui.layout.Table();
+            dialogHiddenMod.name = "dialog-hidden-hud";
+            dialogHiddenMod.setSize(140f, 44f);
+            dialogHiddenMod.visible = false;
+            hudGroup.addChild(dialogHiddenMod);
+
+            // Scan with includeHidden = true (Manage Sidebar mode): must find all 6 new panels (time-control + 6 = 7? wait: time-control was snapshotted above!)
+            var allDetected = mindustry.ui.sidebar.ModHudMerger.detectPanels(hudGroup, sceneRoot, true);
+            assertEquals(6, allDetected.size, "Must detect waves-nested, multi-child fillParent, 2 WidgetGroup windows, scene-root mod, and dialog-hidden mod (ignoring built-ins/toasts/tooltips)");
+            assertTrue(allDetected.contains(p -> p.target == wavesModPanel), "Must detect mod panel inside built-in waves container");
+            assertTrue(allDetected.contains(p -> p.target == multiChildFill), "Must detect multi-child fillParent Table with compact content");
+            assertTrue(allDetected.contains(p -> p.target == win1), "Must detect window 1 inside transparent mod WidgetGroup");
+            assertTrue(allDetected.contains(p -> p.target == win2), "Must detect window 2 inside transparent mod WidgetGroup");
+            assertTrue(allDetected.contains(p -> p.target == sceneRootMod), "Must detect mod panel attached directly to Core.scene.root");
+            assertTrue(allDetected.contains(p -> p.target == dialogHiddenMod), "Must detect mod panel temporarily hidden while dialog is open");
+
+            // Visible-only scan (Pick on Screen mode) omits dialogHiddenMod while keeping the 5 visible panels
+            var visibleOnly = mindustry.ui.sidebar.ModHudMerger.detectPanels(hudGroup, sceneRoot, false);
+            assertEquals(5, visibleOnly.size);
+            assertFalse(visibleOnly.contains(p -> p.target == dialogHiddenMod));
+
+            // Dock & undock multi-child fillParent Table: clears fillParent & marginTop while docked, restores both on undock
+            var multiPanel = allDetected.find(p -> p.target == multiChildFill);
+            assertNotNull(multiPanel);
+            float origMarginTop = multiChildFill.getMarginTop();
+            assertTrue(origMarginTop > 50f);
+            assertTrue(mindustry.ui.sidebar.ModHudMerger.dock(multiPanel));
+            assertFalse(multiChildFill.fillParent, "Docked multi-child fillParent Table must disable fillParent");
+            assertTrue(multiChildFill.getMarginTop() < 20f, "Docked multi-child fillParent Table must strip huge screen-positioning margin");
+            assertTrue(mindustry.ui.sidebar.ModHudMerger.undock(multiPanel.key));
+            assertTrue(multiChildFill.fillParent, "Undock must restore fillParent");
+            assertEquals(origMarginTop, multiChildFill.getMarginTop(), 1f, "Undock must restore original marginTop");
+
+            // Dock & undock panel nested inside built-in "waves" restores exact original Cell
+            var wavesPanel = allDetected.find(p -> p.target == wavesModPanel);
+            assertNotNull(wavesPanel);
+            assertTrue(mindustry.ui.sidebar.ModHudMerger.dock(wavesPanel));
+            assertNotSame(wavesModPanel, wavesModCell.get());
+            assertTrue(mindustry.ui.sidebar.ModHudMerger.undock(wavesPanel.key));
+            assertSame(wavesModPanel, wavesModCell.get());
+        }finally{
+            mindustry.ui.sidebar.ModHudMerger.resetAllForTests();
+            mindustry.ui.sidebar.SidebarTools.resetAllForTests();
+        }
+    }
+
+    @Test
+    void testModHudMergerWithMi2uPatterns(){
+        try{
+            mindustry.ui.sidebar.ModHudMerger.resetAllForTests();
+            mindustry.ui.sidebar.SidebarTools.resetAllForTests();
+
+            var sceneRoot = new arc.scene.ui.layout.WidgetGroup();
+            sceneRoot.setSize(1280f, 720f);
+            var hudGroup = new arc.scene.ui.layout.WidgetGroup();
+            hudGroup.setSize(1280f, 720f);
+            sceneRoot.addChild(hudGroup);
+            mindustry.ui.sidebar.ModHudMerger.snapshotBuiltIns(sceneRoot, hudGroup);
+
+            // 1. Faithful MI2U Mindow2 simulation: overrides act() to force setPosition(curx, cury) + pack() every frame,
+            //    has custom scale (1.25x), and opens sibling windows via child.addTo(this.parent).
+            class FakeMindow2 extends arc.scene.ui.layout.Table{
+                float curx, cury;
+                FakeMindow2(String name, float w, float h, float curx, float cury, float scale){
+                    this.name = name;
+                    this.curx = curx;
+                    this.cury = cury;
+                    setSize(w, h);
+                    setScale(scale);
+                    setTransform(true);
+                    add(new arc.scene.Element()).size(w, h);
+                    pack();
+                }
+
+                @Override
+                public void act(float delta){
+                    super.act(delta);
+                    setPosition(curx, cury);
+                    pack();
+                }
+            }
+
+            class FakePopupTable extends arc.scene.ui.layout.Table{
+                FakePopupTable(){
+                    add(new arc.scene.Element()).size(180f, 90f);
+                    pack();
+                }
+            }
+
+            var mi2ui = new FakeMindow2("MI2UI", 200f, 120f, 780f, 410f, 1.25f);
+            var aiMindow = new FakeMindow2("AIMindow", 180f, 100f, 420f, 300f, 1.0f);
+            sceneRoot.addChild(mi2ui);
+
+            // 2. MI2U non-dockable overlays that MUST NOT be detected as false positives:
+            // (a) BuildingInventory.group: fillParent + Touchable.disabled world-projected overlay layer with 3 children
+            var buildingInvGroup = new arc.scene.ui.layout.WidgetGroup();
+            buildingInvGroup.setFillParent(true);
+            buildingInvGroup.setSize(1280f, 720f);
+            buildingInvGroup.touchable = arc.scene.event.Touchable.disabled;
+            for(int i = 0; i < 3; i++){
+                var badge = new arc.scene.Element();
+                badge.setSize(48f, 48f);
+                badge.touchable = arc.scene.event.Touchable.disabled;
+                buildingInvGroup.addChild(badge);
+            }
+            hudGroup.addChild(buildingInvGroup);
+
+            // (b) HoverTopTable mouse-follower permanently on Core.scene.root with Touchable.disabled & no active actions
+            var hoverTop = new arc.scene.ui.layout.Table();
+            hoverTop.touchable = arc.scene.event.Touchable.disabled;
+            hoverTop.add(new arc.scene.Element()).size(220f, 80f);
+            hoverTop.pack();
+            sceneRoot.addChild(hoverTop);
+
+            // (c) PopupTable AND anonymous subclass of PopupTable (like MI2U's LogicHelperMindow$1) on Core.scene.root
+            var popupTable = new FakePopupTable();
+            sceneRoot.addChild(popupTable);
+            var anonPopup = new FakePopupTable(){};
+            sceneRoot.addChild(anonPopup);
+
+            // (d) MonitorCanvas (0x0 unlaid-out WidgetGroup on Core.scene.root with children)
+            var monitorCanvas = new arc.scene.ui.layout.WidgetGroup();
+            var monitorChild = new arc.scene.ui.layout.Table();
+            monitorChild.setSize(120f, 60f);
+            monitorCanvas.addChild(monitorChild);
+            sceneRoot.addChild(monitorCanvas);
+
+            // Detection MUST find ONLY MI2UI — zero false positives from BuildingInventory, HoverTopTable, PopupTable, or MonitorCanvas!
+            var detected = mindustry.ui.sidebar.ModHudMerger.detectPanels(hudGroup, sceneRoot, true);
+            assertEquals(1, detected.size, "Must detect only MI2UI and filter out all MI2U overlays/popups/canvases");
+            var mi2Panel = detected.first();
+            assertSame(mi2ui, mi2Panel.target);
+            assertEquals("MI2UI", mi2Panel.title);
+
+            // 3. Dock MI2UI and mount it into its sidebar page
+            assertTrue(mindustry.ui.sidebar.ModHudMerger.dock(mi2Panel));
+            String toolId = mindustry.ui.sidebar.ModHudMerger.getToolIdForPanel(mi2Panel.key);
+            var tool = mindustry.ui.sidebar.SidebarTools.get(toolId);
+            assertNotNull(tool);
+
+            var drawerPage = new arc.scene.ui.layout.Table();
+            tool.pageBuilder.get(drawerPage, new mindustry.ui.sidebar.SidebarToolContext(){
+                @Override public String id(){ return toolId; }
+                @Override public boolean isExpanded(){ return true; }
+                @Override public boolean isActive(){ return true; }
+                @Override public boolean isVisibleInDrawer(){ return true; }
+                @Override public void open(boolean focusInput){}
+                @Override public void close(){}
+                @Override public void setPinned(boolean pinned){}
+                @Override public boolean isPinned(){ return false; }
+                @Override public void focusField(arc.scene.ui.TextField field){}
+                @Override public void blurInputs(){}
+                @Override public void snapScrollBottom(arc.scene.ui.ScrollPane pane){}
+                @Override public void scrollToBottom(arc.scene.ui.ScrollPane pane){}
+                @Override public void guardScrollFocus(arc.scene.ui.ScrollPane pane){}
+                @Override public void refreshHeader(){}
+                @Override public void refreshPills(){}
+                @Override public mindustry.core.SidebarAlerts alerts(){ return null; }
+            });
+
+            // (a) Even after act(), DockedHostGroup pins Mindow2 back to (0, 0) instead of letting curx/cury fling it off-screen!
+            var host = mi2ui.parent;
+            assertNotNull(host);
+            host.act(1f / 60f);
+            assertEquals(0f, mi2ui.x, 1e-3f, "DockedHostGroup must pin self-positioning Mindow2 x to 0");
+            assertEquals(0f, mi2ui.y, 1e-3f, "DockedHostGroup must pin self-positioning Mindow2 y to 0");
+
+            // (b) Scale-aware preferred dimensions (200 * 1.25 = 250, 120 * 1.25 = 150) prevent clipping in ScrollPane
+            assertEquals(250f, host.getPrefWidth(), 1f, "DockedHostGroup must report scale-aware preferred width");
+            assertEquals(150f, host.getPrefHeight(), 1f, "DockedHostGroup must report scale-aware preferred height");
+
+            // (c) Sibling window opened via aiMindow.addTo(mi2ui.parent) MUST forward to Core.scene.root, NOT trap inside MI2UI's scroll pane!
+            mi2ui.parent.addChild(aiMindow);
+            assertSame(sceneRoot, aiMindow.parent, "Secondary Mindow opened via addTo(mi2ui.parent) must forward to original Core.scene.root");
+
+            // (d) Newly opened AIMindow (compact 100px) auto-groups with compact MI2UI under Smart Hybrid!
+            var detectedWithAi = mindustry.ui.sidebar.ModHudMerger.detectPanels(hudGroup, sceneRoot, true);
+            assertEquals(2, detectedWithAi.size);
+            var aiPanel = detectedWithAi.find(p -> p.target == aiMindow);
+            assertNotNull(aiPanel);
+            assertTrue(mindustry.ui.sidebar.ModHudMerger.dock(aiPanel));
+            String aiToolId = mindustry.ui.sidebar.ModHudMerger.getToolIdForPanel(aiPanel.key);
+            var aiTool = mindustry.ui.sidebar.SidebarTools.get(aiToolId);
+            assertNotNull(aiTool);
+            var aiPage = new arc.scene.ui.layout.Table();
+            aiTool.pageBuilder.get(aiPage, new mindustry.ui.sidebar.SidebarToolContext(){
+                @Override public String id(){ return aiToolId; }
+                @Override public boolean isExpanded(){ return true; }
+                @Override public boolean isActive(){ return true; }
+                @Override public boolean isVisibleInDrawer(){ return true; }
+                @Override public void open(boolean focusInput){}
+                @Override public void close(){}
+                @Override public void setPinned(boolean pinned){}
+                @Override public boolean isPinned(){ return false; }
+                @Override public void focusField(arc.scene.ui.TextField field){}
+                @Override public void blurInputs(){}
+                @Override public void snapScrollBottom(arc.scene.ui.ScrollPane pane){}
+                @Override public void scrollToBottom(arc.scene.ui.ScrollPane pane){}
+                @Override public void guardScrollFocus(arc.scene.ui.ScrollPane pane){}
+                @Override public void refreshHeader(){}
+                @Override public void refreshPills(){}
+                @Override public mindustry.core.SidebarAlerts alerts(){ return null; }
+            });
+
+            // (e) Clicking MI2U's own 'X' close button (aiMindow.remove()) cleanly retires AIMindow without disturbing MI2UI or resurrecting AIMindow
+            aiMindow.remove();
+            aiTool.onUpdate.get(true, null);
+            assertFalse(mindustry.ui.sidebar.ModHudMerger.isDocked(aiPanel.key), "Mod closing a docked Mindow must retire its docked entry");
+            assertNull(aiMindow.parent, "Mod-closed Mindow must remain closed (not resurrected onto sceneRoot)");
+            assertTrue(mindustry.ui.sidebar.ModHudMerger.isDocked(mi2Panel.key), "Sibling MI2UI must remain docked after AIMindow closes");
+
+            // (f) Explicitly clicking Undock on MI2UI restores it cleanly back onto Core.scene.root and removes the now-empty tab
+            assertTrue(mindustry.ui.sidebar.ModHudMerger.undock(mi2Panel.key));
+            assertFalse(mindustry.ui.sidebar.SidebarTools.isRegistered(aiToolId), "Empty mod tab must unregister once last panel undocks");
+            assertSame(sceneRoot, mi2ui.parent, "Undock must restore MI2UI cleanly onto Core.scene.root");
+        }finally{
+            mindustry.ui.sidebar.ModHudMerger.resetAllForTests();
+            mindustry.ui.sidebar.SidebarTools.resetAllForTests();
+        }
+    }
+
+    @Test
+    void testModHudReflowNonDestructiveWrapRebuildAndRestore(){
+        assertTrue(mindustry.ui.sidebar.ModHudReflow.isAvailable(), "Arc Table/Cell reflection must be available");
+        try{
+            mindustry.ui.sidebar.ModHudMerger.resetAllForTests();
+            mindustry.ui.sidebar.SidebarTools.resetAllForTests();
+
+            var reflow = new mindustry.ui.sidebar.ModHudReflow();
+
+            // 1. Wide 1-row 8-button toolbar (400px wide) -> reflows into 260px budget without reparenting!
+            var toolbar = new arc.scene.ui.layout.Table();
+            var buttons = new arc.struct.Seq<arc.scene.Element>();
+            var cells = new arc.struct.Seq<arc.scene.ui.layout.Cell<?>>();
+            for(int i = 0; i < 8; i++){
+                var btn = new arc.scene.ui.Button(new arc.scene.ui.Button.ButtonStyle());
+                btn.setSize(50f, 40f);
+                buttons.add(btn);
+                cells.add(toolbar.add(btn).size(50f, 40f));
+            }
+            toolbar.pack();
+            assertEquals(1, toolbar.getRows());
+            assertEquals(8, toolbar.getColumns());
+            assertEquals(400f, toolbar.getPrefWidth(), 2f);
+
+            assertTrue(reflow.sync(toolbar, 260f));
+            toolbar.pack();
+            assertEquals(2, toolbar.getRows(), "8x50px toolbar must wrap to 2 rows inside 260px");
+            assertEquals(5, toolbar.getColumns(), "5x50px = 250px fits on row 1");
+            assertTrue(toolbar.getPrefWidth() <= 262f, "Reflowed toolbar width must fit 260px budget");
+            // Zero reparenting: every button stays in exact original Table & Cell!
+            for(int i = 0; i < 8; i++){
+                assertSame(toolbar, buttons.get(i).parent);
+                assertSame(buttons.get(i), cells.get(i).get());
+            }
+
+            // Idle re-sync does zero work
+            assertFalse(reflow.sync(toolbar, 260f), "Repeated sync with unchanged structure & width must be a no-op");
+
+            // 2. Mod clears & rebuilds the toolbar (simulating timer/click rebuild) -> re-wraps immediately!
+            toolbar.clear();
+            for(int i = 0; i < 8; i++){
+                var btn = new arc.scene.ui.Button(new arc.scene.ui.Button.ButtonStyle());
+                toolbar.add(btn).size(50f, 40f);
+            }
+            toolbar.pack();
+            assertEquals(1, toolbar.getRows());
+            assertTrue(reflow.sync(toolbar, 260f), "Rebuilt table must be detected and re-wrapped immediately");
+            toolbar.pack();
+            assertEquals(2, toolbar.getRows());
+
+            // Restore returns exact original 1x8 horizontal layout
+            reflow.restoreAll();
+            toolbar.pack();
+            assertEquals(1, toolbar.getRows(), "restoreAll must return toolbar to original 1-row layout");
+            assertEquals(8, toolbar.getColumns());
+            assertEquals(400f, toolbar.getPrefWidth(), 2f);
+
+            // 3. Uniform 9-column tile grid inside an explicit fixed-width wrapper (exact MI2U EmojiMindow pattern)
+            var emojiOuter = new arc.scene.ui.layout.Table();
+            var emojiGrid = new arc.scene.ui.layout.Table();
+            for(int i = 0; i < 18; i++){
+                var b = new arc.scene.ui.Button(new arc.scene.ui.Button.ButtonStyle());
+                emojiGrid.add(b).size(40f, 40f);
+                if((i + 1) % 9 == 0) emojiGrid.row();
+            }
+            emojiOuter.add(emojiGrid).width(372f);
+            emojiOuter.pack();
+            assertEquals(372f, emojiOuter.getPrefWidth(), 2f);
+            assertEquals(9, emojiGrid.getColumns());
+            assertEquals(2, emojiGrid.getRows());
+
+            assertTrue(reflow.sync(emojiOuter, 260f));
+            emojiOuter.pack();
+            assertTrue(emojiOuter.getPrefWidth() <= 262f, "Outer fixed-width container cell must clamp to 260px budget");
+            assertEquals(6, emojiGrid.getColumns(), "9x40px uniform button grid must re-wrap to 6 columns (240px)");
+            assertEquals(3, emojiGrid.getRows(), "18 tiles at 6 cols must become 3 rows");
+
+            reflow.restoreAll();
+            emojiOuter.pack();
+            assertEquals(372f, emojiOuter.getPrefWidth(), 2f, "restoreAll must restore fixed-width wrapper to 372px");
+            assertEquals(9, emojiGrid.getColumns(), "restoreAll must restore 9-column grid");
+            assertEquals(2, emojiGrid.getRows());
+
+            // 4. Heterogeneous multi-row form ([Element][Slider][Element]) must NOT break columns mid-row
+            var form = new arc.scene.ui.layout.Table();
+            var sliderStyle = new arc.scene.ui.Slider.SliderStyle();
+            for(int r = 0; r < 2; r++){
+                form.add(new arc.scene.Element()).size(120f, 30f);
+                form.add(new arc.scene.ui.Slider(0f, 100f, 1f, false, sliderStyle)).size(160f, 30f);
+                form.add(new arc.scene.Element()).size(80f, 30f);
+                form.row();
+            }
+            form.pack();
+            assertEquals(2, form.getRows());
+            assertEquals(3, form.getColumns());
+            reflow.sync(form, 260f);
+            form.pack();
+            assertEquals(2, form.getRows(), "Heterogeneous form with Sliders must keep its row/column structure intact");
+            assertEquals(3, form.getColumns());
+
+            // 5. Layout mode switching via ModHudMerger (Reflow -> Fit -> 100% Native -> Reflow)
+            var hud = new arc.scene.ui.layout.WidgetGroup();
+            hud.setSize(1280f, 720f);
+            mindustry.ui.sidebar.ModHudMerger.snapshotBuiltIns(hud);
+
+            // An indivisible 400px widget -> in Reflow/Fit gets scaled down (~0.69x), in Native stays 1.0x
+            var wideWidget = new arc.scene.ui.layout.Table();
+            wideWidget.name = "wide-chart";
+            wideWidget.add(new arc.scene.Element()).size(400f, 100f);
+            wideWidget.pack();
+            hud.addChild(wideWidget);
+
+            var detected = mindustry.ui.sidebar.ModHudMerger.detectPanels(hud, null, true);
+            assertEquals(1, detected.size);
+            var p = detected.first();
+            assertTrue(mindustry.ui.sidebar.ModHudMerger.dock(p));
+            var tool = mindustry.ui.sidebar.SidebarTools.get(mindustry.ui.sidebar.ModHudMerger.getToolIdForPanel(p.key));
+            assertNotNull(tool);
+            var page = new arc.scene.ui.layout.Table();
+            tool.pageBuilder.get(page, new mindustry.ui.sidebar.SidebarToolContext(){
+                @Override public String id(){ return tool.id; }
+                @Override public boolean isExpanded(){ return true; }
+                @Override public boolean isActive(){ return true; }
+                @Override public boolean isVisibleInDrawer(){ return true; }
+                @Override public void open(boolean focusInput){}
+                @Override public void close(){}
+                @Override public void setPinned(boolean pinned){}
+                @Override public boolean isPinned(){ return false; }
+                @Override public void focusField(arc.scene.ui.TextField field){}
+                @Override public void blurInputs(){}
+                @Override public void snapScrollBottom(arc.scene.ui.ScrollPane pane){}
+                @Override public void scrollToBottom(arc.scene.ui.ScrollPane pane){}
+                @Override public void guardScrollFocus(arc.scene.ui.ScrollPane pane){}
+                @Override public void refreshHeader(){}
+                @Override public void refreshPills(){}
+                @Override public mindustry.core.SidebarAlerts alerts(){ return null; }
+            });
+
+            // Default Reflow mode falls back to fit-scale on indivisible 400px widget (clamped >= MIN_FIT_SCALE)
+            assertEquals(mindustry.ui.sidebar.ModHudMerger.LayoutMode.reflow, mindustry.ui.sidebar.ModHudMerger.getLayoutMode(p.key));
+            float scaledInReflow = mindustry.ui.sidebar.ModHudMerger.getHostScale(p.key);
+            assertTrue(scaledInReflow >= mindustry.ui.sidebar.ModHudMerger.MIN_FIT_SCALE && scaledInReflow < 0.9f,
+                "Indivisible 400px widget must fit-scale down safely, got " + scaledInReflow);
+
+            // Cycle to Fit -> still fit-scaled; cycle to 100% Native -> hostScale == 1.0f!
+            assertEquals(mindustry.ui.sidebar.ModHudMerger.LayoutMode.fitScale, mindustry.ui.sidebar.ModHudMerger.cycleLayoutMode(p.key));
+            assertTrue(mindustry.ui.sidebar.ModHudMerger.getHostScale(p.key) < 0.9f);
+            assertEquals(mindustry.ui.sidebar.ModHudMerger.LayoutMode.nativeSize, mindustry.ui.sidebar.ModHudMerger.cycleLayoutMode(p.key));
+            assertEquals(1f, mindustry.ui.sidebar.ModHudMerger.getHostScale(p.key), 1e-3f);
+            assertEquals(mindustry.ui.sidebar.ModHudMerger.LayoutMode.reflow, mindustry.ui.sidebar.ModHudMerger.cycleLayoutMode(p.key));
+        }finally{
+            mindustry.ui.sidebar.ModHudMerger.resetAllForTests();
+            mindustry.ui.sidebar.SidebarTools.resetAllForTests();
+        }
+    }
+
+    @Test
+    void testModHudSmartHybridGroupingSplitMergeAndCollapse(){
+        try{
+            mindustry.ui.sidebar.ModHudMerger.resetAllForTests();
+            mindustry.ui.sidebar.SidebarTools.resetAllForTests();
+
+            var hud = new arc.scene.ui.layout.WidgetGroup();
+            hud.setSize(1280f, 720f);
+            mindustry.ui.sidebar.ModHudMerger.snapshotBuiltIns(hud);
+
+            var smallA = new arc.scene.ui.layout.Table();
+            smallA.name = "time-control";
+            smallA.add(new arc.scene.Element()).size(180f, 44f);
+            smallA.pack();
+            hud.addChild(smallA);
+
+            var smallB = new arc.scene.ui.layout.Table();
+            smallB.name = "scheme-size";
+            smallB.add(new arc.scene.Element()).size(180f, 48f);
+            smallB.pack();
+            hud.addChild(smallB);
+
+            var tallC = new arc.scene.ui.layout.Table();
+            tallC.name = "big-wave-list";
+            tallC.add(new arc.scene.Element()).size(260f, 360f);
+            tallC.pack();
+            hud.addChild(tallC);
+
+            var detected = mindustry.ui.sidebar.ModHudMerger.detectPanels(hud, null, true);
+            assertEquals(3, detected.size);
+            var pA = detected.find(p -> p.target == smallA);
+            var pB = detected.find(p -> p.target == smallB);
+            var pC = detected.find(p -> p.target == tallC);
+
+            // 1. Dock first compact panel -> 1 rail tab
+            assertTrue(mindustry.ui.sidebar.ModHudMerger.dock(pA));
+            assertEquals(1, mindustry.ui.sidebar.ModHudMerger.groupCount());
+
+            // 2. Dock second compact panel -> Smart Hybrid upgrades both into 1 shared "Mod Tools" tab!
+            assertTrue(mindustry.ui.sidebar.ModHudMerger.dock(pB));
+            assertEquals(1, mindustry.ui.sidebar.ModHudMerger.groupCount(), "Two compact mod panels must auto-group into 1 shared tab");
+            assertEquals(mindustry.ui.sidebar.ModHudMerger.GROUP_SHARED_TOOLS, mindustry.ui.sidebar.ModHudMerger.getGroupIdForPanel(pA.key));
+            assertEquals(mindustry.ui.sidebar.ModHudMerger.GROUP_SHARED_TOOLS, mindustry.ui.sidebar.ModHudMerger.getGroupIdForPanel(pB.key));
+            assertEquals(2, mindustry.ui.sidebar.ModHudMerger.groupSize(mindustry.ui.sidebar.ModHudMerger.GROUP_SHARED_TOOLS));
+
+            // 3. Dock tall panel (360px > 230dp) -> gets its own dedicated rail tab!
+            assertTrue(mindustry.ui.sidebar.ModHudMerger.dock(pC));
+            assertEquals(2, mindustry.ui.sidebar.ModHudMerger.groupCount(), "Tall panel must get its own dedicated rail tab");
+            assertNotEquals(mindustry.ui.sidebar.ModHudMerger.GROUP_SHARED_TOOLS, mindustry.ui.sidebar.ModHudMerger.getGroupIdForPanel(pC.key));
+
+            // 4. Split smallA out to its own tab -> 3 rail tabs
+            assertTrue(mindustry.ui.sidebar.ModHudMerger.splitToOwnTab(pA.key));
+            assertEquals(3, mindustry.ui.sidebar.ModHudMerger.groupCount());
+            assertEquals("solo:" + pA.key, mindustry.ui.sidebar.ModHudMerger.getGroupIdForPanel(pA.key));
+            assertEquals(1, mindustry.ui.sidebar.ModHudMerger.groupSize(mindustry.ui.sidebar.ModHudMerger.GROUP_SHARED_TOOLS));
+
+            // 5. Merge tallC into Mod Tools -> 2 rail tabs, Mod Tools holds smallB + tallC
+            assertTrue(mindustry.ui.sidebar.ModHudMerger.mergeIntoGroup(pC.key, mindustry.ui.sidebar.ModHudMerger.GROUP_SHARED_TOOLS));
+            assertEquals(2, mindustry.ui.sidebar.ModHudMerger.groupCount());
+            assertEquals(2, mindustry.ui.sidebar.ModHudMerger.groupSize(mindustry.ui.sidebar.ModHudMerger.GROUP_SHARED_TOOLS));
+
+            // 6. Collapsing a card toggles & persists cleanly
+            assertFalse(mindustry.ui.sidebar.ModHudMerger.isCardCollapsed(pB.key));
+            assertTrue(mindustry.ui.sidebar.ModHudMerger.toggleCardCollapsed(pB.key));
+            assertTrue(mindustry.ui.sidebar.ModHudMerger.isCardCollapsed(pB.key));
+            assertFalse(mindustry.ui.sidebar.ModHudMerger.toggleCardCollapsed(pB.key));
+
+            // 7. Undock all -> 0 groups, all panels restored to hud
+            assertTrue(mindustry.ui.sidebar.ModHudMerger.undock(pA.key));
+            assertTrue(mindustry.ui.sidebar.ModHudMerger.undock(pB.key));
+            assertTrue(mindustry.ui.sidebar.ModHudMerger.undock(pC.key));
+            assertEquals(0, mindustry.ui.sidebar.ModHudMerger.groupCount());
+            assertSame(hud, smallA.parent);
+            assertSame(hud, smallB.parent);
+            assertSame(hud, tallC.parent);
+        }finally{
+            mindustry.ui.sidebar.ModHudMerger.resetAllForTests();
+            mindustry.ui.sidebar.SidebarTools.resetAllForTests();
+        }
+    }
+
+    @Test
+    void testMinimapSpriteRendererSorterLightAndDuctRouterColors(){
+        int w = 16, h = 16;
+        mindustry.world.Tiles tiles = Vars.world.resize(w, h);
+        for(int y = 0; y < h; y++){
+            for(int x = 0; x < w; x++){
+                tiles.set(x, y, new mindustry.world.Tile(x, y, Blocks.stone, Blocks.air, Blocks.air));
+            }
+        }
+
+        // Place configured Sorter (copper), InvertedSorter (titanium), DuctRouter (plastanium), Illuminator (custom cyan), and unconfigured Sorter
+        mindustry.world.Tile tSorter = tiles.getn(4, 4);
+        mindustry.world.Tile tInvSorter = tiles.getn(5, 4);
+        mindustry.world.Tile tDuctRouter = tiles.getn(6, 4);
+        mindustry.world.Tile tLight = tiles.getn(7, 4);
+        mindustry.world.Tile tEmptySorter = tiles.getn(8, 4);
+
+        tSorter.setBlock(Blocks.sorter, Team.sharded);
+        ((mindustry.world.blocks.distribution.Sorter.SorterBuild)tSorter.build).sortItem = Items.copper;
+
+        tInvSorter.setBlock(Blocks.invertedSorter, Team.sharded);
+        ((mindustry.world.blocks.distribution.Sorter.SorterBuild)tInvSorter.build).sortItem = Items.titanium;
+
+        tDuctRouter.setBlock(Blocks.ductRouter, Team.sharded);
+        ((mindustry.world.blocks.distribution.DuctRouter.DuctRouterBuild)tDuctRouter.build).sortItem = Items.plastanium;
+
+        tLight.setBlock(Blocks.illuminator, Team.sharded);
+        int customLightRgba = 0x33ccffff;
+        ((mindustry.world.blocks.power.LightBlock.LightBuild)tLight.build).color = customLightRgba;
+
+        tEmptySorter.setBlock(Blocks.sorter, Team.sharded);
+        ((mindustry.world.blocks.distribution.Sorter.SorterBuild)tEmptySorter.build).sortItem = null;
+
+        arc.graphics.Pixmap out = new arc.graphics.Pixmap(w * mindustry.graphics.MinimapSpriteRenderer.PX_PER_TILE, h * mindustry.graphics.MinimapSpriteRenderer.PX_PER_TILE);
+        try{
+            int[] qualities = {ForkQoL.MINIMAP_BLOCK_COLORS, ForkQoL.MINIMAP_DETAILED_SPRITES};
+            for(int q : qualities){
+                mindustry.graphics.MinimapSpriteRenderer.renderTile4x(out, tiles, tSorter, q, false);
+                mindustry.graphics.MinimapSpriteRenderer.renderTile4x(out, tiles, tInvSorter, q, false);
+                mindustry.graphics.MinimapSpriteRenderer.renderTile4x(out, tiles, tDuctRouter, q, false);
+                mindustry.graphics.MinimapSpriteRenderer.renderTile4x(out, tiles, tLight, q, false);
+                mindustry.graphics.MinimapSpriteRenderer.renderTile4x(out, tiles, tEmptySorter, q, false);
+
+                assertTileColorMatchesMinimapColor(out, h, tSorter, Items.copper.color.rgba() | 0xff, "Configured Sorter must show copper color in quality " + q);
+                assertTileColorMatchesMinimapColor(out, h, tInvSorter, Items.titanium.color.rgba() | 0xff, "Configured InvertedSorter must show titanium color in quality " + q);
+                assertTileColorMatchesMinimapColor(out, h, tDuctRouter, Items.plastanium.color.rgba() | 0xff, "Configured DuctRouter must show plastanium color in quality " + q);
+                assertTileColorMatchesMinimapColor(out, h, tLight, customLightRgba | 0xff, "Configured Illuminator must show custom RGB color in quality " + q);
+
+                // Unconfigured Sorter falls back to standard non-zero building pixels (not copper/cyan)
+                int emptyPx = out.get(tEmptySorter.x * 4 + 1, (h - 1 - tEmptySorter.y) * 4 + 1);
+                assertNotEquals(0, emptyPx);
+                assertNotEquals(Items.copper.color.rgba() | 0xff, emptyPx);
+            }
+        }finally{
+            out.dispose();
+        }
+    }
+
+    private static void assertTileColorMatchesMinimapColor(arc.graphics.Pixmap out, int mapH, mindustry.world.Tile tile, int expectedRgba, String msg){
+        int basePx = tile.x * 4;
+        int basePy = (mapH - 1 - tile.y) * 4;
+        float darkMul = 1f - arc.math.Mathf.clamp(Vars.world.getDarkness(tile.x, tile.y) / 4f);
+        int expR = Math.round(((expectedRgba >>> 24) & 0xff) * darkMul);
+        int expG = Math.round(((expectedRgba >>> 16) & 0xff) * darkMul);
+        int expB = Math.round(((expectedRgba >>> 8) & 0xff) * darkMul);
+        for(int sy = 0; sy < 4; sy++){
+            for(int sx = 0; sx < 4; sx++){
+                int px = out.get(basePx + sx, basePy + sy);
+                assertTrue(Math.abs(((px >>> 24) & 0xff) - expR) <= 2
+                    && Math.abs(((px >>> 16) & 0xff) - expG) <= 2
+                    && Math.abs(((px >>> 8) & 0xff) - expB) <= 2,
+                    msg + " at (" + sx + "," + sy + ")");
+            }
+        }
+    }
+
+    @Test
+    void testMultiplayerGhostPlanAssistViaRebuildArea(){
+        // 1. Verify unsynced-config safety classification matches vanilla TypeIO.validClientPlanConfig
+        assertFalse(mindustry.input.InputHandler.hasUnsyncedPreviewConfig(Blocks.conveyor));
+        assertFalse(mindustry.input.InputHandler.hasUnsyncedPreviewConfig(Blocks.router));
+        assertFalse(mindustry.input.InputHandler.hasUnsyncedPreviewConfig(Blocks.graphitePress));
+        assertFalse(mindustry.input.InputHandler.hasUnsyncedPreviewConfig(Blocks.sorter));
+        assertFalse(mindustry.input.InputHandler.hasUnsyncedPreviewConfig(Blocks.invertedSorter));
+        assertFalse(mindustry.input.InputHandler.hasUnsyncedPreviewConfig(Blocks.ductRouter));
+        assertFalse(mindustry.input.InputHandler.hasUnsyncedPreviewConfig(Blocks.ductBridge));
+        assertFalse(mindustry.input.InputHandler.hasUnsyncedPreviewConfig(Blocks.illuminator));
+        assertFalse(mindustry.input.InputHandler.hasUnsyncedPreviewConfig(Blocks.door));
+        assertFalse(mindustry.input.InputHandler.hasUnsyncedPreviewConfig(Blocks.switchBlock));
+        assertFalse(mindustry.input.InputHandler.hasUnsyncedPreviewConfig(Blocks.unloader));
+        assertFalse(mindustry.input.InputHandler.hasUnsyncedPreviewConfig(Blocks.groundFactory));
+
+        assertTrue(mindustry.input.InputHandler.hasUnsyncedPreviewConfig(Blocks.microProcessor));
+        assertTrue(mindustry.input.InputHandler.hasUnsyncedPreviewConfig(Blocks.logicProcessor));
+        assertTrue(mindustry.input.InputHandler.hasUnsyncedPreviewConfig(Blocks.hyperProcessor));
+        assertTrue(mindustry.input.InputHandler.hasUnsyncedPreviewConfig(Blocks.itemBridge));
+        assertTrue(mindustry.input.InputHandler.hasUnsyncedPreviewConfig(Blocks.phaseConveyor));
+        assertTrue(mindustry.input.InputHandler.hasUnsyncedPreviewConfig(Blocks.bridgeConduit));
+        assertTrue(mindustry.input.InputHandler.hasUnsyncedPreviewConfig(Blocks.massDriver));
+        assertTrue(mindustry.input.InputHandler.hasUnsyncedPreviewConfig(Blocks.payloadMassDriver));
+        assertTrue(mindustry.input.InputHandler.hasUnsyncedPreviewConfig(Blocks.message));
+        assertTrue(mindustry.input.InputHandler.hasUnsyncedPreviewConfig(Blocks.canvas));
+        assertTrue(mindustry.input.InputHandler.hasUnsyncedPreviewConfig(Blocks.powerNode));
+
+        // 2. Live rebuildArea test with teammate & enemy ghost preview plans
+        mindustry.world.Tiles tiles = Vars.world.resize(20, 20);
+        for(int y = 0; y < 20; y++){
+            for(int x = 0; x < 20; x++){
+                tiles.set(x, y, new mindustry.world.Tile(x, y, Blocks.stone, Blocks.air, Blocks.air));
+            }
+        }
+        // Place a core so Team.sharded can legally place blocks
+        tiles.getn(2, 16).setBlock(Blocks.coreShard, Team.sharded);
+
+        mindustry.gen.Player prevPlayer = Vars.player;
+        mindustry.gen.Unit localUnit = UnitTypes.alpha.spawn(Team.sharded, 40f, 40f);
+        mindustry.gen.Player local = mindustry.gen.Player.create();
+        local.team(Team.sharded);
+        local.unit(localUnit);
+        local.add();
+        Vars.player = local;
+
+        mindustry.gen.Player ally = mindustry.gen.Player.create();
+        ally.team(Team.sharded);
+        ally.add();
+
+        mindustry.gen.Player enemy = mindustry.gen.Player.create();
+        enemy.team(Team.crux);
+        enemy.add();
+
+        try{
+            Vars.player.team().data().plans.clear();
+            localUnit.clearBuilding();
+
+            // Local player already has their own router plan at (10, 3) -> must not be clobbered by teammate ghost
+            localUnit.addBuild(new mindustry.entities.units.BuildPlan(10, 3, 0, Blocks.router));
+            // Dead building ghost at (11, 3) -> must win over teammate ghost at same tile
+            Vars.player.team().data().plans.addFirst(new mindustry.game.Teams.BlockPlan(11, 3, (short)0, Blocks.duo, null));
+
+            // Teammate ghost preview plans (mix of safe, synced-config, unsafe-config, and overlapping)
+            var allyConveyor = new mindustry.entities.units.BuildPlan(3, 3, 1, Blocks.conveyor);
+            var allySorter = new mindustry.entities.units.BuildPlan(4, 3, 0, Blocks.sorter, Items.copper);
+            var allyLight = new mindustry.entities.units.BuildPlan(5, 3, 0, Blocks.illuminator, 0x33ccffff);
+            var allyProc = new mindustry.entities.units.BuildPlan(6, 3, 0, Blocks.microProcessor);
+            var allyBridge = new mindustry.entities.units.BuildPlan(7, 3, 0, Blocks.itemBridge);
+            var allyMsg = new mindustry.entities.units.BuildPlan(8, 3, 0, Blocks.message);
+            var allyNode = new mindustry.entities.units.BuildPlan(9, 3, 0, Blocks.powerNode);
+            var allyOverlapLocal = new mindustry.entities.units.BuildPlan(10, 3, 0, Blocks.conveyor);
+            var allyOverlapDead = new mindustry.entities.units.BuildPlan(11, 3, 0, Blocks.conveyor);
+            ally.previewPlansCurrent.addAll(
+                allyConveyor, allySorter, allyLight,
+                allyProc, allyBridge, allyMsg, allyNode,
+                allyOverlapLocal, allyOverlapDead
+            );
+
+            // Enemy ghost preview plan at (3, 5) -> must never be assisted
+            enemy.previewPlansCurrent.add(new mindustry.entities.units.BuildPlan(3, 5, 0, Blocks.conveyor));
+
+            mindustry.input.InputHandler handler = new mindustry.input.DesktopInput(){
+                @Override public void reset(){
+                    if(Vars.player != null) super.reset();
+                }
+            };
+            handler.rebuildArea(2, 2, 12, 6);
+
+            // Verify safe teammate ghosts queued as independent copies with exact rotation & config
+            var qConv = findQueuedPlan(localUnit, 3, 3);
+            assertNotNull(qConv, "Safe teammate conveyor ghost must be queued");
+            assertNotSame(allyConveyor, qConv, "Queued plan must be a fresh copy, not shared with preview list");
+            assertEquals(Blocks.conveyor, qConv.block);
+            assertEquals(1, qConv.rotation);
+
+            var qSorter = findQueuedPlan(localUnit, 4, 3);
+            assertNotNull(qSorter, "Safe teammate sorter ghost must be queued");
+            assertEquals(Blocks.sorter, qSorter.block);
+            assertEquals(Items.copper, qSorter.config);
+
+            var qLight = findQueuedPlan(localUnit, 5, 3);
+            assertNotNull(qLight, "Safe teammate illuminator ghost must be queued");
+            assertEquals(Blocks.illuminator, qLight.block);
+            assertEquals(0x33ccffff, qLight.config);
+
+            // Verify unsynced-config blocks were cleanly skipped
+            assertNull(findQueuedPlan(localUnit, 6, 3), "Teammate processor ghost must be skipped to preserve code");
+            assertNull(findQueuedPlan(localUnit, 7, 3), "Teammate bridge ghost must be skipped to preserve link");
+            assertNull(findQueuedPlan(localUnit, 8, 3), "Teammate message ghost must be skipped to preserve text");
+            assertNull(findQueuedPlan(localUnit, 9, 3), "Teammate power node ghost must be skipped to preserve custom links");
+
+            // Verify local player's own plan & dead-building ghost took priority
+            var qLocal = findQueuedPlan(localUnit, 10, 3);
+            assertNotNull(qLocal);
+            assertEquals(Blocks.router, qLocal.block, "Teammate ghost must not overwrite local player's own queued plan");
+
+            var qDead = findQueuedPlan(localUnit, 11, 3);
+            assertNotNull(qDead);
+            assertEquals(Blocks.duo, qDead.block, "Dead-building ghost must take priority over teammate preview ghost");
+
+            // Verify enemy ghost was ignored
+            assertNull(findQueuedPlan(localUnit, 3, 5), "Enemy ghost plan must never be assisted");
+
+            // 3. Verify single-tile B-tap works on a single teammate ghost
+            localUnit.clearBuilding();
+            handler.rebuildArea(4, 3, 4, 3);
+            var qTap = findQueuedPlan(localUnit, 4, 3);
+            assertNotNull(qTap, "Single-tile rebuild tap must assist a single teammate ghost");
+            assertEquals(Blocks.sorter, qTap.block);
+            assertEquals(Items.copper, qTap.config);
+        }finally{
+            Vars.player.team().data().plans.clear();
+            localUnit.remove();
+            local.remove();
+            ally.remove();
+            enemy.remove();
+            Vars.player = prevPlayer;
+        }
+    }
+
+    private static mindustry.entities.units.BuildPlan findQueuedPlan(mindustry.gen.Unit unit, int x, int y){
+        for(var p : unit.plans){
+            if(p.x == x && p.y == y) return p;
+        }
+        return null;
+    }
+
+    @Test
+    void testModHudReflowGrowsTallerWithoutAddingScrollbars(){
+        assertTrue(mindustry.ui.sidebar.ModHudReflow.isAvailable());
+        try{
+            mindustry.ui.sidebar.ModHudMerger.resetAllForTests();
+            mindustry.ui.sidebar.SidebarTools.resetAllForTests();
+
+            var reflow = new mindustry.ui.sidebar.ModHudReflow();
+
+            // 1. Fixed-height non-scrolling container wrapping an 8x50px horizontal toolbar (400x40 -> wraps to 250x80)
+            var outer = new arc.scene.ui.layout.Table();
+            var toolbar = new arc.scene.ui.layout.Table();
+            for(int i = 0; i < 8; i++){
+                toolbar.add(new arc.scene.ui.Button(new arc.scene.ui.Button.ButtonStyle())).size(50f, 40f);
+            }
+            outer.add(toolbar).width(400f).height(40f);
+            outer.pack();
+            assertEquals(400f, outer.getPrefWidth(), 2f);
+            assertEquals(40f, outer.getPrefHeight(), 2f);
+
+            assertTrue(reflow.sync(outer, 260f));
+            outer.pack();
+            assertTrue(outer.getPrefWidth() <= 262f, "Reflowed container must fit 260px width");
+            assertEquals(80f, outer.getPrefHeight(), 2f, "Non-scrolling container must grow taller to show wrapped rows instead of clipping");
+            assertEquals(1, reflow.stats().containerHeightsRelaxed);
+
+            reflow.restoreAll();
+            outer.pack();
+            assertEquals(400f, outer.getPrefWidth(), 2f);
+            assertEquals(40f, outer.getPrefHeight(), 2f, "restoreAll must restore original fixed height");
+
+            // 2. Container that ALREADY owns an internal ScrollPane must keep its scroll height cap intact
+            var scrollOuter = new arc.scene.ui.layout.Table();
+            var scrollHolder = new arc.scene.ui.layout.Table();
+            var longList = new arc.scene.ui.layout.Table();
+            for(int i = 0; i < 20; i++){
+                longList.add(new arc.scene.ui.Button(new arc.scene.ui.Button.ButtonStyle())).size(40f, 40f);
+                if((i + 1) % 8 == 0) longList.row();
+            }
+            scrollHolder.add(new arc.scene.ui.ScrollPane(longList, new arc.scene.ui.ScrollPane.ScrollPaneStyle())).grow();
+            scrollOuter.add(scrollHolder).width(340f).height(120f);
+            scrollOuter.pack();
+            assertEquals(120f, scrollOuter.getPrefHeight(), 2f);
+
+            reflow.sync(scrollOuter, 260f);
+            scrollOuter.pack();
+            assertEquals(120f, scrollOuter.getPrefHeight(), 2f, "Container that already has a ScrollPane must preserve its existing scroll height");
+            assertEquals(0, reflow.stats().containerHeightsRelaxed);
+
+            // 3. Mod tab outer ScrollPane has no visible scrollbar knobs and disables scrolling when content fits
+            var hud = new arc.scene.ui.layout.WidgetGroup();
+            hud.setSize(1280f, 720f);
+            mindustry.ui.sidebar.ModHudMerger.snapshotBuiltIns(hud);
+
+            var panel = new arc.scene.ui.layout.Table();
+            panel.name = "compact-bar";
+            panel.add(new arc.scene.Element()).size(200f, 120f);
+            panel.pack();
+            hud.addChild(panel);
+
+            var detected = mindustry.ui.sidebar.ModHudMerger.detectPanels(hud, null, true);
+            assertEquals(1, detected.size);
+            assertTrue(mindustry.ui.sidebar.ModHudMerger.dock(detected.first()));
+
+            String tid = mindustry.ui.sidebar.ModHudMerger.getToolIdForPanel(detected.first().key);
+            var tool = mindustry.ui.sidebar.SidebarTools.get(tid);
+            assertNotNull(tool);
+            var page = new arc.scene.ui.layout.Table();
+            tool.pageBuilder.get(page, new mindustry.ui.sidebar.SidebarToolContext(){
+                @Override public String id(){ return tid; }
+                @Override public boolean isExpanded(){ return true; }
+                @Override public boolean isActive(){ return true; }
+                @Override public boolean isVisibleInDrawer(){ return true; }
+                @Override public void open(boolean focusInput){}
+                @Override public void close(){}
+                @Override public void setPinned(boolean pinned){}
+                @Override public boolean isPinned(){ return false; }
+                @Override public void focusField(arc.scene.ui.TextField field){}
+                @Override public void blurInputs(){}
+                @Override public void snapScrollBottom(arc.scene.ui.ScrollPane pane){}
+                @Override public void scrollToBottom(arc.scene.ui.ScrollPane pane){}
+                @Override public void guardScrollFocus(arc.scene.ui.ScrollPane pane){}
+                @Override public void refreshHeader(){}
+                @Override public void refreshPills(){}
+                @Override public mindustry.core.SidebarAlerts alerts(){ return null; }
+            });
+
+            arc.scene.ui.ScrollPane foundPane = findFirstScrollPane(page);
+            assertNotNull(foundPane);
+            assertNull(foundPane.getStyle().vScrollKnob, "Mod tab must not draw a redundant vertical scrollbar knob");
+            assertNull(foundPane.getStyle().hScrollKnob, "Mod tab must not draw a redundant horizontal scrollbar knob");
+
+            // Simulate drawer size 280x500 -> 200x120 panel fits comfortably, so both scroll axes stay disabled
+            foundPane.setSize(280f, 500f);
+            foundPane.act(0.016f);
+            assertTrue(foundPane.isScrollingDisabledX(), "X scroll must stay disabled when panel fits drawer width");
+            assertTrue(foundPane.isScrollingDisabledY(), "Y scroll must stay disabled when panel fits drawer height");
+
+            // Simulate tiny drawer height 80px -> Y scroll automatically enables so panel remains reachable
+            foundPane.setSize(280f, 80f);
+            foundPane.act(0.016f);
+            assertTrue(foundPane.isScrollingDisabledX());
+            assertFalse(foundPane.isScrollingDisabledY(), "Y scroll must enable only when content genuinely exceeds drawer height");
+        }finally{
+            mindustry.ui.sidebar.ModHudMerger.resetAllForTests();
+            mindustry.ui.sidebar.SidebarTools.resetAllForTests();
+        }
+    }
+
+    private static arc.scene.ui.ScrollPane findFirstScrollPane(arc.scene.Element el){
+        if(el instanceof arc.scene.ui.ScrollPane sp) return sp;
+        if(el instanceof arc.scene.Group g){
+            for(var c : g.getChildren()){
+                var found = findFirstScrollPane(c);
+                if(found != null) return found;
+            }
+        }
+        return null;
+    }
+
+    @Test
+    void testModHudReflowCoreInfoNoScrollListModeAndCleanTabs(){
+        assertTrue(mindustry.ui.sidebar.ModHudReflow.isAvailable());
+        try{
+            mindustry.ui.sidebar.ModHudMerger.resetAllForTests();
+            mindustry.ui.sidebar.SidebarTools.resetAllForTests();
+
+            var reflow = new mindustry.ui.sidebar.ModHudReflow();
+
+            // 1. Exact MI2U CoreInfo scenario: 16 items (4 cols x 4 rows of 80x32 = 320x128) inside ScrollPane maxHeight(150)
+            //    Before reflow: 128 <= 150 (NOT scrolling).
+            //    In Reflow (260px): wraps to 3 cols x 6 rows (192px > 150) -> MUST relax maxHeight to grow to 192px with NO scroll box!
+            var coreOuter = new arc.scene.ui.layout.Table();
+            var iut = new arc.scene.ui.layout.Table();
+            for(int i = 0; i < 16; i++){
+                var s = new arc.scene.ui.layout.Stack();
+                s.add(new arc.scene.Element(){
+                    @Override public float getPrefWidth(){ return 80f; }
+                    @Override public float getPrefHeight(){ return 32f; }
+                });
+                iut.add(s).width(80f).height(32f);
+                if((i + 1) % 4 == 0) iut.row();
+            }
+            var corePane = new arc.scene.ui.ScrollPane(iut, new arc.scene.ui.ScrollPane.ScrollPaneStyle());
+            coreOuter.add(corePane).minWidth(100f).maxHeight(150f);
+            coreOuter.pack();
+            assertEquals(320f, iut.getPrefWidth(), 2f);
+            assertEquals(128f, coreOuter.getPrefHeight(), 2f);
+
+            assertTrue(reflow.sync(coreOuter, 260f));
+            coreOuter.pack();
+            assertEquals(3, iut.getColumns(), "4-col CoreInfo grid must wrap to 3 cols inside 260px");
+            assertEquals(6, iut.getRows(), "16 items at 3 cols must take 6 rows");
+            assertEquals(192f, coreOuter.getPrefHeight(), 3f, "CoreInfo item ScrollPane that fit before reflow must expand taller to 192px instead of creating a scroll box");
+            assertEquals(1, reflow.stats().containerHeightsRelaxed);
+
+            // Idle re-sync must do zero thrashing
+            assertFalse(reflow.sync(coreOuter, 260f), "Repeated sync with unchanged layout must not thrash");
+
+            reflow.restoreAll();
+            coreOuter.pack();
+            assertEquals(4, iut.getColumns());
+            assertEquals(128f, coreOuter.getPrefHeight(), 2f);
+
+            // 2. Solo tall already-scrolling panel (Emojis): 12 rows (480px) inside 200px ScrollPane -> expands to soloFillHeight=500px!
+            var emojiOuter = new arc.scene.ui.layout.Table();
+            var emojiInner = new arc.scene.ui.layout.Table();
+            var emojiGrid = new arc.scene.ui.layout.Table();
+            for(int i = 0; i < 48; i++){
+                emojiGrid.add(new arc.scene.ui.Button(new arc.scene.ui.Button.ButtonStyle())).size(40f, 40f);
+                if((i + 1) % 8 == 0) emojiGrid.row();
+            }
+            emojiInner.add(new arc.scene.ui.ScrollPane(emojiGrid, new arc.scene.ui.ScrollPane.ScrollPaneStyle())).grow();
+            emojiOuter.add(emojiInner).width(340f).height(200f);
+            emojiOuter.pack();
+            assertEquals(200f, emojiOuter.getPrefHeight(), 2f);
+
+            assertTrue(reflow.sync(emojiOuter, 260f, 500f));
+            emojiOuter.pack();
+            assertTrue(emojiOuter.getPrefHeight() >= 480f, "Already-scrolling solo tab must expand to fill soloFillHeight (500px)");
+            assertEquals(1, reflow.stats().scrollHeightsExpanded);
+
+            reflow.restoreAll();
+            emojiOuter.pack();
+            assertEquals(200f, emojiOuter.getPrefHeight(), 2f, "restoreAll must restore solo tall scroll height");
+
+            // 3. EmojiMindow List Mode: [WideButton(320f)][IconButton(40f)] must clamp wide button so nothing clips off-screen
+            var listTbl = new arc.scene.ui.layout.Table();
+            for(int r = 0; r < 3; r++){
+                listTbl.add(new arc.scene.ui.Button(new arc.scene.ui.Button.ButtonStyle())).width(320f).height(36f);
+                listTbl.add(new arc.scene.ui.Button(new arc.scene.ui.Button.ButtonStyle())).size(40f, 36f);
+                listTbl.row();
+            }
+            listTbl.pack();
+            assertEquals(360f, listTbl.getPrefWidth(), 2f);
+
+            assertTrue(reflow.sync(listTbl, 260f));
+            listTbl.pack();
+            assertTrue(listTbl.getPrefWidth() <= 262f, "List Mode wide buttons must clamp so full row fits inside 260px");
+
+            // 4. Table built without trailing .row() must never thrash on repeated sync()
+            var noRowTbl = new arc.scene.ui.layout.Table();
+            noRowTbl.add(new arc.scene.Element()).size(60f, 30f);
+            noRowTbl.add(new arc.scene.Element()).size(60f, 30f);
+            // Notice: intentionally no trailing .row()!
+            reflow.sync(noRowTbl, 260f);
+            noRowTbl.pack();
+            assertFalse(reflow.sync(noRowTbl, 260f), "Table built without trailing .row() must not thrash after pack()");
+
+            // 5. Clean zero-button mod tabs + getTabGroupSummaries() API for Visual Manage Sidebar
+            var hud = new arc.scene.ui.layout.WidgetGroup();
+            hud.setSize(1280f, 720f);
+            mindustry.ui.sidebar.ModHudMerger.snapshotBuiltIns(hud);
+
+            var p1 = new arc.scene.ui.layout.Table(); p1.name = "mod-a"; p1.add(new arc.scene.Element()).size(180f, 80f); p1.pack(); hud.addChild(p1);
+            var p2 = new arc.scene.ui.layout.Table(); p2.name = "mod-b"; p2.add(new arc.scene.Element()).size(180f, 90f); p2.pack(); hud.addChild(p2);
+
+            var det = mindustry.ui.sidebar.ModHudMerger.detectPanels(hud, null, true);
+            assertTrue(mindustry.ui.sidebar.ModHudMerger.dock(det.get(0)));
+            assertTrue(mindustry.ui.sidebar.ModHudMerger.dock(det.get(1)));
+
+            var summaries = mindustry.ui.sidebar.ModHudMerger.getTabGroupSummaries();
+            assertEquals(1, summaries.size, "Two compact panels must stack in 1 group summary");
+            assertEquals(2, summaries.first().panels.size);
+
+            var tool = mindustry.ui.sidebar.SidebarTools.get(summaries.first().toolId);
+            assertNotNull(tool);
+            assertNull(tool.headerActionsBuilder, "Live mod tabs must have zero management buttons in the top nameplate");
+        }finally{
+            mindustry.ui.sidebar.ModHudMerger.resetAllForTests();
+            mindustry.ui.sidebar.SidebarTools.resetAllForTests();
+        }
+    }
+
+    @Test
+    void testModHudNestedScrollIsolationAndPreviewRailOrder(){
+        try{
+            mindustry.ui.sidebar.ModHudMerger.resetAllForTests();
+            mindustry.ui.sidebar.SidebarTools.resetAllForTests();
+
+            // 1. Nested scroll isolation: wheel inside inner mod ScrollPane must NOT scroll outer mod tab ScrollPane!
+            var hud = new arc.scene.ui.layout.WidgetGroup();
+            hud.setSize(1280f, 720f);
+            mindustry.ui.sidebar.ModHudMerger.snapshotBuiltIns(hud);
+
+            var innerList = new arc.scene.ui.layout.Table();
+            for(int i = 0; i < 20; i++){
+                innerList.add(new arc.scene.Element()).size(180f, 30f).row();
+            }
+            innerList.pack();
+            var innerPane = new arc.scene.ui.ScrollPane(innerList, new arc.scene.ui.ScrollPane.ScrollPaneStyle());
+            innerPane.setScrollingDisabled(true, false);
+
+            var nonScrollHeader = new arc.scene.Element();
+            var modPanel = new arc.scene.ui.layout.Table();
+            modPanel.name = "scroll-mod";
+            modPanel.add(nonScrollHeader).size(200f, 180f).row();
+            modPanel.add(innerPane).size(200f, 160f).row();
+            modPanel.add(new arc.scene.Element()).size(200f, 220f);
+            modPanel.pack();
+            hud.addChild(modPanel);
+
+            var detected = mindustry.ui.sidebar.ModHudMerger.detectPanels(hud, null, true);
+            assertEquals(1, detected.size);
+            assertTrue(mindustry.ui.sidebar.ModHudMerger.dock(detected.first()));
+
+            String tid = mindustry.ui.sidebar.ModHudMerger.getToolIdForPanel(detected.first().key);
+            var tool = mindustry.ui.sidebar.SidebarTools.get(tid);
+            assertNotNull(tool);
+
+            var page = new arc.scene.ui.layout.Table();
+            tool.pageBuilder.get(page, new mindustry.ui.sidebar.SidebarToolContext(){
+                @Override public String id(){ return tid; }
+                @Override public boolean isExpanded(){ return true; }
+                @Override public boolean isActive(){ return true; }
+                @Override public boolean isVisibleInDrawer(){ return true; }
+                @Override public void open(boolean focusInput){}
+                @Override public void close(){}
+                @Override public void setPinned(boolean pinned){}
+                @Override public boolean isPinned(){ return false; }
+                @Override public void focusField(arc.scene.ui.TextField field){}
+                @Override public void blurInputs(){}
+                @Override public void snapScrollBottom(arc.scene.ui.ScrollPane pane){}
+                @Override public void scrollToBottom(arc.scene.ui.ScrollPane pane){}
+                @Override public void guardScrollFocus(arc.scene.ui.ScrollPane pane){}
+                @Override public void refreshHeader(){}
+                @Override public void refreshPills(){}
+                @Override public mindustry.core.SidebarAlerts alerts(){ return null; }
+            });
+
+            var outerPane = findFirstScrollPane(page);
+            assertNotNull(outerPane);
+            // Lay out outer pane at 260x220 so BOTH outerPane (560px content) AND innerPane (600px content in 160px box) overflow!
+            page.setSize(280f, 300f);
+            page.validate();
+            outerPane.setSize(260f, 220f);
+            outerPane.act(0.016f);
+            outerPane.layout();
+            innerPane.setSize(200f, 160f);
+            innerPane.layout();
+
+            assertTrue(outerPane.getMaxY() > 100f, "Outer pane must be scrollable for this test");
+            assertTrue(innerPane.getMaxY() > 200f, "Inner mod pane must be scrollable for this test");
+            assertEquals(0f, outerPane.getScrollY(), 0.01f);
+            assertEquals(0f, innerPane.getScrollY(), 0.01f);
+
+            // Fire wheel event on innerPane -> ONLY innerPane scrolls; outerPane stays at 0!
+            var innerWheel = new arc.scene.event.InputEvent();
+            innerWheel.type = arc.scene.event.InputEvent.InputEventType.scrolled;
+            innerWheel.scrollAmountY = 1f;
+            innerPane.fire(innerWheel);
+
+            assertTrue(innerPane.getScrollY() > 0f, "Inner mod ScrollPane must scroll on wheel");
+            assertEquals(0f, outerPane.getScrollY(), 0.01f, "Outer sidebar page must NOT scroll when scrolling inside inner mod ScrollPane");
+            assertTrue(innerWheel.stopped, "Inner wheel event must stop bubbling at DockedHostGroup boundary");
+
+            // Fire wheel event on non-scrolling header area inside modPanel -> bubbles cleanly and scrolls outerPane!
+            var outerWheel = new arc.scene.event.InputEvent();
+            outerWheel.type = arc.scene.event.InputEvent.InputEventType.scrolled;
+            outerWheel.scrollAmountY = 1f;
+            nonScrollHeader.fire(outerWheel);
+
+            assertTrue(outerPane.getScrollY() > 0f, "Wheel over non-scrolling mod area must still scroll outer sidebar page");
+
+            // 2. Preview rail order must match LeftSidebarFragment 1-to-1 (exclude showInRail=false Schematics & respect reorder!)
+            mindustry.ui.sidebar.ModHudMerger.resetAllForTests();
+            mindustry.ui.sidebar.SidebarTools.resetAllForTests();
+
+            var tChat = new mindustry.ui.sidebar.SidebarTool(mindustry.ui.sidebar.SidebarTools.ID_CHAT).title("Chat").order(10);
+            tChat.builtIn = true; tChat.core = true;
+            var tWatch = new mindustry.ui.sidebar.SidebarTool(mindustry.ui.sidebar.SidebarTools.ID_ALERTS).title("Watcher").order(20);
+            tWatch.builtIn = true; tWatch.core = true;
+            var tSchem = new mindustry.ui.sidebar.SidebarTool(mindustry.ui.sidebar.SidebarTools.ID_SCHEMATICS).title("Schematics").order(60);
+            tSchem.builtIn = true; tSchem.showInRail = false;
+            var tMod = new mindustry.ui.sidebar.SidebarTool("modhud.test").title("ModA").order(200);
+            mindustry.ui.sidebar.SidebarTools.register(tChat);
+            mindustry.ui.sidebar.SidebarTools.register(tWatch);
+            mindustry.ui.sidebar.SidebarTools.register(tSchem);
+            mindustry.ui.sidebar.SidebarTools.register(tMod);
+
+            var topIds = mindustry.ui.sidebar.SidebarToolsManageDialog.computeTopRailToolIds();
+            assertEquals(3, topIds.size, "Top preview rail must exclude showInRail=false Schematics");
+            assertEquals(mindustry.ui.sidebar.SidebarTools.ID_CHAT, topIds.get(0));
+            assertEquals(mindustry.ui.sidebar.SidebarTools.ID_ALERTS, topIds.get(1));
+            assertEquals("modhud.test", topIds.get(2));
+
+            // Reorder via reorderRailTool (top-rail indices only, unaffected by showInRail=false Schematics) -> preview rail order updates 1-to-1!
+            assertTrue(mindustry.ui.sidebar.SidebarTools.reorderRailTool("modhud.test", 0));
+            var reorderedIds = mindustry.ui.sidebar.SidebarToolsManageDialog.computeTopRailToolIds();
+            assertEquals("modhud.test", reorderedIds.get(0));
+            assertEquals(mindustry.ui.sidebar.SidebarTools.ID_CHAT, reorderedIds.get(1));
+            assertEquals(mindustry.ui.sidebar.SidebarTools.ID_ALERTS, reorderedIds.get(2));
+
+            assertTrue(mindustry.ui.sidebar.SidebarTools.reorderRailTool(mindustry.ui.sidebar.SidebarTools.ID_ALERTS, 1));
+            var reordered2 = mindustry.ui.sidebar.SidebarToolsManageDialog.computeTopRailToolIds();
+            assertEquals("modhud.test", reordered2.get(0));
+            assertEquals(mindustry.ui.sidebar.SidebarTools.ID_ALERTS, reordered2.get(1));
+            assertEquals(mindustry.ui.sidebar.SidebarTools.ID_CHAT, reordered2.get(2));
+        }finally{
+            mindustry.ui.sidebar.ModHudMerger.resetAllForTests();
+            mindustry.ui.sidebar.SidebarTools.resetAllForTests();
         }
     }
 }

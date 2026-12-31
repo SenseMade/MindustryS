@@ -743,6 +743,25 @@ public class SettingsMenuDialog extends BaseDialog{
                     ui.sidebarfrag.onDisabled();
                 }
             });
+            if(!mobile){
+                table.pref(new SettingsTable.Setting("qol.sidebartools.manage"){
+                    @Override
+                    public void add(SettingsTable t){
+                        Table row = new Table();
+                        row.left();
+                        row.add(title, Styles.outlineLabel).left().padRight(12f);
+                        row.button("@sidebar.tools.manage.open", Icon.settingsSmall, Styles.flatt, () -> {
+                            if(ui != null && ui.sidebarfrag != null){
+                                ui.sidebarfrag.showManageToolsDialog();
+                            }else{
+                                new mindustry.ui.sidebar.SidebarToolsManageDialog().show();
+                            }
+                        }).height(36f).padLeft(4f).padRight(8f);
+                        addDesc(t.add(row).minWidth(Math.min(500f, Core.graphics.getWidth() / 1.2f / Scl.scl(1f))).left().padTop(5f).get());
+                        t.row();
+                    }
+                });
+            }
             table.checkPref("qol.blockserveroverlays", false, b -> {
                 ForkQoL.blockServerOverlays = b;
                 if(ui != null){
@@ -770,6 +789,9 @@ public class SettingsMenuDialog extends BaseDialog{
                 return i + "";
             });
             table.checkPref("qol.multiwaveskip", true, b -> ForkQoL.multiWaveSkip = b);
+            if(!mobile){
+                table.checkPref("qol.pressreleaseconfig", true, b -> ForkQoL.pressReleaseConfig = b);
+            }
             table.checkPref("qol.consumeitembars", true, b -> ForkQoL.consumeItemBars = b);
             table.checkPref("qol.liquidbardetails", true, b -> ForkQoL.liquidBarDetails = b);
             table.checkPref("qol.compactpowerdisplay", true, b -> ForkQoL.compactPowerDisplay = b);

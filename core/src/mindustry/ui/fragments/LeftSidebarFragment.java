@@ -48,35 +48,93 @@ public class LeftSidebarFragment extends Table{
     public static final float LEAVE_GRACE_SEC = 0.25f;
 
     public enum TabId{
-        chat("Chat"),
-        alerts("Watcher"),
-        console("Console"),
-        stickers("Stickers"),
-        snapshots("Rewind"),
-        schematics("Schematics");
+        chat("Chat", SidebarTools.ID_CHAT),
+        alerts("Watcher", SidebarTools.ID_ALERTS),
+        console("Console", SidebarTools.ID_CONSOLE),
+        stickers("Stickers", SidebarTools.ID_STICKERS),
+        snapshots("Rewind", SidebarTools.ID_SNAPSHOTS),
+        schematics("Schematics", SidebarTools.ID_SCHEMATICS);
 
         public final String title;
+        public final String toolId;
 
-        TabId(String title){
+        TabId(String title, String toolId){
             this.title = title;
+            this.toolId = toolId;
+        }
+
+        public String toolId(){
+            return toolId;
+        }
+
+        public String localizedTitle(){
+            return Core.bundle != null ? Core.bundle.get("sidebar.tab." + name(), title) : title;
+        }
+
+        public static @Nullable TabId fromToolId(@Nullable String id){
+            if(id == null) return null;
+            for(TabId t : values()){
+                if(t.toolId.equals(id)) return t;
+            }
+            return null;
         }
     }
 
-    private static class SidebarTab{
-        final TabId id;
-        final Drawable icon;
-        final Boolp visible;
-        final Intp badgeCount;
-        final Boolp badgeCritical;
-        final Table page;
+    private final class ToolHostEntry{
+        final SidebarTools.ToolRecord record;
+        final SidebarToolContext context;
+        final Table page = new Table();
+        boolean pageBuilt = false;
+        boolean showingError = false;
 
-        SidebarTab(TabId id, Drawable icon, Boolp visible, Intp badgeCount, Boolp badgeCritical, Table page){
-            this.id = id;
-            this.icon = icon;
-            this.visible = visible;
-            this.badgeCount = badgeCount;
-            this.badgeCritical = badgeCritical;
-            this.page = page;
+        ToolHostEntry(SidebarTools.ToolRecord record){
+            this.record = record;
+            this.page.top().left();
+            this.context = createToolContext(record.tool.id);
+        }
+
+        void ensureBuilt(){
+            if(record.faulted){
+                showErrorCard();
+                return;
+            }
+            if(pageBuilt) return;
+            pageBuilt = true;
+            showingError = false;
+            page.clearChildren();
+            if(record.tool.pageBuilder != null){
+                boolean ok = SidebarTools.runIsolated(record, "build", () -> record.tool.pageBuilder.get(page, context));
+                if(!ok){
+                    showErrorCard();
+                }
+            }
+        }
+
+        void showErrorCard(){
+            if(showingError) return;
+            showingError = true;
+            SidebarToolUI.buildErrorCard(
+                page,
+                record.tool.resolveTitle(),
+                record.faultStage != null ? record.faultStage : "runtime",
+                record.lastError,
+                () -> {
+                    SidebarTools.setHiddenByUser(record.tool.id, true);
+                    if(record.tool.id.equals(activeToolId)){
+                        switchToolContent(SidebarTools.ID_CHAT);
+                    }
+                },
+                () -> {
+                    pageBuilt = false;
+                    showingError = false;
+                    SidebarTools.retryTool(record.tool.id);
+                    ensureBuilt();
+                    if(record.tool.id.equals(activeToolId)){
+                        switchToolContent(record.tool.id);
+                    }
+                },
+                LeftSidebarFragment.this::showManageToolsDialog
+            );
         }
     }
 
@@ -132,8 +190,9 @@ public class LeftSidebarFragment extends Table{
 
     public final SidebarAlerts alerts = new SidebarAlerts();
 
-    private final Seq<SidebarTab> tabs = new Seq<>();
+    private final ObjectMap<String, ToolHostEntry> toolHosts = new ObjectMap<>();
 
+    private String activeToolId = SidebarTools.ID_CHAT;
     private TabId activeTab = TabId.chat;
     private boolean expanded = false;
     private boolean pinned = false;
@@ -148,13 +207,17 @@ public class LeftSidebarFragment extends Table{
 
     private Table rootBox;
     private Table railTable;
+    private Table railToolsHost;
     private Table drawerWrap;
     private Cell<Table> drawerCell;
     private Table drawerInner;
     private Table headerTable;
     private Label headerTitleLabel;
+    private Table headerActionsHost;
     private Drawable activeHeaderIcon = Icon.chat;
     private Table pageHost;
+    private @Nullable SidebarToolsManageDialog manageToolsDialog;
+    private boolean built = false;
     private static final float TOP_INSET_STABLE_SEC = 0.18f;
     private @Nullable Cell<Table> topSpacerCell;
     private float lastTopInset = -1f;
@@ -199,6 +262,17 @@ public class LeftSidebarFragment extends Table{
                         chatPanel.onCollapsedChatClicked(rawMsg, targetLang);
                     }
                 }
+
+                @Override
+                public void onCollapsedToolPillClicked(String toolId, @Nullable Runnable customAction){
+                    SidebarTools.ToolRecord rec = SidebarTools.getRecord(toolId);
+                    if(customAction != null && rec != null){
+                        SidebarTools.runIsolated(rec, "pillClick", customAction);
+                    }else{
+                        openedByEnter = false;
+                        openTool(toolId, false);
+                    }
+                }
             },
             () -> !expanded && openAnim < 0.05f && !isHoldingExternalSticker()
         );
@@ -215,7 +289,7 @@ public class LeftSidebarFragment extends Table{
 
             @Override
             public boolean isTagActive(String tag){
-                return expanded && activeTab == TabId.schematics && tag.equals(schematicsPanel.activeTag());
+                return expanded && SidebarTools.ID_SCHEMATICS.equals(activeToolId) && tag.equals(schematicsPanel.activeTag());
             }
 
             @Override public boolean isPinned(){ return pinned; }
@@ -264,6 +338,16 @@ public class LeftSidebarFragment extends Table{
             }
 
             @Override
+            public void scrollToBottomInstant(@Nullable ScrollPane pane){
+                LeftSidebarFragment.this.scrollToBottomInstant(pane);
+            }
+
+            @Override
+            public boolean isStickersTabVisible(){
+                return expanded && openAnim > 0.05f && SidebarTools.ID_STICKERS.equals(activeToolId);
+            }
+
+            @Override
             public boolean isPointOverSidebar(float stageX, float stageY){
                 return LeftSidebarFragment.this.isPointOverSidebar(stageX, stageY);
             }
@@ -283,6 +367,8 @@ public class LeftSidebarFragment extends Table{
             clearServerOverlays();
             clearCollapsedChats();
             if((net == null || !net.active()) && ui != null && ui.chatfrag != null) ui.chatfrag.clearMessages();
+            notifyToolsWorldLoad();
+            if(ui != null) ModHudMerger.resyncSavedDocked(ui.hudGroup);
         });
         Events.on(ResetEvent.class, e -> {
             topInsetCheckTimer = 1f;
@@ -293,7 +379,9 @@ public class LeftSidebarFragment extends Table{
             clearServerOverlays();
             clearCollapsedChats();
             if((net == null || !net.active()) && ui != null && ui.chatfrag != null) ui.chatfrag.clearMessages();
+            notifyToolsReset();
         });
+        SidebarTools.addChangeListener(this::onToolsRegistryChanged);
         Events.on(StateChangeEvent.class, e -> {
             if(e.to == State.menu){
                 if(snapshotsPanel != null) snapshotsPanel.resetOnMenuExit();
@@ -324,6 +412,7 @@ public class LeftSidebarFragment extends Table{
         buildPages();
         buildRail();
         buildDrawer();
+        built = true;
 
         stickerEdgeHint = new Element(){
             @Override
@@ -388,20 +477,308 @@ public class LeftSidebarFragment extends Table{
                 Draw.reset();
             }
         };
+        stickerDropOverlay.name = "__sidebar_overlay__";
         parent.addChild(stickerDropOverlay);
 
         stickerDragOverlay = stickersPanel.createDragOverlay();
+        stickerDragOverlay.name = "__sidebar_overlay__";
         parent.addChild(stickerDragOverlay);
     }
 
+    private SidebarToolContext createToolContext(String toolId){
+        return new SidebarToolContext(){
+            @Override public String id(){ return toolId; }
+            @Override public boolean isExpanded(){ return expanded; }
+            @Override public boolean isActive(){ return toolId.equals(activeToolId); }
+            @Override public boolean isVisibleInDrawer(){ return expanded && openAnim > 0.01f && toolId.equals(activeToolId); }
+            @Override public void open(boolean focusInput){
+                openedByEnter = false;
+                openTool(toolId, focusInput);
+            }
+            @Override public void close(){
+                if(!pinned) collapseSidebar();
+            }
+            @Override public void setPinned(boolean value){
+                pinned = value;
+                if(pinned && !expanded) openTool(activeToolId, false);
+            }
+            @Override public boolean isPinned(){ return pinned; }
+            @Override public void focusField(@Nullable TextField field){
+                if(field != null && scene != null){
+                    scene.setKeyboardFocus(field);
+                    field.fireClick();
+                }
+            }
+            @Override public void blurInputs(){ blurSidebarInputs(); }
+            @Override public void snapScrollBottom(@Nullable ScrollPane pane){ scrollToBottomInstant(pane); }
+            @Override public void scrollToBottom(@Nullable ScrollPane pane){ LeftSidebarFragment.this.scrollToBottom(pane); }
+            @Override public void guardScrollFocus(@Nullable ScrollPane pane){
+                if(pane != null) LeftSidebarFragment.this.guardScrollFocus(pane);
+            }
+            @Override public void refreshHeader(){
+                if(toolId.equals(activeToolId)){
+                    updateDrawerHeaderForActiveTool();
+                }
+            }
+            @Override public void refreshPills(){
+                collapsedHudPanel.invalidateToolPills();
+            }
+            @Override public @Nullable SidebarAlerts alerts(){ return alerts; }
+        };
+    }
+
+    private ToolHostEntry ensureHost(SidebarTools.ToolRecord rec){
+        ToolHostEntry host = toolHosts.get(rec.tool.id);
+        if(host == null || host.record != rec){
+            host = new ToolHostEntry(rec);
+            toolHosts.put(rec.tool.id, host);
+        }
+        return host;
+    }
+
+    private void onToolsRegistryChanged(){
+        collapsedHudPanel.invalidateToolPills();
+        if(!built) return;
+        rebuildRailTools();
+
+        // If the active tool was unregistered or hidden (e.g. Console hidden to restore vanilla F8 Console), fall back to Chat.
+        SidebarTools.ToolRecord activeRec = SidebarTools.getRecord(activeToolId);
+        if(activeRec == null || !SidebarTools.isToolCurrentlyVisible(activeRec)){
+            if(SidebarTools.ID_CONSOLE.equals(activeToolId)){
+                blurSidebarInputs();
+            }
+            switchToolContent(SidebarTools.ID_CHAT);
+        }else{
+            ToolHostEntry host = ensureHost(activeRec);
+            if(activeRec.faulted){
+                host.showErrorCard();
+            }
+            updateDrawerHeaderForActiveTool();
+        }
+    }
+
+    private void notifyToolsWorldLoad(){
+        Seq<SidebarTools.ToolRecord> recs = SidebarTools.allRecords();
+        for(int i = 0; i < recs.size; i++){
+            SidebarTools.ToolRecord rec = recs.get(i);
+            if(!rec.faulted && rec.tool.onWorldLoad != null){
+                ToolHostEntry host = ensureHost(rec);
+                SidebarTools.runIsolated(rec, "worldLoad", () -> rec.tool.onWorldLoad.get(host.context));
+            }
+        }
+    }
+
+    private void notifyToolsReset(){
+        Seq<SidebarTools.ToolRecord> recs = SidebarTools.allRecords();
+        for(int i = 0; i < recs.size; i++){
+            SidebarTools.ToolRecord rec = recs.get(i);
+            if(!rec.faulted && rec.tool.onReset != null){
+                ToolHostEntry host = ensureHost(rec);
+                SidebarTools.runIsolated(rec, "reset", () -> rec.tool.onReset.get(host.context));
+            }
+        }
+    }
+
     private void buildPages(){
-        tabs.clear();
-        tabs.add(new SidebarTab(TabId.chat, Icon.chat, () -> true, () -> chatPanel != null ? chatPanel.unreadCount() : 0, () -> false, buildChatPage()));
-        tabs.add(new SidebarTab(TabId.alerts, Icon.eye, () -> true, alerts::alertBadgeCount, alerts::hasCritical, buildAlertsPage()));
-        tabs.add(new SidebarTab(TabId.console, Icon.terminal, () -> Core.settings.getBool("console", false), () -> 0, () -> false, buildConsolePage()));
-        tabs.add(new SidebarTab(TabId.stickers, SnapshotsDialog.getStickersIcon(), () -> true, stickersPanel::count, () -> false, stickersPanel.buildPage()));
-        tabs.add(new SidebarTab(TabId.snapshots, SnapshotsDialog.getRewindIcon(), () -> ForkQoL.autoSnapshots && (net == null || !net.client()) && (state == null || !state.isEditor()), () -> control != null && control.snapshots != null ? control.snapshots.getEntries().size : 0, () -> false, buildSnapshotsPage()));
-        tabs.add(new SidebarTab(TabId.schematics, Icon.paste, () -> true, () -> 0, () -> false, schematicsPanel.buildPage()));
+        toolHosts.clear();
+        registerBuiltInTools();
+
+        // Eagerly build built-in pages so Chat/Watchers/Console/Stickers/Snapshots/Schematics are immediately ready
+        // to receive events and settle scroll while the sidebar is closed.
+        Seq<SidebarTools.ToolRecord> recs = SidebarTools.allRecords();
+        for(int i = 0; i < recs.size; i++){
+            SidebarTools.ToolRecord rec = recs.get(i);
+            ToolHostEntry host = ensureHost(rec);
+            if(rec.tool.builtIn){
+                host.ensureBuilt();
+            }
+        }
+    }
+
+    private void registerBuiltInTools(){
+        SidebarTool chatTool = new SidebarTool(SidebarTools.ID_CHAT)
+            .titleKey("sidebar.tab.chat", "Chat")
+            .icon(Icon.chat)
+            .order(10)
+            .page((root, ctx) -> root.add(buildChatPage()).grow())
+            .badge(() -> chatPanel != null ? chatPanel.unreadCount() : 0, () -> false)
+            .onReveal(ctx -> {
+                if(chatPanel != null){
+                    chatPanel.clearUnreadAndFollow();
+                    chatPanel.sync(false);
+                    chatPanel.snapVisualScroll();
+                }
+            })
+            .onHide(ctx -> {
+                if(chatPanel != null) chatPanel.closeSendLangPopover();
+            })
+            .onUpdate((vis, ctx) -> {
+                if(chatPanel != null){
+                    chatPanel.sync(expanded && openAnim > 0.05f && ctx.isActive());
+                    chatPanel.updateAutoScrollState(expanded && openAnim > 0.9f && ctx.isActive());
+                }
+            })
+            .onFocusInput(
+                () -> true,
+                ctx -> {
+                    if(chatPanel == null) return;
+                    TextField chatField = chatPanel.inputField();
+                    if(ui != null && ui.chatfrag != null){
+                        chatField.setText(ui.chatfrag.getModePrefix());
+                        chatField.setCursorPosition(chatField.getText().length());
+                    }
+                    ctx.focusField(chatField);
+                },
+                this::isChatFocused,
+                ctx -> blurSidebarInputs()
+            )
+            .onEscape(() -> {
+                if(chatPanel != null && chatPanel.isSendLangPopoverOpen()){
+                    chatPanel.closeSendLangPopover();
+                    return true;
+                }
+                if(isChatFocused()){
+                    closeChatInput();
+                    return true;
+                }
+                return false;
+            });
+        chatTool.builtIn = true;
+        chatTool.core = true;
+        chatTool.onDrawerReady = () -> {
+            if(chatPanel != null && chatPanel.autoScroll()) chatPanel.snapScrollBottom();
+        };
+        SidebarTools.register(chatTool);
+
+        SidebarTool alertsTool = new SidebarTool(SidebarTools.ID_ALERTS)
+            .titleKey("sidebar.tab.alerts", "Watcher")
+            .icon(Icon.eye)
+            .order(20)
+            .page((root, ctx) -> root.add(buildAlertsPage()).grow())
+            .onReveal(ctx -> {
+                if(watchersPanel != null){
+                    watchersPanel.sync();
+                    watchersPanel.snapVisualScroll();
+                }
+            })
+            .onUpdate((vis, ctx) -> {
+                if(watchersPanel != null) watchersPanel.sync();
+            });
+        alertsTool.builtIn = true;
+        alertsTool.core = true;
+        SidebarTools.register(alertsTool);
+
+        SidebarTool consoleTool = new SidebarTool(SidebarTools.ID_CONSOLE)
+            .titleKey("sidebar.tab.console", "Console")
+            .icon(Icon.terminal)
+            .order(30)
+            .visible(() -> Core.settings.getBool("console", false))
+            .page((root, ctx) -> root.add(buildConsolePage()).grow())
+            .onReveal(ctx -> {
+                if(consolePanel != null){
+                    consolePanel.sync(false);
+                    consolePanel.snapVisualScroll();
+                }
+            })
+            .onUpdate((vis, ctx) -> {
+                if(consolePanel != null){
+                    consolePanel.sync(vis);
+                    consolePanel.updateAutoScrollState(expanded && openAnim > 0.9f && ctx.isActive());
+                }
+            })
+            .onFocusInput(
+                () -> Core.settings.getBool("console", false) && SidebarTools.isConsoleHostedInSidebar(),
+                ctx -> {
+                    if(consolePanel == null || !Core.settings.getBool("console", false)) return;
+                    Events.fire(Trigger.openConsole);
+                    ctx.focusField(consolePanel.inputField());
+                },
+                this::isConsoleFocused,
+                ctx -> blurSidebarInputs()
+            )
+            .onEscape(() -> {
+                if(isConsoleFocused()){
+                    closeConsole();
+                    return true;
+                }
+                return false;
+            });
+        consoleTool.builtIn = true;
+        consoleTool.onDrawerReady = () -> {
+            if(consolePanel != null && consolePanel.autoScroll()) consolePanel.snapScrollBottom();
+        };
+        SidebarTools.register(consoleTool);
+
+        SidebarTool stickersTool = new SidebarTool(SidebarTools.ID_STICKERS)
+            .titleKey("sidebar.tab.stickers", "Stickers")
+            .icon(SnapshotsDialog.getStickersIcon())
+            .order(40)
+            .page((root, ctx) -> root.add(stickersPanel.buildPage()).grow())
+            .onReveal(ctx -> stickersPanel.snapVisualScroll())
+            .onUpdate((vis, ctx) -> stickersPanel.updateFrame())
+            .keepOpen(stickersPanel::isPressedOrDragging);
+        stickersTool.builtIn = true;
+        stickersTool.railDropHintCondition = this::isHoldingExternalSticker;
+        SidebarTools.register(stickersTool);
+
+        SidebarTool snapshotsTool = new SidebarTool(SidebarTools.ID_SNAPSHOTS)
+            .titleKey("sidebar.tab.snapshots", "Rewind")
+            .icon(SnapshotsDialog.getRewindIcon())
+            .order(50)
+            .visible(() -> ForkQoL.autoSnapshots && (net == null || !net.client()) && (state == null || !state.isEditor()))
+            .page((root, ctx) -> root.add(buildSnapshotsPage()).grow())
+            .onReveal(ctx -> {
+                if(snapshotsPanel != null){
+                    snapshotsPanel.sync(false);
+                    snapshotsPanel.snapVisualScroll();
+                }
+            })
+            .onUpdate((vis, ctx) -> {
+                if(snapshotsPanel != null && ForkQoL.autoSnapshots && (net == null || !net.client()) && (state == null || !state.isEditor())){
+                    snapshotsPanel.sync(vis);
+                }
+            });
+        snapshotsTool.builtIn = true;
+        SidebarTools.register(snapshotsTool);
+
+        SidebarTool schematicsTool = new SidebarTool(SidebarTools.ID_SCHEMATICS)
+            .titleKey("sidebar.tab.schematics", "Schematics")
+            .headerTitleSupplier(() -> {
+                String activeTag = schematicsPanel.activeTag();
+                if(activeTag != null && !activeTag.isEmpty()) return Strings.stripColors(activeTag);
+                return Core.bundle != null ? Core.bundle.get("sidebar.tab.schematics", "Schematics") : "Schematics";
+            })
+            .icon(Icon.paste)
+            .order(60)
+            .page((root, ctx) -> root.add(schematicsPanel.buildPage()).grow())
+            .onReveal(ctx -> {
+                schematicsPanel.sync(true);
+                schematicsPanel.snapVisualScroll();
+            })
+            .onHide(ctx -> saveCurrentSchematicScroll())
+            .onUpdate((vis, ctx) -> schematicsPanel.sync(vis))
+            .onFocusInput(
+                schematicsPanel::isTypeable,
+                ctx -> {
+                    TextField sf = schematicsPanel.searchField();
+                    if(sf != null){
+                        sf.setCursorPosition(sf.getText().length());
+                        ctx.focusField(sf);
+                    }
+                },
+                this::isSchematicsSearchFocused,
+                ctx -> blurSidebarInputs()
+            )
+            .onEscape(() -> {
+                if(schematicsPanel.isSearchFocused()){
+                    blurSidebarInputs();
+                    return true;
+                }
+                return false;
+            });
+        schematicsTool.builtIn = true;
+        schematicsTool.showInRail = false;
+        SidebarTools.register(schematicsTool);
     }
 
     private Element createShadowedIcon(Prov<Drawable> iconProv, float iconSize){
@@ -419,23 +796,33 @@ public class LeftSidebarFragment extends Table{
                 Drawable icon = iconProv.get();
                 if(icon == null) return;
                 float off = Scl.scl(1.3f);
-                if(icon instanceof TransformDrawable td){
-                    float nat = Math.max(1f, icon.getMinWidth());
-                    float sc = (iconSize > 0f ? (Scl.scl(iconSize) / nat) : 1f) * scaleProv.get();
-                    float cx = x + width * 0.5f;
-                    float cy = y + height * 0.5f + Scl.scl(yOffsetProv.get());
+                float cx = x + width * 0.5f;
+                float cy = y + height * 0.5f + Scl.scl(yOffsetProv.get());
+                if(icon instanceof TextureRegionDrawable trd && trd.getRegion() != null && trd.getRegion().texture != null){
+                    TextureRegion reg = trd.getRegion();
+                    float rw = Math.max(1f, reg.width);
+                    float rh = Math.max(1f, reg.height);
+                    float maxR = Math.max(rw, rh);
+                    float targetSz = (iconSize > 0f ? Scl.scl(iconSize) : maxR) * scaleProv.get();
+                    float drawW = targetSz * (rw / maxR);
+                    float drawH = targetSz * (rh / maxR);
                     Draw.color(0f, 0f, 0f, 0.58f * parentAlpha);
-                    td.draw(cx + off, cy - off, 0f, 0f, 0f, 0f, sc, sc, 0f);
+                    Draw.rect(reg, cx + off, cy - off, drawW, drawH);
                     Draw.color(1f, 1f, 1f, parentAlpha);
-                    td.draw(cx, cy, 0f, 0f, 0f, 0f, sc, sc, 0f);
+                    Draw.rect(reg, cx, cy, drawW, drawH);
                 }else{
-                    float sz = Scl.scl(iconSize) * scaleProv.get();
-                    float ix = x + (width - sz) * 0.5f;
-                    float iy = y + (height - sz) * 0.5f + Scl.scl(yOffsetProv.get());
+                    float natW = Math.max(1f, icon.getMinWidth());
+                    float natH = Math.max(1f, icon.getMinHeight());
+                    float maxNat = Math.max(natW, natH);
+                    float targetSz = (iconSize > 0f ? Scl.scl(iconSize) : maxNat) * scaleProv.get();
+                    float drawW = targetSz * (natW / maxNat);
+                    float drawH = targetSz * (natH / maxNat);
+                    float ix = cx - drawW * 0.5f;
+                    float iy = cy - drawH * 0.5f;
                     Draw.color(0f, 0f, 0f, 0.58f * parentAlpha);
-                    icon.draw(ix + off, iy - off, sz, sz);
+                    icon.draw(ix + off, iy - off, drawW, drawH);
                     Draw.color(1f, 1f, 1f, parentAlpha);
-                    icon.draw(ix, iy, sz, sz);
+                    icon.draw(ix, iy, drawW, drawH);
                 }
                 Draw.reset();
             }
@@ -596,56 +983,12 @@ public class LeftSidebarFragment extends Table{
             }
         });
 
-        for(int i = 0; i < tabs.size; i++){
-            SidebarTab tab = tabs.get(i);
-            if(tab.id == TabId.schematics) continue;
-            final boolean[] pressed = {false};
-            final float[] hoverAnim = {0f};
-            final float[] pressAnim = {0f};
+        railToolsHost = new Table();
+        railToolsHost.top().left();
+        railTable.add(railToolsHost).width(RAIL_WIDTH).top().row();
+        rebuildRailTools();
 
-            Table btn = new Table(){
-                @Override
-                protected void drawBackground(float x, float y){
-                    boolean isActive = expanded && activeTab == tab.id;
-                    boolean stickerDropHint = tab.id == TabId.stickers && isHoldingExternalSticker();
-                    drawRailButtonBg(x, y, width, height, isActive, hoverAnim[0], pressAnim[0], stickerDropHint, parentAlpha);
-                }
-            };
-            btn.touchable = Touchable.enabled;
-            btn.addListener(new InputListener(){
-                @Override
-                public boolean touchDown(InputEvent event, float x, float y, int pointer, KeyCode button){
-                    if(button == KeyCode.mouseLeft && pointer == 0){
-                        pressed[0] = true;
-                    }
-                    return false;
-                }
-            });
-            btn.update(() -> {
-                boolean over = isRailButtonHovered(btn);
-                if(!over || !Core.input.isTouched()){
-                    pressed[0] = false;
-                }
-                hoverAnim[0] = Mathf.lerpDelta(hoverAnim[0], over ? 1f : 0f, 0.28f);
-                pressAnim[0] = Mathf.lerpDelta(pressAnim[0], pressed[0] ? 1f : 0f, 0.45f);
-            });
-            btn.add(createShadowedIcon(() -> tab.icon, 22f, () -> 1f + 0.22f * hoverAnim[0] - 0.18f * pressAnim[0], () -> -1.2f * pressAnim[0])).size(RAIL_WIDTH, 44f);
-            btn.clicked(() -> {
-                if(!tab.visible.get()) return;
-                openedByEnter = false;
-                if(expanded && activeTab == tab.id && pinned){
-                    pinned = false;
-                    collapseSidebar();
-                }else{
-                    openTab(tab.id, false);
-                }
-            });
-
-            btn.visible(tab.visible);
-            railTable.collapser(c -> c.add(btn).size(RAIL_WIDTH, 44f), tab.visible).width(RAIL_WIDTH).row();
-        }
-
-        railTable.image().color(dividerColor).height(2f).growX().padTop(3f).padBottom(3f).row();
+        Boolp hasPinnedSchematicTags = () -> ForkQoL.getSidebarSchematicTags().any();
 
         Table schematicRailList = schematicsPanel.buildRailList();
         ScrollPane railTagScroll = new ScrollPane(schematicRailList, Styles.noBarPane);
@@ -653,44 +996,50 @@ public class LeftSidebarFragment extends Table{
         railTagScroll.setFadeScrollBars(false);
         railTagScroll.setOverscroll(false, false);
         guardScrollFocus(railTagScroll);
-        railTable.add(railTagScroll).width(RAIL_WIDTH).growY().top().row();
 
-        final boolean[] addTagPressed = {false};
-        final float[] addTagHoverAnim = {0f};
-        final float[] addTagPressAnim = {0f};
-        Table addTagBtn = new Table(){
+        Table schemSection = new Table();
+        schemSection.top().left();
+        schemSection.image().color(dividerColor).height(2f).growX().padTop(3f).padBottom(3f).visible(hasPinnedSchematicTags).row();
+        schemSection.add(railTagScroll).width(RAIL_WIDTH).growY().top().row();
+        railTable.add(schemSection).width(RAIL_WIDTH).growY().top().row();
+
+        railTable.image().color(dividerColor).height(2f).growX().padTop(2f).padBottom(2f).row();
+
+        // Subtle Manage Sidebar Tools button at bottom of rail
+        final boolean[] managePressed = {false};
+        final float[] manageHoverAnim = {0f};
+        final float[] managePressAnim = {0f};
+        Table manageBtn = new Table(){
             @Override
             protected void drawBackground(float x, float y){
-                drawRailButtonBg(x, y, width, height, false, addTagHoverAnim[0], addTagPressAnim[0], false, parentAlpha);
+                drawRailButtonBg(x, y, width, height, false, manageHoverAnim[0], managePressAnim[0], false, parentAlpha);
             }
         };
-        addTagBtn.touchable = Touchable.enabled;
-        addTagBtn.addListener(new InputListener(){
+        manageBtn.touchable = Touchable.enabled;
+        manageBtn.addListener(new InputListener(){
             @Override
             public boolean touchDown(InputEvent event, float x, float y, int pointer, KeyCode button){
                 if(button == KeyCode.mouseLeft && pointer == 0){
-                    addTagPressed[0] = true;
+                    managePressed[0] = true;
                 }
                 return false;
             }
         });
-        addTagBtn.update(() -> {
-            boolean over = isRailButtonHovered(addTagBtn);
+        manageBtn.update(() -> {
+            boolean over = isRailButtonHovered(manageBtn);
             if(!over || !Core.input.isTouched()){
-                addTagPressed[0] = false;
+                managePressed[0] = false;
             }
-            addTagHoverAnim[0] = Mathf.lerpDelta(addTagHoverAnim[0], over ? 1f : 0f, 0.28f);
-            addTagPressAnim[0] = Mathf.lerpDelta(addTagPressAnim[0], addTagPressed[0] ? 1f : 0f, 0.45f);
+            manageHoverAnim[0] = Mathf.lerpDelta(manageHoverAnim[0], over ? 1f : 0f, 0.28f);
+            managePressAnim[0] = Mathf.lerpDelta(managePressAnim[0], managePressed[0] ? 1f : 0f, 0.45f);
         });
-        addTagBtn.add(createShadowedIcon(() -> Icon.addSmall, 16f, () -> 1f + 0.25f * addTagHoverAnim[0] - 0.20f * addTagPressAnim[0], () -> -1.2f * addTagPressAnim[0])).size(RAIL_WIDTH, 38f);
-        addTagBtn.clicked(() -> {
+        manageBtn.add(createShadowedIcon(() -> Icon.settingsSmall, 16f, () -> 1f + 0.25f * manageHoverAnim[0] - 0.20f * managePressAnim[0], () -> -1.2f * managePressAnim[0])).size(RAIL_WIDTH, 36f);
+        manageBtn.clicked(() -> {
             openedByEnter = false;
-            schematicsPanel.showManageTagsDialog(this::onSchematicTagsChanged);
+            showManageToolsDialog();
         });
-        addTagBtn.addListener(new Tooltip(t -> t.label(() -> "Manage Sidebar Schematic Tags").style(Styles.outlineLabel)));
-        railTable.add(addTagBtn).size(RAIL_WIDTH, 38f).row();
-
-        railTable.image().color(dividerColor).height(2f).growX().padTop(2f).padBottom(2f).row();
+        manageBtn.addListener(new Tooltip(t -> t.label(() -> Core.bundle.get("sidebar.tools.manage.title", "Manage Sidebar Tools")).style(Styles.outlineLabel)));
+        railTable.add(manageBtn).size(RAIL_WIDTH, 36f).row();
 
         final boolean[] pinPressed = {false};
         final float[] pinHoverAnim = {0f};
@@ -725,11 +1074,172 @@ public class LeftSidebarFragment extends Table{
             openedByEnter = false;
             pinned = !pinned;
             if(pinned && !expanded){
-                openTab(activeTab, false);
+                openTool(activeToolId, false);
             }
         });
-        pinBtn.addListener(new Tooltip(t -> t.label(() -> pinned ? "Always Show (Click to Auto-Collapse)" : "Auto-Collapse (Click to Always Show)").style(Styles.outlineLabel)));
+        pinBtn.addListener(new Tooltip(t -> t.label(() -> pinned
+            ? Core.bundle.get("sidebar.pin.on", "Always Show (Click to Auto-Collapse)")
+            : Core.bundle.get("sidebar.pin.off", "Auto-Collapse (Click to Always Show)")).style(Styles.outlineLabel)));
         railTable.add(pinBtn).size(RAIL_WIDTH, 44f).row();
+    }
+
+    private void rebuildRailTools(){
+        if(railToolsHost == null) return;
+        railToolsHost.clearChildren();
+
+        Seq<SidebarTools.ToolRecord> recs = SidebarTools.allRecords();
+
+        for(int i = 0; i < recs.size; i++){
+            SidebarTools.ToolRecord rec = recs.get(i);
+            SidebarTool tool = rec.tool;
+            if(!tool.showInRail || SidebarTools.isHiddenByUser(tool.id)) continue;
+
+            final boolean[] pressed = {false};
+            final float[] hoverAnim = {0f};
+            final float[] pressAnim = {0f};
+            Boolp visCond = () -> SidebarTools.isToolCurrentlyVisible(rec);
+
+            Table btn = new Table(){
+                @Override
+                protected void drawBackground(float x, float y){
+                    boolean isActive = expanded && tool.id.equals(activeToolId);
+                    boolean dropHint = !rec.faulted && tool.railDropHintCondition != null
+                        && SidebarTools.callIsolated(rec, "railDropHint", tool.railDropHintCondition::get, false);
+                    drawRailButtonBg(x, y, width, height, isActive, hoverAnim[0], pressAnim[0], dropHint, parentAlpha);
+                }
+
+                @Override
+                public void draw(){
+                    super.draw();
+                    drawRailToolBadge(rec, x, y, width, height, parentAlpha);
+                }
+            };
+            btn.touchable = Touchable.enabled;
+            btn.addListener(new InputListener(){
+                @Override
+                public boolean touchDown(InputEvent event, float x, float y, int pointer, KeyCode button){
+                    if(button == KeyCode.mouseLeft && pointer == 0){
+                        pressed[0] = true;
+                    }
+                    return false;
+                }
+            });
+            btn.update(() -> {
+                boolean over = isRailButtonHovered(btn);
+                if(!over || !Core.input.isTouched()){
+                    pressed[0] = false;
+                }
+                hoverAnim[0] = Mathf.lerpDelta(hoverAnim[0], over ? 1f : 0f, 0.28f);
+                pressAnim[0] = Mathf.lerpDelta(pressAnim[0], pressed[0] ? 1f : 0f, 0.45f);
+            });
+            btn.add(createShadowedIcon(
+                () -> rec.faulted ? Icon.warning : tool.resolveIcon(),
+                tool.preserveIconColor ? 25f : 22f,
+                () -> 1f + 0.22f * hoverAnim[0] - 0.18f * pressAnim[0],
+                () -> -1.2f * pressAnim[0]
+            )).size(RAIL_WIDTH, 44f);
+            btn.clicked(() -> {
+                if(!visCond.get()) return;
+                openedByEnter = false;
+                if(expanded && tool.id.equals(activeToolId) && pinned){
+                    pinned = false;
+                    collapseSidebar();
+                }else{
+                    openTool(tool.id, false);
+                }
+            });
+            btn.addListener(new Tooltip(t -> t.label(() -> rec.faulted
+                ? tool.resolveTitle() + " (" + Core.bundle.get("sidebar.tools.source.error", "ERROR") + ")"
+                : tool.resolveTitle()).style(Styles.outlineLabel)));
+
+            btn.visible(visCond);
+            railToolsHost.collapser(c -> c.add(btn).size(RAIL_WIDTH, 44f), visCond).width(RAIL_WIDTH).row();
+        }
+        railTable.invalidateHierarchy();
+    }
+
+    private void drawRailToolBadge(SidebarTools.ToolRecord rec, float x, float y, float w, float h, float alpha){
+        if(alpha <= 0.01f) return;
+        if(rec.faulted){
+            float r = Scl.scl(4f);
+            Draw.color(Pal.health, alpha);
+            Fill.circle(x + w - Scl.scl(8f), y + h - Scl.scl(8f), r);
+            Draw.reset();
+            return;
+        }
+        if(rec.tool.badgeCount == null) return;
+        int count = SidebarTools.callIsolated(rec, "badgeCount", () -> rec.tool.badgeCount.get(), 0);
+        if(count <= 0) return;
+
+        boolean critical = rec.tool.badgeCritical != null
+            && SidebarTools.callIsolated(rec, "badgeCritical", rec.tool.badgeCritical::get, false);
+        float pulse = critical ? (0.78f + 0.22f * Mathf.absin(Time.globalTime, 6f, 1f)) : 1f;
+        String txt = count > 99 ? "99+" : String.valueOf(count);
+
+        Font font = Fonts.outline;
+        float textW = Scl.scl(8f);
+        float textH = Scl.scl(10f);
+        float prevSx = 1f, prevSy = 1f;
+        if(font != null){
+            Font.FontData data = font.getData();
+            prevSx = data.scaleX;
+            prevSy = data.scaleY;
+            data.setScale(prevSx * 0.74f, prevSy * 0.74f);
+            GlyphLayout layout = arc.util.pooling.Pools.obtain(GlyphLayout.class, GlyphLayout::new);
+            layout.setText(font, txt);
+            textW = layout.width;
+            textH = layout.height;
+            arc.util.pooling.Pools.free(layout);
+        }
+
+        float pillH = Math.max(Scl.scl(15f), textH + Scl.scl(5f));
+        float rad = pillH * 0.5f;
+        float pillW = Math.max(pillH, textW + Scl.scl(8f));
+        float rightEdge = x + w - Scl.scl(2.5f);
+        float topEdge = y + h - Scl.scl(2.5f);
+        float bx = rightEdge - pillW * 0.5f;
+        float by = topEdge - rad;
+
+        // Crisp dark outer rim so the badge separates cleanly from bright rail icons underneath
+        float rim = Scl.scl(1.3f);
+        Draw.color(0f, 0f, 0f, 0.85f * alpha);
+        drawBadgeCapsule(bx, by, pillW + rim * 2f, pillH + rim * 2f);
+
+        // High-contrast badge fill: vivid crimson for critical alerts, rich warm amber-gold for normal counts
+        if(critical){
+            Draw.color(0.88f, 0.23f, 0.25f, pulse * alpha);
+        }else{
+            Draw.color(0.86f, 0.55f, 0.10f, alpha);
+        }
+        drawBadgeCapsule(bx, by, pillW, pillH);
+
+        if(font != null){
+            font.setColor(1f, 1f, 1f, alpha);
+            font.draw(txt, bx, by + textH * 0.5f + Scl.scl(0.5f), 0f, Align.center, false);
+            font.getData().setScale(prevSx, prevSy);
+            font.setColor(Color.white);
+        }
+        Draw.reset();
+    }
+
+    private static void drawBadgeCapsule(float cx, float cy, float w, float h){
+        float r = h * 0.5f;
+        float midW = Math.max(0f, w - h);
+        if(midW <= 0.5f){
+            Fill.circle(cx, cy, r);
+        }else{
+            float halfMid = midW * 0.5f;
+            Fill.crect(cx - halfMid, cy - r, midW, h);
+            Fill.circle(cx - halfMid, cy, r);
+            Fill.circle(cx + halfMid, cy, r);
+        }
+    }
+
+    public void showManageToolsDialog(){
+        if(manageToolsDialog == null){
+            manageToolsDialog = new SidebarToolsManageDialog(this::onSchematicTagsChanged);
+        }
+        manageToolsDialog.show();
     }
 
     public float getCurrentVisibleWidth(){
@@ -800,15 +1310,19 @@ public class LeftSidebarFragment extends Table{
             }
         };
         headerTable = header;
-        header.left().margin(0f, 12f, 2f, 12f);
+        header.left().margin(0f, 12f, 2f, 10f);
         headerTitleLabel = header.add("", Styles.outlineLabel).left().growX().minWidth(0f).color(Color.white).get();
         headerTitleLabel.setEllipsis(true);
         headerTitleLabel.setFontScale(1.30f);
-        header.touchable = Touchable.disabled;
+        headerActionsHost = new Table();
+        headerActionsHost.right();
+        headerActionsHost.touchable = Touchable.childrenOnly;
+        header.add(headerActionsHost).right().padLeft(4f);
+        header.touchable = Touchable.childrenOnly;
 
         Table headerOverlay = new Table();
         headerOverlay.top().left();
-        headerOverlay.touchable = Touchable.disabled;
+        headerOverlay.touchable = Touchable.childrenOnly;
         headerOverlay.add(header).width(DRAWER_WIDTH - HEADER_RIGHT_GAP).height(HEADER_HEIGHT).top().left();
 
         pageHost = new Table();
@@ -818,7 +1332,7 @@ public class LeftSidebarFragment extends Table{
         drawerWrap.add(railTable).width(RAIL_WIDTH).growY().top().left();
         drawerWrap.image().color(dividerColor).width(DIVIDER_WIDTH).growY();
         drawerWrap.add(drawerInner).width(DRAWER_WIDTH).growY().top().left();
-        switchTabContent(activeTab);
+        switchToolContent(activeToolId);
     }
 
     private Table buildChatPage(){
@@ -854,6 +1368,11 @@ public class LeftSidebarFragment extends Table{
             }
 
             @Override
+            public void scrollToBottomInstant(@Nullable ScrollPane pane){
+                LeftSidebarFragment.this.scrollToBottomInstant(pane);
+            }
+
+            @Override
             public void onTranslationChanged(){
                 collapsedHudPanel.bumpFeedVersion();
             }
@@ -880,6 +1399,7 @@ public class LeftSidebarFragment extends Table{
             }
             @Override public boolean isAtBottom(@Nullable ScrollPane pane){ return LeftSidebarFragment.this.isAtBottom(pane); }
             @Override public void scrollToBottom(@Nullable ScrollPane pane){ LeftSidebarFragment.this.scrollToBottom(pane); }
+            @Override public void scrollToBottomInstant(@Nullable ScrollPane pane){ LeftSidebarFragment.this.scrollToBottomInstant(pane); }
         });
         return consolePanel.page();
     }
@@ -892,6 +1412,7 @@ public class LeftSidebarFragment extends Table{
             }
             @Override public boolean isAtBottom(@Nullable ScrollPane pane){ return LeftSidebarFragment.this.isAtBottom(pane); }
             @Override public void scrollToBottom(@Nullable ScrollPane pane){ LeftSidebarFragment.this.scrollToBottom(pane); }
+            @Override public void scrollToBottomInstant(@Nullable ScrollPane pane){ LeftSidebarFragment.this.scrollToBottomInstant(pane); }
         });
         return snapshotsPanel.page();
     }
@@ -916,45 +1437,86 @@ public class LeftSidebarFragment extends Table{
     }
 
     private void switchTabContent(TabId id){
-        if(id != TabId.chat && chatPanel != null){
-            chatPanel.closeSendLangPopover();
-        }
-        if(activeTab == TabId.schematics && id != TabId.schematics){
-            saveCurrentSchematicScroll();
-        }
-        activeTab = id;
-        SidebarTab found = null;
-        for(int i = 0; i < tabs.size; i++){
-            if(tabs.get(i).id == id){
-                found = tabs.get(i);
-                break;
-            }
-        }
-        if(found == null) found = tabs.first();
+        switchToolContent(id != null ? id.toolId() : SidebarTools.ID_CHAT);
+    }
 
-        if(id == TabId.chat && chatPanel != null){
-            chatPanel.clearUnreadAndFollow();
-        }else if(id == TabId.console && consolePanel != null){
-            if(consolePanel.autoScroll()){
-                consolePanel.scheduleScrollBottom();
+    private void switchToolContent(String toolId){
+        SidebarTools.ToolRecord targetRec = SidebarTools.getRecord(toolId);
+        if(targetRec == null || !SidebarTools.isToolCurrentlyVisible(targetRec)){
+            targetRec = SidebarTools.getRecord(SidebarTools.ID_CHAT);
+        }
+        if(targetRec == null) return;
+
+        String prevId = activeToolId;
+        if(prevId != null && !prevId.equals(targetRec.tool.id)){
+            SidebarTools.ToolRecord prevRec = SidebarTools.getRecord(prevId);
+            if(prevRec != null && !prevRec.faulted && prevRec.tool.onHide != null){
+                ToolHostEntry prevHost = ensureHost(prevRec);
+                SidebarTools.runIsolated(prevRec, "onHide", () -> prevRec.tool.onHide.get(prevHost.context));
             }
         }
 
-        activeHeaderIcon = (id == TabId.schematics) ? Icon.paste : found.icon;
-        String activeTag = schematicsPanel.activeTag();
-        if(id == TabId.schematics && activeTag != null){
-            headerTitleLabel.setText(Strings.stripColors(activeTag));
-        }else{
-            headerTitleLabel.setText(found.id.title);
+        activeToolId = targetRec.tool.id;
+        TabId mapped = TabId.fromToolId(activeToolId);
+        activeTab = mapped != null ? mapped : TabId.chat;
+
+        ToolHostEntry host = ensureHost(targetRec);
+        host.ensureBuilt();
+        if(targetRec.faulted){
+            host.showErrorCard();
         }
-        if(headerTable != null) headerTable.invalidateHierarchy();
+
+        updateDrawerHeaderForActiveTool();
 
         pageHost.clearChildren();
-        pageHost.add(found.page).width(DRAWER_WIDTH).growY().top().left();
+        pageHost.add(host.page).width(DRAWER_WIDTH).growY().top().left();
+
+        if(SidebarTools.ID_CHAT.equals(activeToolId) && chatPanel != null){
+            chatPanel.clearUnreadAndFollow();
+        }
+        if(drawerWrap != null && drawerWrap.visible){
+            prepareActiveTabForReveal();
+        }
+    }
+
+    private void updateDrawerHeaderForActiveTool(){
+        SidebarTools.ToolRecord rec = SidebarTools.getRecord(activeToolId);
+        if(rec == null) return;
+        activeHeaderIcon = rec.faulted ? Icon.warning : rec.tool.resolveIcon();
+        if(headerTitleLabel != null){
+            headerTitleLabel.setText(rec.tool.resolveHeaderTitle());
+        }
+        if(headerActionsHost != null){
+            headerActionsHost.clearChildren();
+            if(!rec.faulted && rec.tool.headerActionsBuilder != null){
+                ToolHostEntry host = ensureHost(rec);
+                SidebarTools.runIsolated(rec, "headerActions", () -> rec.tool.headerActionsBuilder.get(headerActionsHost, host.context));
+                if(rec.faulted){
+                    headerActionsHost.clearChildren();
+                    host.showErrorCard();
+                }
+            }
+        }
+        if(headerTable != null) headerTable.invalidateHierarchy();
+    }
+
+    private void prepareActiveTabForReveal(){
+        if(bodyRow != null){
+            bodyRow.validate();
+        }else if(pageHost != null){
+            pageHost.validate();
+        }
+        SidebarTools.ToolRecord rec = SidebarTools.getRecord(activeToolId);
+        if(rec == null || rec.faulted) return;
+        if(rec.tool.onReveal != null){
+            ToolHostEntry host = ensureHost(rec);
+            SidebarTools.runIsolated(rec, "onReveal", () -> rec.tool.onReveal.get(host.context));
+            if(rec.faulted) host.showErrorCard();
+        }
     }
 
     public void onSchematicTagsChanged(){
-        schematicsPanel.onTagsChanged(activeTab == TabId.schematics);
+        schematicsPanel.onTagsChanged(SidebarTools.ID_SCHEMATICS.equals(activeToolId));
     }
 
     void saveCurrentSchematicScroll(){
@@ -970,11 +1532,11 @@ public class LeftSidebarFragment extends Table{
     }
 
     public void openSchematicTag(String tag){
-        if(tag == null || tag.isEmpty()) return;
+        if(tag == null || tag.isEmpty() || SidebarTools.isHiddenByUser(SidebarTools.ID_SCHEMATICS)) return;
         schematicsPanel.selectTag(tag);
         expanded = true;
         leaveTimer = 0f;
-        switchTabContent(TabId.schematics);
+        switchToolContent(SidebarTools.ID_SCHEMATICS);
         blurSidebarInputs();
     }
 
@@ -987,6 +1549,7 @@ public class LeftSidebarFragment extends Table{
         alerts.update(dtSec);
         tickServerOverlays(dtSec);
         tickCollapsedChats(dtSec);
+        if(ui != null) ModHudMerger.updatePeriodicSync(dtSec, ui.hudGroup);
 
         if(ui != null && ui.hudfrag != null){
             topInsetCheckTimer += dtSec;
@@ -1015,44 +1578,36 @@ public class LeftSidebarFragment extends Table{
             }
         }
 
-        if(!Core.settings.getBool("console", false) && activeTab == TabId.console){
-            switchTabContent(TabId.chat);
-        }
-        if((!ForkQoL.autoSnapshots || (net != null && net.client()) || (state != null && state.isEditor())) && activeTab == TabId.snapshots){
-            switchTabContent(TabId.chat);
+        SidebarTools.ToolRecord activeRec = SidebarTools.getRecord(activeToolId);
+        if(activeRec == null || !SidebarTools.isToolCurrentlyVisible(activeRec)){
+            switchToolContent(SidebarTools.ID_CHAT);
         }
 
         updateShortcutsAndInput();
         updateHoverAndAutoCollapse();
-        stickersPanel.updateFrame();
         updateDrawerAnimation();
 
         boolean sidebarClosed = !expanded && openAnim < 0.05f;
         if(sidebarClosed && ui != null && ui.chatfrag != null){
             ui.chatfrag.decayFadeTime(Time.delta);
         }
-        boolean chatTabVisible = expanded && openAnim > 0.05f && activeTab == TabId.chat;
-        if(chatPanel != null){
-            chatPanel.sync(chatTabVisible);
-        }
-        float bodyH = bodyRow != null && bodyRow.getHeight() > 1f ? bodyRow.getHeight() : Core.graphics.getHeight() * 0.75f;
-        collapsedHudPanel.sync(sidebarClosed, bodyH);
 
         boolean drawerShowing = expanded && openAnim > 0.01f;
-        if(watchersPanel != null && drawerShowing && activeTab == TabId.alerts) watchersPanel.sync();
-        if(consolePanel != null && drawerShowing && activeTab == TabId.console) consolePanel.sync();
-        if(snapshotsPanel != null && drawerShowing && activeTab == TabId.snapshots) snapshotsPanel.sync();
-        schematicsPanel.sync(drawerShowing && activeTab == TabId.schematics);
-
-        boolean chatVisible = expanded && openAnim > 0.9f && activeTab == TabId.chat;
-        if(chatPanel != null){
-            chatPanel.updateAutoScrollState(chatVisible);
+        Seq<SidebarTools.ToolRecord> recs = SidebarTools.allRecords();
+        for(int i = 0; i < recs.size; i++){
+            SidebarTools.ToolRecord rec = recs.get(i);
+            if(rec.faulted || rec.tool.onUpdate == null) continue;
+            if(!rec.tool.builtIn && !SidebarTools.isToolCurrentlyVisible(rec)) continue;
+            ToolHostEntry host = ensureHost(rec);
+            boolean visInDrawer = drawerShowing && rec.tool.id.equals(activeToolId);
+            SidebarTools.runIsolated(rec, "onUpdate", () -> rec.tool.onUpdate.get(visInDrawer, host.context));
+            if(rec.faulted && rec.tool.id.equals(activeToolId)){
+                host.showErrorCard();
+            }
         }
 
-        boolean consoleVisible = expanded && openAnim > 0.9f && activeTab == TabId.console;
-        if(consolePanel != null){
-            consolePanel.updateAutoScrollState(consoleVisible);
-        }
+        float bodyH = bodyRow != null && bodyRow.getHeight() > 1f ? bodyRow.getHeight() : Core.graphics.getHeight() * 0.75f;
+        collapsedHudPanel.sync(sidebarClosed, bodyH);
     }
 
     private boolean isAtBottom(@Nullable ScrollPane pane){
@@ -1063,6 +1618,13 @@ public class LeftSidebarFragment extends Table{
         if(pane == null) return;
         pane.layout();
         pane.setScrollPercentY(1f);
+    }
+
+    private void scrollToBottomInstant(@Nullable ScrollPane pane){
+        if(pane == null) return;
+        pane.layout();
+        pane.setScrollPercentY(1f);
+        pane.updateVisualScroll();
     }
 
     private Table createScrollBottomOverlay(ScrollPane pane, Boolp pausedAutoScroll, Intp pendingCount, Runnable onJump){
@@ -1204,13 +1766,16 @@ public class LeftSidebarFragment extends Table{
 
     public int visibleSidebarToolCount(){
         int count = 0;
-        for(int i = 0; i < tabs.size; i++){
-            SidebarTab tab = tabs.get(i);
-            if(tab.id != TabId.schematics && tab.visible.get()){
+        Seq<SidebarTools.ToolRecord> recs = SidebarTools.allRecords();
+        for(int i = 0; i < recs.size; i++){
+            SidebarTools.ToolRecord rec = recs.get(i);
+            if(rec.tool.showInRail && SidebarTools.isToolCurrentlyVisible(rec)){
                 count++;
             }
         }
-        count += ForkQoL.getSidebarSchematicTags().size;
+        if(!SidebarTools.isHiddenByUser(SidebarTools.ID_SCHEMATICS)){
+            count += ForkQoL.getSidebarSchematicTags().size;
+        }
         return count;
     }
 
@@ -1238,22 +1803,25 @@ public class LeftSidebarFragment extends Table{
     public boolean triggerSidebarToolSlot(int index){
         if(index < 0) return false;
         int cursor = 0;
-        for(int i = 0; i < tabs.size; i++){
-            SidebarTab tab = tabs.get(i);
-            if(tab.id == TabId.schematics || !tab.visible.get()) continue;
+        Seq<SidebarTools.ToolRecord> recs = SidebarTools.allRecords();
+        for(int i = 0; i < recs.size; i++){
+            SidebarTools.ToolRecord rec = recs.get(i);
+            if(!rec.tool.showInRail || !SidebarTools.isToolCurrentlyVisible(rec)) continue;
             if(cursor == index){
                 openedByEnter = false;
-                openTab(tab.id, false);
+                openTool(rec.tool.id, false);
                 return true;
             }
             cursor++;
         }
-        Seq<String> pinnedTags = ForkQoL.getSidebarSchematicTags();
-        int tagIdx = index - cursor;
-        if(tagIdx >= 0 && tagIdx < pinnedTags.size){
-            openedByEnter = false;
-            openSchematicTag(pinnedTags.get(tagIdx));
-            return true;
+        if(!SidebarTools.isHiddenByUser(SidebarTools.ID_SCHEMATICS)){
+            Seq<String> pinnedTags = ForkQoL.getSidebarSchematicTags();
+            int tagIdx = index - cursor;
+            if(tagIdx >= 0 && tagIdx < pinnedTags.size){
+                openedByEnter = false;
+                openSchematicTag(pinnedTags.get(tagIdx));
+                return true;
+            }
         }
         return false;
     }
@@ -1262,18 +1830,21 @@ public class LeftSidebarFragment extends Table{
         if(delta == 0) return false;
         int curIdx = -1;
         int total = 0;
-        for(int i = 0; i < tabs.size; i++){
-            SidebarTab tab = tabs.get(i);
-            if(tab.id == TabId.schematics || !tab.visible.get()) continue;
-            if(activeTab == tab.id) curIdx = total;
+        Seq<SidebarTools.ToolRecord> recs = SidebarTools.allRecords();
+        for(int i = 0; i < recs.size; i++){
+            SidebarTools.ToolRecord rec = recs.get(i);
+            if(!rec.tool.showInRail || !SidebarTools.isToolCurrentlyVisible(rec)) continue;
+            if(rec.tool.id.equals(activeToolId)) curIdx = total;
             total++;
         }
-        Seq<String> pinnedTags = ForkQoL.getSidebarSchematicTags();
-        for(int i = 0; i < pinnedTags.size; i++){
-            if(activeTab == TabId.schematics && pinnedTags.get(i).equals(schematicsPanel.activeTag())){
-                curIdx = total;
+        if(!SidebarTools.isHiddenByUser(SidebarTools.ID_SCHEMATICS)){
+            Seq<String> pinnedTags = ForkQoL.getSidebarSchematicTags();
+            for(int i = 0; i < pinnedTags.size; i++){
+                if(SidebarTools.ID_SCHEMATICS.equals(activeToolId) && pinnedTags.get(i).equals(schematicsPanel.activeTag())){
+                    curIdx = total;
+                }
+                total++;
             }
-            total++;
         }
         if(total <= 1) return false;
         if(curIdx < 0) curIdx = 0;
@@ -1283,36 +1854,37 @@ public class LeftSidebarFragment extends Table{
     }
 
     private boolean isActiveTabTypeable(){
-        return activeTab == TabId.chat
-            || (activeTab == TabId.console && Core.settings.getBool("console", false))
-            || (activeTab == TabId.schematics && schematicsPanel.isTypeable());
+        SidebarTools.ToolRecord rec = SidebarTools.getRecord(activeToolId);
+        if(rec == null || rec.faulted || rec.tool.typeableCondition == null) return false;
+        return SidebarTools.callIsolated(rec, "typeable", rec.tool.typeableCondition::get, false);
     }
 
     private void updateShortcutsAndInput(){
         boolean chatFocused = isChatFocused();
         boolean consoleFocused = isConsoleFocused();
-        boolean schematicsFocused = isSchematicsSearchFocused();
-        boolean hasOtherFocus = (scene.getKeyboardFocus() != null && !chatFocused && !consoleFocused && !schematicsFocused)
+        boolean anySidebarFocus = isAnyInputFocused();
+        boolean hasOtherFocus = (scene.getKeyboardFocus() != null && !anySidebarFocus)
             && !(ui.minimapfrag.shown() && !(scene.getKeyboardFocus() instanceof TextField));
 
         // Enter (Binding.chat): when sidebar is open, focus active tab's prompt if any (else jump to chat);
-        // when collapsed, always open chat.
-        if(input.keyTap(Binding.chat) && !hasOtherFocus && !lastFrameHadOtherFocus && !Core.scene.hasDialog()){
+        // when collapsed, always open chat (unless vanilla F8 Console is currently open).
+        boolean vanillaConsoleShowing = !SidebarTools.isConsoleHostedInSidebar() && ui != null && ui.consolefrag != null && ui.consolefrag.shown();
+        if(input.keyTap(Binding.chat) && !vanillaConsoleShowing && !hasOtherFocus && !lastFrameHadOtherFocus && !Core.scene.hasDialog()){
             if(consoleFocused){
                 toggleConsoleInput();
             }else if(chatFocused){
                 toggleChatInput();
-            }else if(schematicsFocused){
-                // Handled by schematicsSearchField Enter listener
+            }else if(anySidebarFocus){
+                // Active tool's own input field (e.g. Schematics search or mod search box) handles Enter itself.
             }else if(expanded && isActiveTabTypeable()){
-                openTab(activeTab, true);
+                openTool(activeToolId, true);
             }else{
                 openTabByEnter(TabId.chat);
             }
         }
 
         // Sidebar tool shortcuts #1-#10 (compete with vanilla Block Select 0-9 while sidebar is open/hovered)
-        if(!isAnyInputFocused() && !hasOtherFocus && !Core.scene.hasDialog()){
+        if(!anySidebarFocus && !hasOtherFocus && !Core.scene.hasDialog()){
             for(int i = 0; i < SIDEBAR_TOOL_BINDS.length; i++){
                 KeyBind bind = SIDEBAR_TOOL_BINDS[i];
                 KeyCode boundKey = bind.value.key;
@@ -1322,8 +1894,11 @@ public class LeftSidebarFragment extends Table{
             }
         }
 
-        // F8 (Binding.console)
-        if(input.keyTap(Binding.console) && (settings.getBool("console", false) || isConsoleOpen()) && !hasOtherFocus && !chatFocused && !Core.scene.hasDialog()){
+        // F8 (Binding.console): only handled by sidebar when Console is hosted in sidebar (not hidden for vanilla fallback)
+        if(SidebarTools.isConsoleHostedInSidebar()
+            && input.keyTap(Binding.console)
+            && (settings.getBool("console", false) || isConsoleOpen())
+            && !hasOtherFocus && !chatFocused && !Core.scene.hasDialog()){
             toggleConsoleInput();
         }
 
@@ -1383,7 +1958,7 @@ public class LeftSidebarFragment extends Table{
                 leaveTimer = 0f;
                 dwellTimer += dt;
                 if(dwellTimer >= HOVER_DWELL_SEC){
-                    openTab(activeTab, false);
+                    openTool(activeToolId, false);
                 }
             }else{
                 dwellTimer = 0f;
@@ -1397,7 +1972,7 @@ public class LeftSidebarFragment extends Table{
             }else if(overSidebar || overLeftEdge){
                 leaveTimer = 0f;
                 if(openedByEnter) enterSessionHovered = true;
-            }else if(pinned || holding || stickersPanel.isPressedOrDragging()){
+            }else if(pinned || holding || isAnyToolKeepingOpen()){
                 leaveTimer = 0f;
             }else if(openedByEnter){
                 if(freshOutsideClick){
@@ -1424,21 +1999,38 @@ public class LeftSidebarFragment extends Table{
     }
 
     private void updateDrawerAnimation(){
+        boolean wasVisible = drawerWrap != null && drawerWrap.visible;
         boolean wasReady = openAnim > 0.9f && expanded;
         float target = expanded ? 1f : 0f;
         openAnim = Mathf.lerpDelta(openAnim, target, 0.28f);
         if(Math.abs(openAnim - target) < 0.01f) openAnim = target;
 
-        boolean nowReady = openAnim > 0.9f && expanded;
-        if(nowReady && !wasReady){
-            if(activeTab == TabId.chat && chatPanel != null && chatPanel.autoScroll()){
-                chatPanel.scheduleScrollBottom();
-            }else if(activeTab == TabId.console && consolePanel != null && consolePanel.autoScroll()){
-                consolePanel.scheduleScrollBottom();
-            }
+        applyDrawerWidth();
+
+        boolean nowVisible = drawerWrap != null && drawerWrap.visible;
+        if(nowVisible && !wasVisible){
+            prepareActiveTabForReveal();
         }
 
-        applyDrawerWidth();
+        boolean nowReady = openAnim > 0.9f && expanded;
+        if(nowReady && !wasReady){
+            SidebarTools.ToolRecord rec = SidebarTools.getRecord(activeToolId);
+            if(rec != null && !rec.faulted && rec.tool.onDrawerReady != null){
+                SidebarTools.runIsolated(rec, "drawerReady", rec.tool.onDrawerReady);
+            }
+        }
+    }
+
+    private boolean isAnyToolKeepingOpen(){
+        Seq<SidebarTools.ToolRecord> recs = SidebarTools.allRecords();
+        for(int i = 0; i < recs.size; i++){
+            SidebarTools.ToolRecord rec = recs.get(i);
+            if(!rec.faulted && rec.tool.keepOpenCondition != null
+                && SidebarTools.callIsolated(rec, "keepOpen", rec.tool.keepOpenCondition::get, false)){
+                return true;
+            }
+        }
+        return false;
     }
 
     private void applyDrawerWidth(){
@@ -1613,32 +2205,26 @@ public class LeftSidebarFragment extends Table{
         return local.x >= 0f && local.y >= 0f && local.x <= elem.getWidth() && local.y <= elem.getHeight();
     }
 
+    public String activeToolId(){
+        return activeToolId;
+    }
+
     public void openTab(TabId id, boolean focusInput){
+        openTool(id != null ? id.toolId() : SidebarTools.ID_CHAT, focusInput);
+    }
+
+    public void openTool(String toolId, boolean focusInput){
         expanded = true;
         leaveTimer = 0f;
-        switchTabContent(id);
+        switchToolContent(toolId);
         if(!focusInput){
             blurSidebarInputs();
             return;
         }
-        if(id == TabId.chat && chatPanel != null){
-            TextField chatField = chatPanel.inputField();
-            if(ui != null && ui.chatfrag != null){
-                chatField.setText(ui.chatfrag.getModePrefix());
-                chatField.setCursorPosition(chatField.getText().length());
-            }
-            scene.setKeyboardFocus(chatField);
-            chatField.fireClick();
-        }else if(id == TabId.console && consolePanel != null && Core.settings.getBool("console", false)){
-            Events.fire(Trigger.openConsole);
-            TextField consoleField = consolePanel.inputField();
-            scene.setKeyboardFocus(consoleField);
-            consoleField.fireClick();
-        }else if(id == TabId.schematics && schematicsPanel.searchField() != null){
-            TextField sf = schematicsPanel.searchField();
-            scene.setKeyboardFocus(sf);
-            sf.setCursorPosition(sf.getText().length());
-            sf.fireClick();
+        SidebarTools.ToolRecord rec = SidebarTools.getRecord(activeToolId);
+        if(rec != null && !rec.faulted && rec.tool.onFocusInput != null){
+            ToolHostEntry host = ensureHost(rec);
+            SidebarTools.runIsolated(rec, "focusInput", () -> rec.tool.onFocusInput.get(host.context));
         }
     }
 
@@ -1649,7 +2235,11 @@ public class LeftSidebarFragment extends Table{
     }
 
     public void collapseSidebar(){
-        if(chatPanel != null) chatPanel.closeSendLangPopover();
+        SidebarTools.ToolRecord rec = SidebarTools.getRecord(activeToolId);
+        if(rec != null && !rec.faulted && rec.tool.onHide != null){
+            ToolHostEntry host = ensureHost(rec);
+            SidebarTools.runIsolated(rec, "onHide", () -> rec.tool.onHide.get(host.context));
+        }
         stickersPanel.resetDragState();
         expanded = false;
         openedByEnter = false;
@@ -1662,10 +2252,12 @@ public class LeftSidebarFragment extends Table{
     private void blurSidebarInputs(){
         if(scene == null) return;
         Element focus = scene.getKeyboardFocus();
+        if(focus == null) return;
         TextField chatField = chatPanel != null ? chatPanel.inputField() : null;
         TextField consoleField = consolePanel != null ? consolePanel.inputField() : null;
         TextField schematicsField = schematicsPanel.searchField();
-        if(focus != null && (focus == chatField || focus == consoleField || focus == schematicsField)){
+        boolean inPageHost = pageHost != null && focus.isDescendantOf(pageHost);
+        if(focus == chatField || focus == consoleField || focus == schematicsField || inPageHost){
             scene.setKeyboardFocus(null);
             scene.setScrollFocus(null);
         }
@@ -1680,11 +2272,19 @@ public class LeftSidebarFragment extends Table{
     }
 
     public boolean isConsoleOpen(){
-        return expanded && activeTab == TabId.console;
+        return expanded && SidebarTools.ID_CONSOLE.equals(activeToolId) && SidebarTools.isConsoleHostedInSidebar();
     }
 
     public boolean isAnyInputFocused(){
-        return isChatFocused() || isConsoleFocused() || schematicsPanel.isSearchFocused();
+        if(isChatFocused() || isConsoleFocused() || schematicsPanel.isSearchFocused()) return true;
+        if(scene != null && pageHost != null && scene.getKeyboardFocus() instanceof TextField tf && tf.isDescendantOf(pageHost)){
+            return true;
+        }
+        SidebarTools.ToolRecord rec = SidebarTools.getRecord(activeToolId);
+        if(rec != null && !rec.faulted && rec.tool.inputFocusedCheck != null){
+            return SidebarTools.callIsolated(rec, "inputFocused", rec.tool.inputFocusedCheck::get, false);
+        }
+        return false;
     }
 
     public void toggleChatInput(){
@@ -1757,26 +2357,24 @@ public class LeftSidebarFragment extends Table{
             consolePanel.clearInput();
         }
         blurSidebarInputs();
-        if(!pinned && expanded && activeTab == TabId.console){
+        if(!pinned && expanded && SidebarTools.ID_CONSOLE.equals(activeToolId)){
             collapseSidebar();
         }
     }
 
     public boolean handleEscape(){
+        if(ModHudMerger.isScreenPicking()){
+            ModHudMerger.cancelScreenPick();
+            return true;
+        }
         if(!ForkQoL.isLeftSidebarActive()) return false;
-        if(chatPanel != null && chatPanel.isSendLangPopoverOpen()){
-            chatPanel.closeSendLangPopover();
-            return true;
+        SidebarTools.ToolRecord rec = SidebarTools.getRecord(activeToolId);
+        if(rec != null && !rec.faulted && rec.tool.escapeHandler != null){
+            if(SidebarTools.callIsolated(rec, "escape", rec.tool.escapeHandler::get, false)){
+                return true;
+            }
         }
-        if(isChatFocused()){
-            closeChatInput();
-            return true;
-        }
-        if(isConsoleFocused()){
-            closeConsole();
-            return true;
-        }
-        if(schematicsPanel.isSearchFocused()){
+        if(isAnyInputFocused()){
             blurSidebarInputs();
             return true;
         }
@@ -1805,7 +2403,7 @@ public class LeftSidebarFragment extends Table{
         long now = Time.millis();
         long seq = collapsedHudPanel.nextChatSeq();
         if(chatPanel != null){
-            chatPanel.addMessage(new CollapsedChatEntry(seq, now, message), expanded && activeTab == TabId.chat);
+            chatPanel.addMessage(new CollapsedChatEntry(seq, now, message), expanded && SidebarTools.ID_CHAT.equals(activeToolId));
         }
         collapsedHudPanel.addCollapsedChat(new CollapsedChatEntry(seq, now, message));
         alerts.onChatMessage(message);

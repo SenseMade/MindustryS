@@ -42,9 +42,8 @@ public abstract class ClientLauncher extends ApplicationCore implements Platform
 
     /**
      * Resolves the effective desktop FPS cap (0 = unlimited).
-     * Caps the Main Menu at the monitor's max refresh rate (or user cap if lower) and unfocused/minimized
-     * windows at {@link #backgroundCapFps} to prevent 100% GPU spin while idle, preserving full configured
-     * FPS during active focused gameplay.
+     * Caps the Main Menu at the monitor's max refresh rate (or user cap if lower) while preserving full
+     * configured FPS during gameplay (both focused and unfocused/background).
      */
     public static int resolveEffectiveFpsCap(int configuredFpsCap, boolean inMenu, boolean inBackground){
         return resolveEffectiveFpsCap(configuredFpsCap, inMenu, inBackground, menuUnlimitedCapFps);
@@ -55,9 +54,6 @@ public abstract class ClientLauncher extends ApplicationCore implements Platform
         if(inMenu){
             int menuCap = (monitorMaxRefreshHz >= 30 && monitorMaxRefreshHz <= 500) ? monitorMaxRefreshHz : menuUnlimitedCapFps;
             target = target == 0 ? menuCap : Math.min(target, menuCap);
-        }
-        if(inBackground){
-            target = target == 0 ? backgroundCapFps : Math.min(target, backgroundCapFps);
         }
         return target;
     }

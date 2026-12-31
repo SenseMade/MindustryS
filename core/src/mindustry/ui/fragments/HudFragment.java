@@ -858,6 +858,7 @@ public class HudFragment{
 
             //create container table which will align and move
             Table container = Core.scene.table();
+            container.name = "__toast__";
             container.top().add(table);
             container.setTranslation(0, table.getPrefHeight());
             container.actions(Actions.translateBy(0, -table.getPrefHeight(), 1f, Interp.fade), Actions.delay(2.5f),
@@ -906,6 +907,7 @@ public class HudFragment{
 
                 //create container table which will align and move
                 Table container = Core.scene.table();
+                container.name = "__toast__";
                 container.top().add(table);
                 container.setTranslation(0, table.getPrefHeight());
                 container.actions(Actions.translateBy(0, -table.getPrefHeight(), 1f, Interp.fade), Actions.delay(2.5f),
@@ -1083,7 +1085,7 @@ public class HudFragment{
         boolean twoCols = units.size > 3;
         float rowScale = (twoCols ? (showTierTags ? 0.88f : 0.92f) : 1f) * baseScale;
 
-        Label hdr = card.label(() -> "[accent]" + header + "[]" + (hasBoss ? " [scarlet]BOSS[]" : "")).style(Styles.smallLabel).left().get();
+        Label hdr = card.label(() -> "[accent]" + header + "[]" + (hasBoss ? " [scarlet]" + Core.bundle.get("hud.wave.boss", "BOSS") + "[]" : "")).style(Styles.smallLabel).left().get();
         hdr.setFontScale(hdrScale);
         card.row();
         card.image().color(Pal.gray).height(1f).growX().padTop(1f).padBottom(2f).row();
@@ -1833,7 +1835,7 @@ public class HudFragment{
                         hoveredSlotKey[0] = null;
                         hoverCard.clearChildren();
                     }else{
-                        populateWaveHoverOverlay(hoverCard, rows.lowTiers.tierRangeLabel() + " Others", rows.lowTiers.hasBoss, rows.lowTiers.units, true);
+                        populateWaveHoverOverlay(hoverCard, Core.bundle.format("hud.wave.others", rows.lowTiers.tierRangeLabel()), rows.lowTiers.hasBoss, rows.lowTiers.units, true);
                     }
                 }else{
                     ForkQoL.WaveTierGroup found = null;
@@ -1842,12 +1844,12 @@ public class HudFragment{
                         ForkQoL.WaveDomainRow dRow = rows.topRows.get(i);
                         if((dRow.name + ":1").equals(curHover) && dRow.col1 != null){
                             found = dRow.col1;
-                            foundHeader = dRow.name + " T" + dRow.col1.tier;
+                            foundHeader = dRow.localizedName() + " T" + dRow.col1.tier;
                             break;
                         }
                         if((dRow.name + ":2").equals(curHover) && dRow.col2 != null){
                             found = dRow.col2;
-                            foundHeader = dRow.name + " T" + dRow.col2.tier;
+                            foundHeader = dRow.localizedName() + " T" + dRow.col2.tier;
                             break;
                         }
                     }
@@ -1948,19 +1950,19 @@ public class HudFragment{
                             builder.append("[lightgray]").append(Core.bundle.get("sector.curcapture"));
                         }else if(state.rules.waves){
                             ForkQoL.WaveBoardSummary board = currentWaveBoard();
-                            builder.append("[accent]Wave ").append(state.wave);
+                            builder.append(Core.bundle.format("wave", state.wave));
                             if(state.rules.winWave > 1 && state.rules.winWave >= state.wave){
                                 builder.append("/").append(state.rules.winWave);
                             }
                             builder.append("[]");
                             if(board.hasBoss){
-                                builder.append(" [scarlet]BOSS[]");
+                                builder.append(" [scarlet]").append(Core.bundle.get("hud.wave.boss", "BOSS")).append("[]");
                             }
 
                             if(state.rules.waveTimer){
                                 builder.append("\n[lightgray]").append(logic.isWaitingWave() ? Core.bundle.get("wave.waveInProgress") : ForkQoL.formatCompactWaveTimer(state.wavetime)).append("[]");
                             }else if(state.enemies == 0){
-                                builder.append("\n[lightgray]Waiting[]");
+                                builder.append("\n[lightgray]").append(Core.bundle.get("hud.wave.waiting", "Waiting")).append("[]");
                             }
 
                             String hpLine = ForkQoL.formatWaveHpSummary(board.activeHp, board.nextHp);
@@ -1983,19 +1985,19 @@ public class HudFragment{
                         builder.append("[lightgray]").append(Core.bundle.get("sector.curcapture"));
                     }else if(state.rules.waves){
                         ForkQoL.WaveBoardSummary board = currentWaveBoard();
-                        builder.append("[accent]Wave ").append(state.wave);
+                        builder.append(Core.bundle.format("wave", state.wave));
                         if(state.rules.winWave > 1 && state.rules.winWave >= state.wave){
                             builder.append("/").append(state.rules.winWave);
                         }
                         builder.append("[]");
                         if(board.hasBoss){
-                            builder.append(" [scarlet]BOSS[]");
+                            builder.append(" [scarlet]").append(Core.bundle.get("hud.wave.boss", "BOSS")).append("[]");
                         }
 
                         if(state.rules.waveTimer){
                             builder.append("\n[lightgray]").append(logic.isWaitingWave() ? Core.bundle.get("wave.waveInProgress") : ForkQoL.formatCompactWaveTimer(state.wavetime)).append("[]");
                         }else if(state.enemies == 0){
-                            builder.append("\n[lightgray]Waiting[]");
+                            builder.append("\n[lightgray]").append(Core.bundle.get("hud.wave.waiting", "Waiting")).append("[]");
                         }
 
                         String hpLine = ForkQoL.formatWaveHpSummary(board.activeHp, board.nextHp);

@@ -32,6 +32,13 @@ public final class WatcherGroup{
         this.collapsed = collapsed;
     }
 
+    public String localizedName(){
+        if(ID_BUILTIN.equals(id)) return arc.Core.bundle != null ? arc.Core.bundle.get("watcher.group.builtin", "Built-in") : "Built-in";
+        if(ID_CUSTOM.equals(id)) return arc.Core.bundle != null ? arc.Core.bundle.get("watcher.group.custom", "Custom") : "Custom";
+        if(ID_SYSTEM.equals(id)) return arc.Core.bundle != null ? arc.Core.bundle.get("watcher.group.system", "System") : "System";
+        return name != null ? name : "";
+    }
+
     public static void ensureDefaultGroups(Seq<WatcherGroup> groups){
         ensureFixed(groups, ID_BUILTIN, "Built-in", true, false, 0);
         ensureFixed(groups, ID_CUSTOM, "Custom", true, false, 1);

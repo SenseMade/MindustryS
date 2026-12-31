@@ -24,6 +24,7 @@ import mindustry.type.*;
 import mindustry.ui.*;
 import mindustry.world.*;
 import mindustry.world.blocks.*;
+import mindustry.world.blocks.distribution.*;
 
 import static arc.Core.*;
 import static mindustry.Vars.*;
@@ -228,6 +229,10 @@ public class MobileInput extends InputHandler implements GestureListener{
             if(schematicMode){
                 rebuildMode = !rebuildMode;
             }else if(!player.dead()){
+                boolean suppressBridgeAutoLink = hasSchematic() || selectPlans.size > 1;
+                if(suppressBridgeAutoLink){
+                    ItemBridge.clearAllLastBuilds();
+                }
                 for(BuildPlan plan : selectPlans){
                     Tile tile = plan.tile();
 
@@ -238,6 +243,7 @@ public class MobileInput extends InputHandler implements GestureListener{
                                 BuildPlan other = getPlan(plan.x, plan.y, plan.block.size, null);
                                 BuildPlan copy = plan.copy();
                                 plan.block.onNewPlan(copy);
+                                recordBridgeAutoLinkPlan(copy, suppressBridgeAutoLink);
 
                                 if(other == null){
                                     player.unit().addBuild(copy);
@@ -509,6 +515,7 @@ public class MobileInput extends InputHandler implements GestureListener{
 
     @Override
     public void useSchematic(Schematic schem, boolean checkHidden){
+        ItemBridge.clearAllLastBuilds();
         selectPlans.clear();
         selectPlans.addAll(schematics.toPlans(schem, World.toTile(Core.camera.position.x), World.toTile(Core.camera.position.y), checkHidden));
         lastSchematic = schem;

@@ -357,6 +357,7 @@ public class OverlayRenderer{
         if(input.config.isShown()){
             Building tile = input.config.getSelected();
             tile.drawConfigure();
+            input.config.drawPressReleaseAid();
         }
 
         if(!player.dead()) input.drawTop();

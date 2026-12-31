@@ -422,24 +422,54 @@ public class PayloadMassDriver extends PayloadBlock{
             }
         }
 
+        private void drawDriverLinks(boolean showTargets){
+            float sin = Mathf.absin(Time.globalTime, 6f, 1f);
+            float selfPad = block.size * tilesize / 2f + 2f;
+            Building previewTarget = showTargets && control != null && control.input != null
+                ? control.input.config.getPressReleasePreviewTarget(this)
+                : null;
+
+            for(var entry : team.data().buildingTypes){
+                if(!(entry.key instanceof PayloadMassDriver)) continue;
+                var drivers = entry.value;
+                for(int i = 0; i < drivers.size; i++){
+                    if(!(drivers.get(i) instanceof PayloadDriverBuild other) || other == this || !other.isValid()) continue;
+
+                    if(other.link == pos() && other.linkValid()){
+                        float otherPad = other.block.size * tilesize / 2f + 2f;
+                        Drawf.circles(other.x, other.y, (other.block.size / 2f + 1) * tilesize + sin - 2f, Pal.accent);
+                        Drawf.flowingDashLine(Pal.accent, other.x, other.y, x, y, otherPad, selfPad, 5f, 5f, 14f, 3.4f);
+                    }else if(showTargets && other != previewTarget && other.pos() != link && other.dst(tile) <= range){
+                        Drawf.selected(other, Pal.breakInvalid);
+                    }
+                }
+            }
+
+            if(linkValid()){
+                Building target = world.build(link);
+                if(target != previewTarget){
+                    float targetPad = target.block.size * tilesize / 2f + 2f;
+                    Drawf.circles(target.x, target.y, (target.block.size / 2f + 1) * tilesize + sin - 2f, Pal.place);
+                    Drawf.flowingDashLine(Pal.place, x, y, target.x, target.y, selfPad, targetPad, 5f, 5f, 14f, 3.4f);
+                }
+            }
+        }
+
+        @Override
+        public void drawSelect(){
+            if(control.input.config.isShown() && control.input.config.getSelected() == this) return;
+            drawDriverLinks(false);
+        }
+
         @Override
         public void drawConfigure(){
-            float sin = Mathf.absin(Time.time, 6f, 1f);
+            float sin = Mathf.absin(Time.globalTime, 6f, 1f);
 
             Draw.color(Pal.accent);
             Lines.stroke(1f);
             Drawf.circles(x, y, (tile.block().size / 2f + 1) * tilesize + sin - 2f, Pal.accent);
 
-            for(var shooter : waitingShooters){
-                Drawf.circles(shooter.x, shooter.y, (tile.block().size / 2f + 1) * tilesize + sin - 2f, Pal.place);
-                Drawf.arrow(shooter.x, shooter.y, x, y, size * tilesize + sin, 4f + sin, Pal.place);
-            }
-
-            if(linkValid()){
-                Building target = world.build(link);
-                Drawf.circles(target.x, target.y, (target.block.size / 2f + 1) * tilesize + sin - 2f, Pal.place);
-                Drawf.arrow(x, y, target.x, target.y, size * tilesize + sin, 4f + sin);
-            }
+            drawDriverLinks(true);
 
             Drawf.dashCircle(x, y, range, Pal.accent);
         }

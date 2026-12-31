@@ -30,6 +30,8 @@ public final class StickersPanel{
     public interface Host{
         void guardScrollFocus(ScrollPane pane);
         void scrollToBottom(@Nullable ScrollPane pane);
+        void scrollToBottomInstant(@Nullable ScrollPane pane);
+        boolean isStickersTabVisible();
         boolean isPointOverSidebar(float stageX, float stageY);
         void openStickersTab();
     }
@@ -158,10 +160,42 @@ public final class StickersPanel{
                 return;
             }
         }
+        boolean wasVisible = host.isStickersTabVisible();
         watchlist.add(new WatchlistEntry(target, unitId));
         rebuildList();
         host.openStickersTab();
-        Time.runTask(0f, () -> host.scrollToBottom(stickersScroll));
+        if(wasVisible){
+            Time.runTask(0f, () -> host.scrollToBottom(stickersScroll));
+        }else{
+            host.scrollToBottomInstant(stickersScroll);
+            Time.runTask(0f, () -> host.scrollToBottomInstant(stickersScroll));
+        }
+    }
+
+    public void snapVisualScroll(){
+        if(stickersScroll != null){
+            stickersScroll.layout();
+            stickersScroll.updateVisualScroll();
+        }
+        for(int i = 0; i < watchlist.size; i++){
+            WatchlistEntry entry = watchlist.get(i);
+            if(!entry.lost && entry.inner != null){
+                snapBarsRecursive(entry.inner);
+            }
+        }
+    }
+
+    private static void snapBarsRecursive(Element elem){
+        if(elem instanceof Bar bar){
+            if(!bar.isFrozen()){
+                bar.snap();
+            }
+        }else if(elem instanceof Group group){
+            SnapshotSeq<Element> kids = group.getChildren();
+            for(int i = 0; i < kids.size; i++){
+                snapBarsRecursive(kids.get(i));
+            }
+        }
     }
 
     public void clear(){
@@ -215,7 +249,7 @@ public final class StickersPanel{
         stickersList.clearChildren();
 
         if(watchlist.isEmpty()){
-            stickersList.add("[lightgray]Drag Alt+LMB onto the left sidebar to pin buildings or units. Drag stickers to rearrange or drag outside to remove.[]", Styles.smallLabel)
+            stickersList.add("[lightgray]" + Core.bundle.get("sidebar.stickers.empty", "Drag Alt+LMB onto the left sidebar to pin buildings or units. Drag stickers to rearrange or drag outside to remove.") + "[]", Styles.smallLabel)
                 .wrap().width(SidebarTheme.DRAWER_WIDTH - 24f).pad(8f).left();
             return;
         }

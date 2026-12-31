@@ -38,6 +38,10 @@ public class AudioBalancerDialog extends BaseDialog{
         MixerTab(String title){
             this.title = title;
         }
+
+        public String localizedTitle(){
+            return Core.bundle != null ? Core.bundle.get("audiobalancer.tab." + name(), title) : title;
+        }
     }
 
     private MixerTab activeTab = MixerTab.categories;
@@ -59,8 +63,8 @@ public class AudioBalancerDialog extends BaseDialog{
         shouldPause = true;
 
         addCloseButton();
-        buttons.button("Reset All", Icon.refresh, () -> {
-            Vars.ui.showConfirm("@confirm", "Reset all Audio Balancer volume and mute overrides back to 100%?", () -> {
+        buttons.button("@audiobalancer.resetall", Icon.refresh, () -> {
+            Vars.ui.showConfirm("@confirm", Core.bundle.get("audiobalancer.resetall.confirm", "Reset all Audio Balancer volume and mute overrides back to 100%?"), () -> {
                 AudioBalancer.resetAll();
                 rebuild(true);
             });
@@ -108,7 +112,7 @@ public class AudioBalancerDialog extends BaseDialog{
             tabs.defaults().height(42f).padRight(6f).growX().uniformX();
             for(MixerTab tab : MixerTab.values()){
                 TextButton.TextButtonStyle st = new TextButton.TextButtonStyle(Styles.togglet);
-                TextButton btn = tabs.button(tab.title, st, () -> {
+                TextButton btn = tabs.button(tab.localizedTitle(), st, () -> {
                     if(activeTab != tab){
                         activeTab = tab;
                         rebuild(true);
@@ -127,32 +131,33 @@ public class AudioBalancerDialog extends BaseDialog{
                 searchQuery = text == null ? "" : text;
                 searchDebounceTimer = 0.08f;
             }).growX().height(36f).get();
-            searchField.setMessageText("Search blocks, units, or sounds...");
+            searchField.setMessageText(Core.bundle.get("audiobalancer.search", "Search blocks, units, or sounds..."));
 
             bar.button(Icon.cancelSmall, Styles.emptyi, 16f, () -> {
                 searchQuery = "";
                 if(searchField != null) searchField.setText("");
                 searchDebounceTimer = -1f;
                 rebuild(true);
-            }).size(32f).padLeft(4f).visible(() -> !searchQuery.isEmpty()).tooltip("Clear search");
+            }).size(32f).padLeft(4f).visible(() -> !searchQuery.isEmpty()).tooltip("@audiobalancer.clearsearch");
 
             TextButton.TextButtonStyle pillStyle = new TextButton.TextButtonStyle(Styles.togglet);
-            TextButton modBtn = bar.button("Modified", pillStyle, () -> {
+            TextButton modBtn = bar.button("@audiobalancer.modified", pillStyle, () -> {
                 filterModified = !filterModified;
                 rebuild(true);
-            }).height(36f).width(116f).padLeft(10f).get();
+            }).height(36f).width(124f).padLeft(10f).get();
             modBtn.update(() -> {
                 modBtn.setChecked(filterModified);
                 int cnt = AudioBalancer.modifiedCount();
-                modBtn.setText(cnt > 0 ? "Modified (" + cnt + ")" : "Modified");
+                String base = Core.bundle.get("audiobalancer.modified", "Modified");
+                modBtn.setText(cnt > 0 ? base + " (" + cnt + ")" : base);
             });
 
             TextButton.TextButtonStyle recStyle = new TextButton.TextButtonStyle(Styles.togglet);
-            TextButton recBtn = bar.button("Recent", recStyle, () -> {
+            TextButton recBtn = bar.button("@audiobalancer.recent", recStyle, () -> {
                 filterRecent = !filterRecent;
                 recentRefreshTimer = 0f;
                 rebuild(true);
-            }).height(36f).width(108f).padLeft(6f).tooltip("Show sounds played in the last 15 seconds").get();
+            }).height(36f).width(114f).padLeft(6f).tooltip("@audiobalancer.recent.tip").get();
             recBtn.update(() -> recBtn.setChecked(filterRecent));
         }).width(w).padBottom(6f).row();
 
@@ -204,7 +209,7 @@ public class AudioBalancerDialog extends BaseDialog{
     }
 
     private void buildCategoriesTab(float w, long now, String q){
-        listTable.add("[lightgray]Category multipliers stack with vanilla Master volume (Settings -> Sound).[]", Styles.smallLabel)
+        listTable.add("[lightgray]" + Core.bundle.get("audiobalancer.hint", "Category multipliers stack with vanilla Master volume (Settings -> Sound).") + "[]", Styles.smallLabel)
             .left().padBottom(8f).row();
 
         int shown = 0;
@@ -230,7 +235,7 @@ public class AudioBalancerDialog extends BaseDialog{
             )).width(w).padBottom(6f).row();
         }
         if(shown == 0){
-            addEmptyHint("No categories match the current filters.");
+            addEmptyHint(Core.bundle.get("audiobalancer.empty.categories", "No categories match the current filters."));
         }
     }
 
@@ -251,7 +256,7 @@ public class AudioBalancerDialog extends BaseDialog{
             listTable.add(buildEntityCard(entity, w, now, q)).width(w).padBottom(6f).row();
         }
         if(shown == 0){
-            addEmptyHint("No entries match the current filters.");
+            addEmptyHint(Core.bundle.get("audiobalancer.empty.entries", "No entries match the current filters."));
         }
     }
 
@@ -388,7 +393,7 @@ public class AudioBalancerDialog extends BaseDialog{
             )).width(w).padBottom(5f).row();
         }
         if(shown == 0){
-            addEmptyHint("No sound clips match the current filters.");
+            addEmptyHint(Core.bundle.get("audiobalancer.empty.clips", "No sound clips match the current filters."));
         }
     }
 
@@ -473,7 +478,7 @@ public class AudioBalancerDialog extends BaseDialog{
                     () -> Pal.accent,
                     () -> false,
                     () -> false,
-                    () -> "Preview sound",
+                    () -> Core.bundle.get("audiobalancer.preview", "Preview sound"),
                     () -> {
                         EffectiveInfo info = AudioBalancer.computeEffective(category, clipKey, entityKey, partKey, nodeKey);
                         AudioBalancer.previewSound(previewSound, category, info.effectiveGain);
@@ -502,7 +507,7 @@ public class AudioBalancerDialog extends BaseDialog{
                 () -> false,
                 () -> {
                     GainNode n = AudioBalancer.getNode(nodeKey);
-                    return (n != null && n.muted) ? "Unmute" : "Mute";
+                    return (n != null && n.muted) ? Core.bundle.get("audiobalancer.unmute", "Unmute") : Core.bundle.get("audiobalancer.mute", "Mute");
                 },
                 () -> {
                     GainNode n = AudioBalancer.getNode(nodeKey);
@@ -524,7 +529,7 @@ public class AudioBalancerDialog extends BaseDialog{
 
             line.label(() -> {
                 GainNode n = AudioBalancer.getNode(nodeKey);
-                if(n != null && n.muted) return "[scarlet]MUTED[]";
+                if(n != null && n.muted) return "[scarlet]" + Core.bundle.get("audiobalancer.muted", "MUTED") + "[]";
                 int pct = n != null ? n.volumePct : 100;
                 return (pct == 100 ? "[lightgray]" : "[accent]") + pct + "%[]";
             }).style(Styles.smallLabel).width(52f).right().padRight(6f).get().setAlignment(Align.right);
@@ -536,7 +541,7 @@ public class AudioBalancerDialog extends BaseDialog{
                 () -> Color.white,
                 () -> false,
                 resetDisabled,
-                () -> "Reset to 100%",
+                () -> Core.bundle.get("audiobalancer.reset100", "Reset to 100%"),
                 () -> {
                     onReset.run();
                     slider.setValue(100f);
@@ -549,10 +554,10 @@ public class AudioBalancerDialog extends BaseDialog{
             Label cascadeLbl = strip.label(() -> {
                 EffectiveInfo info = AudioBalancer.computeEffective(category, clipKey, entityKey, partKey, nodeKey);
                 if(info.higherMutedBy != null){
-                    return "[scarlet]Muted by " + info.higherMutedBy + "[]";
+                    return "[scarlet]" + Core.bundle.format("audiobalancer.mutedby", info.higherMutedBy) + "[]";
                 }
                 if(!info.higherSummary.isEmpty()){
-                    return "[accent]eff. " + info.effectivePct + "%[] [lightgray](" + info.higherSummary + ")[]";
+                    return "[accent]" + Core.bundle.format("audiobalancer.eff", info.effectivePct) + "[] [lightgray](" + info.higherSummary + ")[]";
                 }
                 return "";
             }).style(Styles.smallLabel).right().get();
@@ -583,9 +588,9 @@ public class AudioBalancerDialog extends BaseDialog{
 
     private static String masterName(MasterKind master){
         return switch(master){
-            case sfx -> "SFX";
-            case ambient -> "Ambient";
-            case music -> "Music";
+            case sfx -> Core.bundle.get("audiobalancer.master.sfx", "SFX");
+            case ambient -> Core.bundle.get("audiobalancer.master.ambient", "Ambient");
+            case music -> Core.bundle.get("audiobalancer.master.music", "Music");
         };
     }
 }

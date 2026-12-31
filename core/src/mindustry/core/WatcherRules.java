@@ -22,11 +22,15 @@ import mindustry.world.*;
 import mindustry.world.blocks.*;
 import mindustry.world.blocks.defense.turrets.*;
 import mindustry.world.blocks.distribution.*;
+import mindustry.world.blocks.liquid.*;
 import mindustry.world.blocks.logic.*;
 import mindustry.world.blocks.power.*;
 import mindustry.world.blocks.production.*;
 import mindustry.world.blocks.sandbox.*;
 import mindustry.world.blocks.storage.*;
+import mindustry.world.consumers.*;
+import mindustry.logic.*;
+import mindustry.logic.LExecutor.*;
 
 import java.util.*;
 import java.util.concurrent.*;
@@ -66,10 +70,12 @@ public class WatcherRules{
         waveReached(false, "Wave Reached", true),
         waveTimer(false, "Wave Timer (s)", false),
         reactorDanger(false, "Reactor Danger", false),
-        turretNoAmmo(false, "Turret Out of Ammo", false),
+        explosiveHazard(false, "Explosive Hazard", false),
+        blockLowHp(false, "Block Low HP", false),
         chatKeyword(false, "Chat Keyword", true),
         mpMassDeconstruct(false, "MP: Mass Deconstruct", true),
-        mpDangerousReactor(false, "MP: Dangerous Reactor", true),
+        mpDangerousReactor(false, "MP: Dangerous Build", true),
+        mpMaliciousProcessor(false, "MP: Malicious Processor", true),
         mpWatchedPlayer(false, "MP: Watched Player", true),
         mpSuspiciousTamper(false, "MP: Tamper / Overwrite", true);
 
@@ -84,7 +90,7 @@ public class WatcherRules{
         }
 
         public boolean isMultiplayerBehavior(){
-            return this == mpMassDeconstruct || this == mpDangerousReactor || this == mpWatchedPlayer || this == mpSuspiciousTamper;
+            return this == mpMassDeconstruct || this == mpDangerousReactor || this == mpMaliciousProcessor || this == mpWatchedPlayer || this == mpSuspiciousTamper;
         }
 
         public boolean isSystemOnly(){
@@ -112,6 +118,10 @@ public class WatcherRules{
                 default -> false;
             };
         }
+
+        public String localizedLabel(){
+            return Core.bundle != null ? Core.bundle.get("watcher.trigger." + name(), label) : label;
+        }
     }
 
     public enum CompareOp{
@@ -126,6 +136,10 @@ public class WatcherRules{
         CompareOp(String symbol){
             this.symbol = symbol;
         }
+
+        public String localizedSymbol(){
+            return this == always && Core.bundle != null ? Core.bundle.get("watcher.op.always", symbol) : symbol;
+        }
     }
 
     public enum SoundCue{
@@ -138,6 +152,10 @@ public class WatcherRules{
 
         SoundCue(String label){
             this.label = label;
+        }
+
+        public String localizedLabel(){
+            return Core.bundle != null ? Core.bundle.get("watcher.sound." + name(), label) : label;
         }
 
         public @Nullable Sound resolve(){
@@ -161,6 +179,10 @@ public class WatcherRules{
         HostPlayerAction(String label){
             this.label = label;
         }
+
+        public String localizedLabel(){
+            return Core.bundle != null ? Core.bundle.get("watcher.hostaction." + name(), label) : label;
+        }
     }
 
     /** Conditions under which a newer notification overwrites an older one (with flash sweep). */
@@ -175,6 +197,10 @@ public class WatcherRules{
 
         CombineMode(String label){
             this.label = label;
+        }
+
+        public String localizedLabel(){
+            return Core.bundle != null ? Core.bundle.get("watcher.combine." + name(), label) : label;
         }
     }
 
@@ -195,6 +221,14 @@ public class WatcherRules{
             if(builtIn) return WatcherGroup.ID_BUILTIN;
             if(groupId != null && !groupId.trim().isEmpty()) return groupId.trim();
             return WatcherGroup.ID_CUSTOM;
+        }
+
+        public String localizedDisplayName(){
+            if(builtIn && !customName && triggerType != null){
+                return triggerType.localizedLabel();
+            }
+            if(name != null && !name.isEmpty()) return name;
+            return triggerType != null ? triggerType.localizedLabel() : "";
         }
 
         public String resolvedNotifColorHex(){
@@ -224,6 +258,11 @@ public class WatcherRules{
         public String targetName = "";
         public boolean flagA = true;
         public boolean flagB = true;
+        public boolean flagC = false;
+        /** false = OR / Any match (default); true = AND / All match (Reactor Danger, multi-item, multi-unit). */
+        public boolean matchAll = false;
+        /** Host-only: auto-clear & disable offending processor on mpMaliciousProcessor triggers. */
+        public boolean hostClearBlock = true;
 
         public boolean actionNotify = true;
         public Severity notifySeverity = Severity.warning;
@@ -257,6 +296,7 @@ public class WatcherRules{
         transient @Nullable Seq<UnitType> cachedTargetUnits = null;
         transient @Nullable Block cachedTargetBlock = null;
         transient boolean cachedTargetBlockResolved = false;
+        transient @Nullable Seq<Block> cachedTargetBlocks = null;
 
         public WatcherRule copy(){
             WatcherRule r = new WatcherRule();
@@ -279,6 +319,9 @@ public class WatcherRules{
             r.targetName = targetName;
             r.flagA = flagA;
             r.flagB = flagB;
+            r.flagC = flagC;
+            r.matchAll = matchAll;
+            r.hostClearBlock = hostClearBlock;
             r.actionNotify = actionNotify;
             r.notifySeverity = notifySeverity;
             r.notifyColor = notifyColor;
@@ -319,6 +362,9 @@ public class WatcherRules{
                 && Objects.equals(targetName, o.targetName)
                 && flagA == o.flagA
                 && flagB == o.flagB
+                && flagC == o.flagC
+                && matchAll == o.matchAll
+                && hostClearBlock == o.hostClearBlock
                 && actionNotify == o.actionNotify
                 && notifySeverity == o.notifySeverity
                 && java.util.Objects.equals(resolvedNotifColorHex(), o.resolvedNotifColorHex())
@@ -344,7 +390,10 @@ public class WatcherRules{
                 case builtinCoreAttack -> "Core takes damage";
                 case builtinCoreItemEmpty -> "Core item hits 0";
                 case builtinReactorExplosion -> "Reactor explodes";
-                case builtinBlocksDestroyed -> "Allied blocks destroyed";
+                case builtinBlocksDestroyed -> {
+                    int min = Math.max(0, Math.round(triggerValue));
+                    yield min > 0 ? ("Allied blocks destroyed > " + min) : "Allied blocks destroyed";
+                }
                 case builtinPlayerPing -> "Player location ping";
                 case builtinServerOverlayBlocked -> "Server overlay blocked";
                 case builtinEffectDedupEmergency -> "Effect dedup sustained";
@@ -370,15 +419,43 @@ public class WatcherRules{
                 case waveTimer -> compareOp == CompareOp.always
                     ? "Always \u00B7 Wave timer"
                     : "Next wave <= " + fmtNum(triggerValue) + "s";
-                case reactorDanger -> "Cryo < " + fmtNum(triggerValue) + "% or Heat > " + fmtNum(secondaryValue) + "%";
-                case turretNoAmmo -> displayBlockName(targetName) + " empty >= " + Math.max(1, Math.round(triggerValue));
+                case reactorDanger -> {
+                    boolean hasCryo = triggerValue > 0f;
+                    boolean hasHeat = secondaryValue > 0f;
+                    String op = matchAll ? " & " : " / ";
+                    if(hasCryo && hasHeat) yield "Cryo < " + fmtNum(triggerValue) + "%" + op + "Heat > " + fmtNum(secondaryValue) + "%";
+                    if(hasCryo) yield "Cryo < " + fmtNum(triggerValue) + "%";
+                    if(hasHeat) yield "Heat > " + fmtNum(secondaryValue) + "%";
+                    yield "Disabled (both 0%)";
+                }
+                case explosiveHazard -> {
+                    if(flagA && flagB) yield "Blast fuel in gen / Oil+Slag clash";
+                    if(flagA) yield "Blast fuel in generator";
+                    if(flagB) yield "Flammable + hot liquid clash";
+                    yield "No hazards selected";
+                }
+                case blockLowHp -> displayBlockNames(targetName) + " HP < " + fmtNum(triggerValue) + "%";
                 case chatKeyword -> {
                     String kw = targetName == null ? "" : targetName.trim();
                     if(kw.isEmpty()) yield flagA ? "Chat mentions my name" : "Chat keyword (none)";
                     yield "Chat contains \"" + kw + "\"" + (flagA ? " or name" : "");
                 }
                 case mpMassDeconstruct -> "Break >= " + Math.max(1, Math.round(triggerValue)) + " / " + fmtNum(secondaryValue) + "s";
-                case mpDangerousReactor -> "Reactor <= " + fmtNum(triggerValue) + "t from core" + (flagA ? " / no cryo" : "");
+                case mpDangerousReactor -> {
+                    StringBuilder sb = new StringBuilder();
+                    if(triggerValue > 0f) sb.append("<= ").append(fmtNum(triggerValue)).append("t from core");
+                    if(flagA) appendAct(sb, "reactor/no cryo");
+                    if(flagB && triggerValue > 0f) appendAct(sb, "volatile");
+                    if(flagC) appendAct(sb, "blast fuel");
+                    yield sb.length() > 0 ? sb.toString() : "Dangerous build";
+                }
+                case mpMaliciousProcessor -> {
+                    StringBuilder sb = new StringBuilder();
+                    if(flagA) appendAct(sb, "self-replicate");
+                    if(flagB) appendAct(sb, "build reactor");
+                    if(flagC) appendAct(sb, "deconstruct");
+                    yield sb.length() > 0 ? ("Logic: " + sb) : "Logic guard (none)";
+                }
                 case mpWatchedPlayer -> "Player: " + (targetName == null || targetName.isEmpty() ? "any" : targetName);
                 case mpSuspiciousTamper -> "Tamper >= " + Math.max(1, Math.round(triggerValue)) + " / " + fmtNum(secondaryValue) + "s";
             };
@@ -394,10 +471,12 @@ public class WatcherRules{
                     Seq<UnitType> units = findUnitTypes(targetName);
                     yield !units.isEmpty() ? units.first().uiIcon : null;
                 }
-                case turretNoAmmo -> {
-                    Block b = findBlock(targetName);
-                    yield b != null ? b.uiIcon : null;
+                case blockLowHp -> {
+                    Seq<Block> blocks = findBlocks(targetName);
+                    yield !blocks.isEmpty() ? blocks.first().uiIcon : null;
                 }
+                case explosiveHazard -> Blocks.combustionGenerator != null ? Blocks.combustionGenerator.uiIcon : null;
+                case mpMaliciousProcessor -> Blocks.microProcessor != null ? Blocks.microProcessor.uiIcon : null;
                 case reactorDanger, mpDangerousReactor -> Blocks.thoriumReactor != null ? Blocks.thoriumReactor.uiIcon : null;
                 default -> null;
             };
@@ -438,10 +517,21 @@ public class WatcherRules{
             return sb.toString();
         }
 
-        private static String displayBlockName(@Nullable String name){
-            if(name == null || name.trim().isEmpty()) return "Any turret";
-            Block b = findBlock(name);
-            return b != null && b.localizedName != null ? b.localizedName : name.trim();
+        public static String displayBlockNames(@Nullable String name){
+            if(name == null || name.trim().isEmpty()) return "Any block";
+            Seq<Block> blocks = findBlocks(name);
+            if(blocks.isEmpty()) return name.trim();
+            StringBuilder sb = new StringBuilder();
+            int shown = Math.min(2, blocks.size);
+            for(int i = 0; i < shown; i++){
+                if(i > 0) sb.append(", ");
+                Block b = blocks.get(i);
+                sb.append(b.localizedName != null ? b.localizedName : b.name);
+            }
+            if(blocks.size > shown){
+                sb.append(" +").append(blocks.size - shown);
+            }
+            return sb.toString();
         }
 
         public String summaryText(){
@@ -450,7 +540,10 @@ public class WatcherRules{
                 case builtinCoreAttack -> "Core takes damage";
                 case builtinCoreItemEmpty -> "Core item hits 0";
                 case builtinReactorExplosion -> "Reactor explodes";
-                case builtinBlocksDestroyed -> "Allied blocks destroyed";
+                case builtinBlocksDestroyed -> {
+                    int min = Math.max(0, Math.round(triggerValue));
+                    yield min > 0 ? ("Allied blocks destroyed > " + min) : "Allied blocks destroyed";
+                }
                 case builtinPlayerPing -> "Player location ping";
                 case builtinServerOverlayBlocked -> "Server overlay blocked";
                 case builtinEffectDedupEmergency -> "Effect dedup sustained";
@@ -462,11 +555,13 @@ public class WatcherRules{
                 case unitCount -> (flagA ? "Enemy " : "Ally ") + (targetName.isEmpty() ? "units" : targetName) + " " + compareOp.symbol + " " + fmtNum(triggerValue);
                 case waveReached -> flagA ? ("Every " + Math.max(1, Math.round(triggerValue)) + " waves") : ("Wave >= " + Math.max(1, Math.round(triggerValue)));
                 case waveTimer -> "Next wave <= " + fmtNum(triggerValue) + "s";
-                case reactorDanger -> "Reactor cryo < " + fmtNum(triggerValue) + "% or heat > " + fmtNum(secondaryValue) + "%";
-                case turretNoAmmo -> (targetName.isEmpty() ? "Any turret" : targetName) + " empty >= " + Math.max(1, Math.round(triggerValue));
+                case reactorDanger -> "Reactor cryo < " + fmtNum(triggerValue) + "%" + (matchAll ? " and " : " or ") + "heat > " + fmtNum(secondaryValue) + "%";
+                case explosiveHazard -> "Explosive hazard (" + (flagA ? "blast gen" : "") + (flagA && flagB ? ", " : "") + (flagB ? "liquid clash" : "") + ")";
+                case blockLowHp -> displayBlockNames(targetName) + " HP < " + fmtNum(triggerValue) + "%";
                 case chatKeyword -> "Chat contains \"" + (flagA && targetName.isEmpty() ? "my name" : targetName) + "\"";
                 case mpMassDeconstruct -> "Break >= " + Math.max(1, Math.round(triggerValue)) + " in " + fmtNum(secondaryValue) + "s";
-                case mpDangerousReactor -> "Reactor <= " + fmtNum(triggerValue) + "t from core" + (flagA ? " or no cryo" : "");
+                case mpDangerousReactor -> "Dangerous build (radius " + fmtNum(triggerValue) + "t)";
+                case mpMaliciousProcessor -> "Malicious processor logic";
                 case mpWatchedPlayer -> "Player \"" + (targetName.isEmpty() ? "any" : targetName) + "\" activity";
                 case mpSuspiciousTamper -> "Tamper/overwrite >= " + Math.max(1, Math.round(triggerValue)) + " in " + fmtNum(secondaryValue) + "s";
             };
@@ -548,26 +643,52 @@ public class WatcherRules{
 
     /** Multi-unit hysteresis: true ONLY when every selected unit count satisfies the threshold. */
     public static boolean evaluateAllUnitsHysteresis(boolean currentlyTriggered, int[] counts, CompareOp op, float triggerVal, float reliefVal){
+        return evaluateUnitsHysteresis(currentlyTriggered, counts, op, triggerVal, reliefVal, true);
+    }
+
+    /** Multi-unit hysteresis supporting both ANY (OR, {@code matchAll=false}) and ALL (AND, {@code matchAll=true}). */
+    public static boolean evaluateUnitsHysteresis(boolean currentlyTriggered, int[] counts, CompareOp op, float triggerVal, float reliefVal, boolean matchAll){
         if(op == CompareOp.always) return true;
         if(counts == null || counts.length == 0) return false;
+        if(matchAll){
+            for(int c : counts){
+                if(!evaluateHysteresis(currentlyTriggered, c, op, triggerVal, reliefVal)){
+                    return false;
+                }
+            }
+            return true;
+        }
         for(int c : counts){
-            if(!evaluateHysteresis(currentlyTriggered, c, op, triggerVal, reliefVal)){
-                return false;
+            if(evaluateHysteresis(currentlyTriggered, c, op, triggerVal, reliefVal)){
+                return true;
             }
         }
-        return true;
+        return false;
     }
 
     /** Multi-item hysteresis: true ONLY when every selected value satisfies the threshold. */
     public static boolean evaluateAllFloatsHysteresis(boolean currentlyTriggered, float[] values, CompareOp op, float triggerVal, float reliefVal){
+        return evaluateFloatsHysteresis(currentlyTriggered, values, op, triggerVal, reliefVal, true);
+    }
+
+    /** Multi-item hysteresis supporting both ANY (OR, {@code matchAll=false}) and ALL (AND, {@code matchAll=true}). */
+    public static boolean evaluateFloatsHysteresis(boolean currentlyTriggered, float[] values, CompareOp op, float triggerVal, float reliefVal, boolean matchAll){
         if(op == CompareOp.always) return true;
         if(values == null || values.length == 0) return false;
+        if(matchAll){
+            for(float v : values){
+                if(!evaluateHysteresis(currentlyTriggered, v, op, triggerVal, reliefVal)){
+                    return false;
+                }
+            }
+            return true;
+        }
         for(float v : values){
-            if(!evaluateHysteresis(currentlyTriggered, v, op, triggerVal, reliefVal)){
-                return false;
+            if(evaluateHysteresis(currentlyTriggered, v, op, triggerVal, reliefVal)){
+                return true;
             }
         }
-        return true;
+        return false;
     }
 
     public static float suggestReliefValue(CompareOp op, float triggerVal){
@@ -579,7 +700,18 @@ public class WatcherRules{
         };
     }
 
-    /** Schmitt-trigger hysteresis for reactor cryo/heat danger (prevents flickering near thresholds). */
+    /** Metric-aware auto-relief that clamps within valid domain bounds so alerts can never get permanently stuck. */
+    public static float suggestReliefValue(@Nullable TriggerType tt, CompareOp op, float triggerVal){
+        float raw = suggestReliefValue(op, triggerVal);
+        if(tt == null || op == CompareOp.always) return raw;
+        return switch(tt){
+            case powerBatteryPct, powerSatisfactionPct, blockLowHp -> Mathf.clamp(raw, 0f, 100f);
+            case unitCount, coreItemAmount, waveTimer -> Math.max(0f, raw);
+            default -> raw;
+        };
+    }
+
+    /** Schmitt-trigger hysteresis for reactor cryo/heat danger (OR mode). */
     public static boolean evaluateReactorDangerHysteresis(
         boolean currentlyTriggered,
         float minCryoPct,
@@ -589,12 +721,42 @@ public class WatcherRules{
         float heatTrig,
         float heatRelief
     ){
-        float cRel = Math.max(cryoTrig, cryoRelief);
-        float hRel = Math.min(heatTrig, heatRelief);
-        if(!currentlyTriggered){
-            return minCryoPct < cryoTrig || maxHeatPct > heatTrig;
+        return evaluateReactorDangerHysteresis(currentlyTriggered, minCryoPct, maxHeatPct, cryoTrig, cryoRelief, heatTrig, heatRelief, false);
+    }
+
+    /**
+     * Schmitt-trigger hysteresis for reactor cryo/heat danger.
+     * Setting {@code cryoTrig <= 0} or {@code heatTrig <= 0} disables that condition cleanly.
+     * When both are enabled, {@code matchAll == false} evaluates OR and {@code matchAll == true} evaluates AND.
+     */
+    public static boolean evaluateReactorDangerHysteresis(
+        boolean currentlyTriggered,
+        float minCryoPct,
+        float maxHeatPct,
+        float cryoTrig,
+        float cryoRelief,
+        float heatTrig,
+        float heatRelief,
+        boolean matchAll
+    ){
+        boolean cryoEnabled = cryoTrig > 0f;
+        boolean heatEnabled = heatTrig > 0f;
+        if(!cryoEnabled && !heatEnabled) return false;
+
+        boolean cryoHit = false;
+        if(cryoEnabled){
+            float cRel = Math.min(100f, Math.max(cryoTrig, cryoRelief));
+            cryoHit = currentlyTriggered ? minCryoPct < cRel : minCryoPct < cryoTrig;
         }
-        return minCryoPct < cRel || maxHeatPct > hRel;
+        boolean heatHit = false;
+        if(heatEnabled){
+            float hRel = Math.max(0f, Math.min(heatTrig, heatRelief));
+            heatHit = currentlyTriggered ? maxHeatPct > hRel : maxHeatPct > heatTrig;
+        }
+        if(matchAll && cryoEnabled && heatEnabled){
+            return cryoHit && heatHit;
+        }
+        return cryoHit || heatHit;
     }
 
     /** Quick starter templates for the New Watcher editor. */
@@ -724,6 +886,7 @@ public class WatcherRules{
         rx.combineMode = CombineMode.nearby;
         rx.combineParam = 14f;
         WatcherRule bd = addBuiltInIfMissing("builtin.blocksDestroyed", TriggerType.builtinBlocksDestroyed, "Blocks Destroyed", Severity.warning, true);
+        bd.triggerValue = 10f;
         bd.combineMode = CombineMode.nearby;
         bd.combineParam = 14f;
         WatcherRule ping = addBuiltInIfMissing("builtin.playerPing", TriggerType.builtinPlayerPing, "Player Pings", Severity.info, true);
@@ -790,6 +953,7 @@ public class WatcherRules{
                 r.id = "builtin.blocksDestroyed";
                 r.name = "Blocks Destroyed";
                 r.notifySeverity = Severity.warning;
+                r.triggerValue = 10f;
                 r.combineMode = CombineMode.nearby;
                 r.combineParam = 14f;
             }
@@ -1019,12 +1183,18 @@ public class WatcherRules{
             obj.put("triggerType", r.triggerType.name());
             obj.put("compareOp", r.compareOp.name());
             obj.put("triggerValue", r.triggerValue);
+            if(r.triggerType == TriggerType.builtinBlocksDestroyed){
+                obj.put("blocksDestroyedThresholdV2", true);
+            }
             obj.put("reliefValue", r.reliefValue);
             obj.put("secondaryValue", r.secondaryValue);
             obj.put("secondaryRelief", r.secondaryRelief);
             obj.put("targetName", r.targetName == null ? "" : r.targetName);
             obj.put("flagA", r.flagA);
             obj.put("flagB", r.flagB);
+            obj.put("flagC", r.flagC);
+            obj.put("matchAll", r.matchAll);
+            obj.put("hostClearBlock", r.hostClearBlock);
             obj.put("actionNotify", r.actionNotify);
             obj.put("notifySeverity", r.notifySeverity.name());
             obj.put("notifyColor", r.resolvedNotifColorHex());
@@ -1078,12 +1248,18 @@ public class WatcherRules{
                 }
                 r.compareOp = parseEnum(CompareOp.class, obj.getString("compareOp", r.compareOp.name()), r.compareOp);
                 r.triggerValue = obj.getFloat("triggerValue", r.triggerValue);
+                if(r.triggerType == TriggerType.builtinBlocksDestroyed && !obj.has("blocksDestroyedThresholdV2")){
+                    r.triggerValue = 10f;
+                }
                 r.reliefValue = obj.getFloat("reliefValue", r.reliefValue);
                 r.secondaryValue = obj.getFloat("secondaryValue", r.secondaryValue);
                 r.secondaryRelief = obj.getFloat("secondaryRelief", r.secondaryRelief);
                 r.targetName = obj.getString("targetName", "");
                 r.flagA = obj.getBool("flagA", true);
                 r.flagB = obj.getBool("flagB", true);
+                r.flagC = obj.getBool("flagC", r.triggerType == TriggerType.mpDangerousReactor);
+                r.matchAll = obj.getBool("matchAll", false);
+                r.hostClearBlock = obj.getBool("hostClearBlock", true);
                 r.actionNotify = obj.getBool("actionNotify", true);
                 r.notifySeverity = parseEnum(Severity.class, obj.getString("notifySeverity", r.notifySeverity.name()), r.notifySeverity);
                 String rawColor = obj.getString("notifyColor", "");
@@ -1371,7 +1547,7 @@ public class WatcherRules{
         ensureLoaded();
         if(state == null || !state.isGame() || player == null || dt <= 0f) return;
 
-        boolean needCoreItems = false, needPower = false, needUnits = false, needReactors = false, needTurrets = false;
+        boolean needCoreItems = false, needPower = false, needUnits = false, needReactors = false, needExplosive = false, needLowHp = false;
         for(int i = 0; i < rules.size; i++){
             WatcherRule r = rules.get(i);
             if(!isRuleEffectivelyEnabled(r) || r.builtIn) continue;
@@ -1380,7 +1556,8 @@ public class WatcherRules{
                 case powerBatteryPct, powerNetRate, powerSatisfactionPct -> needPower = true;
                 case unitCount -> needUnits = true;
                 case reactorDanger -> needReactors = true;
-                case turretNoAmmo -> needTurrets = true;
+                case explosiveHazard -> needExplosive = true;
+                case blockLowHp -> needLowHp = true;
                 default -> {}
             }
         }
@@ -1444,8 +1621,11 @@ public class WatcherRules{
                 case reactorDanger -> {
                     if(needReactors) evalReactorDanger(r, alerts);
                 }
-                case turretNoAmmo -> {
-                    if(needTurrets) evalTurretNoAmmo(r, alerts);
+                case explosiveHazard -> {
+                    if(needExplosive) evalExplosiveHazard(r, alerts);
+                }
+                case blockLowHp -> {
+                    if(needLowHp) evalBlockLowHp(r, alerts);
                 }
                 default -> {}
             }
@@ -1563,6 +1743,7 @@ public class WatcherRules{
             r.cachedTargetUnits = null;
             r.cachedTargetBlock = null;
             r.cachedTargetBlockResolved = false;
+            r.cachedTargetBlocks = null;
         }
         return r.cachedTargetItems;
     }
@@ -1575,20 +1756,22 @@ public class WatcherRules{
             r.cachedTargetItems = null;
             r.cachedTargetBlock = null;
             r.cachedTargetBlockResolved = false;
+            r.cachedTargetBlocks = null;
         }
         return r.cachedTargetUnits;
     }
 
-    private @Nullable Block getCachedBlock(WatcherRule r){
+    private Seq<Block> getCachedBlocks(WatcherRule r){
         String key = r.targetName == null ? "" : r.targetName;
-        if(!key.equals(r.cachedTargetKey) || !r.cachedTargetBlockResolved){
+        if(!key.equals(r.cachedTargetKey) || r.cachedTargetBlocks == null){
             r.cachedTargetKey = key;
-            r.cachedTargetBlock = key.isEmpty() ? null : findBlock(key);
-            r.cachedTargetBlockResolved = true;
+            r.cachedTargetBlocks = findBlocks(key);
             r.cachedTargetItems = null;
             r.cachedTargetUnits = null;
+            r.cachedTargetBlock = null;
+            r.cachedTargetBlockResolved = false;
         }
-        return r.cachedTargetBlock;
+        return r.cachedTargetBlocks;
     }
 
     private void evalCoreItemAmount(WatcherRule r, SidebarAlerts alerts, @Nullable CoreBlock.CoreBuild core){
@@ -1656,7 +1839,7 @@ public class WatcherRules{
         Seq<MetricChip> chips,
         String title
     ){
-        boolean next = !r.isAlwaysTracker() && evaluateAllFloatsHysteresis(r.triggered, values, r.compareOp, r.triggerValue, r.reliefValue);
+        boolean next = !r.isAlwaysTracker() && evaluateFloatsHysteresis(r.triggered, values, r.compareOp, r.triggerValue, r.reliefValue, r.matchAll);
         applyStateTransition(r, alerts, next, title, detail, icon, hasLoc, wx, wy, chips);
     }
 
@@ -1824,7 +2007,7 @@ public class WatcherRules{
         Seq<MetricChip> chips,
         String title
     ){
-        boolean next = !r.isAlwaysTracker() && evaluateAllUnitsHysteresis(r.triggered, counts, r.compareOp, r.triggerValue, r.reliefValue);
+        boolean next = !r.isAlwaysTracker() && evaluateUnitsHysteresis(r.triggered, counts, r.compareOp, r.triggerValue, r.reliefValue, r.matchAll);
         applyStateTransition(r, alerts, next, title, detail, icon, hasLoc, fx, fy, chips);
     }
 
@@ -1851,6 +2034,10 @@ public class WatcherRules{
             handleMissingTarget(r, alerts, "No waves");
             return;
         }
+        if(!state.rules.waveTimer || (state.rules.winWave > 0 && state.wave >= state.rules.winWave)){
+            handleMissingTarget(r, alerts, "No wave timer");
+            return;
+        }
         float sec = Math.max(0f, state.wavetime / 60f);
         String detail = ((int)Math.ceil(sec)) + "s";
         String title = r.name.isEmpty() ? (r.isAlwaysTracker() ? "Wave" : "Wave Incoming") : r.name;
@@ -1862,9 +2049,9 @@ public class WatcherRules{
     private void evalReactorDanger(WatcherRule r, SidebarAlerts alerts){
         Team myTeam = player.team();
         if(myTeam == null) return;
-        float cryoTrig = r.triggerValue > 0f ? r.triggerValue : 20f;
-        float cryoRel = r.reliefValue > cryoTrig ? r.reliefValue : Math.min(100f, cryoTrig + 10f);
-        float heatTrig = r.secondaryValue > 0f ? r.secondaryValue : 40f;
+        float cryoTrig = Math.max(0f, r.triggerValue);
+        float cryoRel = r.reliefValue > cryoTrig ? Math.min(100f, r.reliefValue) : Math.min(100f, cryoTrig + 10f);
+        float heatTrig = Math.max(0f, r.secondaryValue);
         float heatRel = (r.secondaryRelief >= 0f && r.secondaryRelief < heatTrig) ? r.secondaryRelief : Math.max(0f, heatTrig - 10f);
 
         boolean anyDanger = false;
@@ -1872,24 +2059,50 @@ public class WatcherRules{
         float worstScore = -1f;
         String detail = "";
 
-        Iterable<Building> reactors = indexer != null
-            ? indexer.getFlagged(myTeam, mindustry.world.meta.BlockFlag.reactor)
+        Iterable<Building> generators = indexer != null
+            ? indexer.getFlagged(myTeam, mindustry.world.meta.BlockFlag.generator)
             : myTeam.data().buildings;
-        for(Building b : reactors){
+        for(Building b : generators){
             if(b instanceof NuclearReactor.NuclearReactorBuild rb && b.block instanceof NuclearReactor nr){
-                // Ignore completely unfueled cold reactors (no thorium fuel & no heat -> cannot overheat/explode)
+                // Ignore unfueled or logic-disabled cold reactors (cannot overheat/explode)
                 boolean hasFuel = rb.items != null && rb.items.total() > 0;
-                if(!hasFuel && rb.heat <= 0.01f) continue;
+                if((!hasFuel || !rb.enabled) && rb.heat <= 0.01f) continue;
 
                 float cryoPct = nr.liquidCapacity > 0f && rb.liquids != null ? (rb.liquids.currentAmount() / nr.liquidCapacity * 100f) : 100f;
                 float heatPct = rb.heat * 100f;
-                if(evaluateReactorDangerHysteresis(r.triggered, cryoPct, heatPct, cryoTrig, cryoRel, heatTrig, heatRel)){
+                if(evaluateReactorDangerHysteresis(r.triggered, cryoPct, heatPct, cryoTrig, cryoRel, heatTrig, heatRel, r.matchAll)){
                     anyDanger = true;
-                    float score = Math.max(0f, cryoTrig - cryoPct) + Math.max(0f, heatPct - heatTrig) + heatPct * 0.01f;
+                    float score = (cryoTrig > 0f ? Math.max(0f, cryoTrig - cryoPct) : 0f)
+                        + (heatTrig > 0f ? Math.max(0f, heatPct - heatTrig) : 0f)
+                        + heatPct * 0.01f;
                     if(worst == null || score > worstScore){
                         worst = b;
                         worstScore = score;
                         detail = "Cryo " + Math.round(cryoPct) + "% \u00B7 Heat " + Math.round(heatPct) + "%";
+                    }
+                }
+            }else if(heatTrig > 0f && b instanceof VariableReactor.VariableReactorBuild vb){
+                if(vb.instability <= 0.001f && vb.heat <= 0.01f) continue;
+                float instabPct = Mathf.clamp(vb.instability * 100f, 0f, 100f);
+                if(evaluateHysteresis(r.triggered, instabPct, CompareOp.gt, heatTrig, heatRel)){
+                    anyDanger = true;
+                    float score = Math.max(0f, instabPct - heatTrig) + instabPct * 0.01f;
+                    if(worst == null || score > worstScore){
+                        worst = b;
+                        worstScore = score;
+                        detail = vb.block.localizedName + " " + Math.round(instabPct) + "%";
+                    }
+                }
+            }else if(heatTrig > 0f && b instanceof ConsumeGenerator.ConsumeGeneratorBuild cgb
+                && b.block instanceof ConsumeGenerator cg && cg.explodeOnFull && cg.outputLiquid != null && cgb.liquids != null){
+                float fillPct = cg.liquidCapacity > 0f ? Mathf.clamp(cgb.liquids.get(cg.outputLiquid.liquid) / cg.liquidCapacity * 100f, 0f, 100f) : 0f;
+                if(evaluateHysteresis(r.triggered, fillPct, CompareOp.gt, heatTrig, heatRel)){
+                    anyDanger = true;
+                    float score = Math.max(0f, fillPct - heatTrig) + fillPct * 0.01f;
+                    if(worst == null || score > worstScore){
+                        worst = b;
+                        worstScore = score;
+                        detail = cg.localizedName + " " + Math.round(fillPct) + "%";
                     }
                 }
             }
@@ -1901,30 +2114,118 @@ public class WatcherRules{
             worst != null ? worst.x : 0f, worst != null ? worst.y : 0f, null);
     }
 
-    private void evalTurretNoAmmo(WatcherRule r, SidebarAlerts alerts){
+    private void evalExplosiveHazard(WatcherRule r, SidebarAlerts alerts){
         Team myTeam = player.team();
         if(myTeam == null) return;
-        Block filter = getCachedBlock(r);
-        int dryCount = 0;
-        Building first = null;
-        Iterable<Building> candidates = filter != null
-            ? myTeam.data().getBuildings(filter)
-            : (indexer != null ? indexer.getFlagged(myTeam, mindustry.world.meta.BlockFlag.turret) : myTeam.data().buildings);
-        for(Building b : candidates){
-            if(b instanceof Turret.TurretBuild tb){
-                if(filter != null && b.block != filter) continue;
-                if(!tb.hasAmmo()){
-                    if(first == null) first = b;
-                    dryCount++;
+        Building worst = null;
+        float worstScore = -1f;
+        String detail = "";
+
+        if(r.flagA){
+            Iterable<Building> generators = indexer != null
+                ? indexer.getFlagged(myTeam, mindustry.world.meta.BlockFlag.generator)
+                : myTeam.data().buildings;
+            for(Building b : generators){
+                if(b == null || !b.isValid() || b.items == null || b.items.total() <= 0) continue;
+                if(!hasExplosiveItemConsumer(b.block)) continue;
+                Item explosive = findExplosiveItemIn(b);
+                if(explosive != null){
+                    float score = 100f + explosive.explosiveness * 50f + (1f - b.healthf()) * 100f;
+                    if(worst == null || score > worstScore){
+                        worst = b;
+                        worstScore = score;
+                        detail = b.block.localizedName + ": " + explosive.localizedName;
+                    }
                 }
             }
         }
-        float trig = Math.max(1f, r.triggerValue);
-        boolean next = first != null && evaluateHysteresis(r.triggered, dryCount, CompareOp.gte, trig, Math.max(0f, r.reliefValue));
-        String title = r.name.isEmpty() ? "Turret Dry" : r.name;
-        applyStateTransition(r, alerts, next, title, dryCount + " without ammo",
-            first != null ? first.block.uiIcon : null, first != null,
-            first != null ? first.x : 0f, first != null ? first.y : 0f, null);
+
+        if(r.flagB){
+            Seq<Building> all = myTeam.data().buildings;
+            for(int i = 0; i < all.size; i++){
+                Building b = all.get(i);
+                if(b == null || !b.isValid() || !b.block.hasLiquids || b.liquids == null) continue;
+                Liquid cur = b.liquids.current();
+                if(cur == null || b.liquids.currentAmount() <= 0.1f) continue;
+                if(cur.flammability <= 0.3f && cur.temperature <= 0.7f) continue;
+                Seq<Building> prox = b.proximity;
+                for(int j = 0; j < prox.size; j++){
+                    Building other = prox.get(j);
+                    if(other == null || !other.isValid() || !other.block.hasLiquids || other.liquids == null) continue;
+                    Liquid oLiq = other.liquids.current();
+                    if(oLiq == null || other.liquids.currentAmount() <= 0.1f) continue;
+                    boolean clash = (cur.flammability > 0.3f && oLiq.temperature > 0.7f)
+                        || (oLiq.flammability > 0.3f && cur.temperature > 0.7f);
+                    if(clash){
+                        float score = 80f + (1f - b.healthf()) * 100f;
+                        if(worst == null || score > worstScore){
+                            worst = b;
+                            worstScore = score;
+                            detail = cur.localizedName + " + " + oLiq.localizedName;
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+
+        String title = r.name.isEmpty() ? "Explosive Hazard" : r.name;
+        boolean next = worst != null;
+        applyStateTransition(r, alerts, next, title, detail, worst != null ? worst.block.uiIcon : null, next,
+            next ? worst.x : 0f, next ? worst.y : 0f, null);
+    }
+
+    private void evalBlockLowHp(WatcherRule r, SidebarAlerts alerts){
+        Team myTeam = player.team();
+        if(myTeam == null) return;
+        float trigPct = Mathf.clamp(r.triggerValue > 0f ? r.triggerValue : 50f, 1f, 99f);
+        float relPct = r.reliefValue > trigPct ? Math.min(100f, r.reliefValue) : Math.min(100f, trigPct + 15f);
+
+        Seq<Block> targets = getCachedBlocks(r);
+        Building worst = null;
+        float worstHpPct = 101f;
+        int lowCount = 0;
+
+        if(!targets.isEmpty()){
+            Teams.TeamData td = myTeam.data();
+            for(int t = 0; t < targets.size; t++){
+                Seq<Building> list = td.getBuildings(targets.get(t));
+                for(int i = 0; i < list.size; i++){
+                    Building b = list.get(i);
+                    if(b == null || !b.isValid() || b.maxHealth <= 0f) continue;
+                    float hpPct = Mathf.clamp(b.health / b.maxHealth * 100f, 0f, 100f);
+                    if(evaluateHysteresis(r.triggered, hpPct, CompareOp.lt, trigPct, relPct)){
+                        lowCount++;
+                        if(hpPct < worstHpPct){
+                            worstHpPct = hpPct;
+                            worst = b;
+                        }
+                    }
+                }
+            }
+        }else{
+            Seq<Building> all = myTeam.data().buildings;
+            for(int i = 0; i < all.size; i++){
+                Building b = all.get(i);
+                if(b == null || !b.isValid() || b.maxHealth <= 0f || b.block instanceof ConstructBlock) continue;
+                float hpPct = Mathf.clamp(b.health / b.maxHealth * 100f, 0f, 100f);
+                if(evaluateHysteresis(r.triggered, hpPct, CompareOp.lt, trigPct, relPct)){
+                    lowCount++;
+                    if(hpPct < worstHpPct){
+                        worstHpPct = hpPct;
+                        worst = b;
+                    }
+                }
+            }
+        }
+
+        String title = r.name.isEmpty() ? "Block Low HP" : r.name;
+        boolean next = worst != null;
+        String detail = next
+            ? (worst.block.localizedName + " " + Math.round(worstHpPct) + "% HP" + (lowCount > 1 ? " (+" + (lowCount - 1) + ")" : ""))
+            : "";
+        applyStateTransition(r, alerts, next, title, detail, next ? worst.block.uiIcon : null, next,
+            next ? worst.x : 0f, next ? worst.y : 0f, null);
     }
 
     // ---- Event-driven evaluators (Chat + Multiplayer Player Behavior) ----
@@ -2041,15 +2342,23 @@ public class WatcherRules{
                     }
                 }
                 case mpDangerousReactor -> {
-                    if(!breaking && isOtherPlayer && placedBlock instanceof NuclearReactor){
-                        float coreDistTiles = r.triggerValue > 0f ? r.triggerValue : 16f;
+                    if(!breaking && isOtherPlayer && placedBlock != null){
+                        float coreDistTiles = Math.max(0f, r.triggerValue);
                         CoreBlock.CoreBuild core = myTeam.core();
-                        boolean nearCore = core != null && Mathf.dst(wx, wy, core.x, core.y) <= coreDistTiles * tilesize;
-                        boolean missingCryo = r.flagA && !hasCryoNearby(tile);
-                        if(nearCore || missingCryo){
-                            String reason = nearCore ? "near core" : "no cryo nearby";
-                            executeActions(r, alerts, r.name.isEmpty() ? "Dangerous Reactor" : r.name,
-                                actorName + " placed " + reason, placedBlock.uiIcon, false, true, wx, wy, actor);
+                        boolean nearCore = coreDistTiles > 0f && core != null && Mathf.dst(wx, wy, core.x, core.y) <= coreDistTiles * tilesize;
+                        if(placedBlock instanceof NuclearReactor){
+                            boolean missingCryo = r.flagA && !hasCryoNearby(tile);
+                            if(nearCore || missingCryo){
+                                String reason = nearCore ? "near core" : "no cryo nearby";
+                                executeActions(r, alerts, r.name.isEmpty() ? "Dangerous Build" : r.name,
+                                    actorName + " placed " + placedBlock.localizedName + " (" + reason + ")", placedBlock.uiIcon, false, true, wx, wy, actor);
+                            }
+                        }else if(r.flagB && nearCore && isVolatileBlock(placedBlock)){
+                            executeActions(r, alerts, r.name.isEmpty() ? "Dangerous Build" : r.name,
+                                actorName + " placed " + placedBlock.localizedName + " near core", placedBlock.uiIcon, false, true, wx, wy, actor);
+                        }else if(r.flagC && hasExplosiveItemConsumer(placedBlock) && hasExplosiveItemNearby(tile, myTeam)){
+                            executeActions(r, alerts, r.name.isEmpty() ? "Dangerous Build" : r.name,
+                                actorName + " placed " + placedBlock.localizedName + " by explosive item", placedBlock.uiIcon, false, true, wx, wy, actor);
                         }
                     }
                 }
@@ -2108,8 +2417,157 @@ public class WatcherRules{
                     executeActions(r, alerts, r.name.isEmpty() ? "Config Tampering" : r.name,
                         actorName + " edited " + count + " blocks", build.block.uiIcon, false, true, build.x, build.y, actor);
                 }
+            }else if(r.triggerType == TriggerType.mpDangerousReactor && r.flagC && isOtherPlayer){
+                if(build.config() instanceof Item it && it.explosiveness >= 0.5f && hasExplosiveGeneratorNearby(build.tile, build.team)){
+                    executeActions(r, alerts, r.name.isEmpty() ? "Dangerous Build" : r.name,
+                        actorName + " fed " + it.localizedName + " to generator", build.block.uiIcon, false, true, build.x, build.y, actor);
+                }
             }
         }
+        if(build instanceof LogicBlock.LogicBuild lb){
+            onPlayerProcessorAction(alerts, actor, build.team, lb);
+        }
+    }
+
+    /** Detects a player manually depositing explosive items (e.g. Blast Compound) into a Combustion/Steam Generator. */
+    public void onPlayerDepositAction(SidebarAlerts alerts, @Nullable Player actor, @Nullable Building build, @Nullable Item item){
+        ensureLoaded();
+        if(actor == null || build == null || item == null || player == null) return;
+        if(build.team != player.team() || actor == Vars.player) return;
+        if(item.explosiveness < 0.5f || !hasExplosiveItemConsumer(build.block)) return;
+        String actorName = actor.name != null ? ChatTranslator.stripFormatting(actor.name) : "";
+        if(actorName.isEmpty()) return;
+
+        for(int i = 0; i < rules.size; i++){
+            WatcherRule r = rules.get(i);
+            if(!isRuleEffectivelyEnabled(r) || r.builtIn || r.triggerType != TriggerType.mpDangerousReactor || !r.flagC) continue;
+            executeActions(r, alerts, r.name.isEmpty() ? "Dangerous Build" : r.name,
+                actorName + " put " + item.localizedName + " in " + build.block.localizedName,
+                build.block.uiIcon, false, true, build.x, build.y, actor);
+        }
+    }
+
+    /** Inspects newly placed or edited Logic Processors for self-replication, reactor building, or deconstruct griefing. */
+    public void onPlayerProcessorAction(SidebarAlerts alerts, @Nullable Player actor, Team team, @Nullable LogicBlock.LogicBuild lb){
+        ensureLoaded();
+        if(lb == null || player == null || team != player.team()) return;
+        if(actor == Vars.player) return;
+        if(lb.code == null || lb.code.trim().isEmpty()) return;
+
+        String actorName = actor != null && actor.name != null ? ChatTranslator.stripFormatting(actor.name) : "";
+        boolean cleared = false;
+
+        for(int i = 0; i < rules.size; i++){
+            WatcherRule r = rules.get(i);
+            if(!isRuleEffectivelyEnabled(r) || r.builtIn || r.triggerType != TriggerType.mpMaliciousProcessor) continue;
+            String reason = analyzeProcessorCode(lb.code, lb.executor, r.flagA, r.flagB, r.flagC);
+            if(reason == null) continue;
+
+            if(!cleared && r.hostClearBlock && net != null && net.server() && !net.client() && lb.isValid()){
+                cleared = true;
+                lb.configureAny(LogicBlock.compress("", new Seq<>()));
+                lb.enabled = false;
+            }
+            String who = !actorName.isEmpty() ? actorName : "AI unit";
+            String suffix = cleared ? " (cleared)" : "";
+            executeActions(r, alerts, r.name.isEmpty() ? "Malicious Processor" : r.name,
+                who + ": " + reason + suffix, lb.block.uiIcon, false, true, lb.x, lb.y, actor);
+        }
+    }
+
+    /**
+     * Static pure analyzer for malicious Mindustry Logic code.
+     * Inspects compiled {@link LInstruction}s (tracking {@code set} aliases for {@code @this}, {@link LogicBlock},
+     * and {@link NuclearReactor}) so even obfuscated self-replicating worms are caught.
+     */
+    public static @Nullable String analyzeProcessorCode(
+        @Nullable String code,
+        @Nullable LExecutor exec,
+        boolean checkSelfReplicate,
+        boolean checkReactorBuild,
+        boolean checkDeconstruct
+    ){
+        if((!checkSelfReplicate && !checkReactorBuild && !checkDeconstruct) || code == null || code.trim().isEmpty()){
+            return null;
+        }
+        LInstruction[] instructions = (exec != null && exec.initialized() && exec.instructions != null && exec.instructions.length > 0)
+            ? exec.instructions
+            : null;
+        if(instructions == null){
+            try{
+                LAssembler asm = LAssembler.assemble(code, false);
+                instructions = asm.instructions;
+            }catch(Throwable ignored){
+                return null;
+            }
+        }
+        if(instructions == null || instructions.length == 0) return null;
+
+        ObjectSet<String> thisAliases = new ObjectSet<>();
+        ObjectSet<String> logicBlockAliases = new ObjectSet<>();
+        ObjectSet<String> reactorBlockAliases = new ObjectSet<>();
+        thisAliases.add("@this");
+        boolean referencesThisOrGetBlock = code.contains("@this");
+
+        // Pass 1: track simple variable aliasing (e.g. set a @this; set b @micro-processor)
+        for(int pass = 0; pass < 2; pass++){
+            for(int i = 0; i < instructions.length; i++){
+                LInstruction inst = instructions[i];
+                if(inst instanceof SetI s && s.to != null && s.from != null){
+                    String fromName = s.from.name;
+                    Object fromObj = s.from.isobj ? s.from.objval : null;
+                    if(thisAliases.contains(fromName) || fromObj instanceof LogicBlock.LogicBuild){
+                        thisAliases.add(s.to.name);
+                        referencesThisOrGetBlock = true;
+                    }
+                    if(logicBlockAliases.contains(fromName) || fromObj instanceof LogicBlock){
+                        logicBlockAliases.add(s.to.name);
+                    }
+                    if(reactorBlockAliases.contains(fromName) || fromObj instanceof NuclearReactor){
+                        reactorBlockAliases.add(s.to.name);
+                    }
+                }else if(inst instanceof UnitControlI u && u.type == LUnitControl.getBlock){
+                    referencesThisOrGetBlock = true;
+                }
+            }
+        }
+
+        // Pass 2: inspect UnitControlI instructions
+        for(int i = 0; i < instructions.length; i++){
+            if(instructions[i] instanceof UnitControlI u){
+                if(u.type == LUnitControl.build){
+                    LVar blockVar = u.p3;
+                    LVar cfgVar = u.p5;
+                    boolean buildsLogicBlock = blockVar != null && (
+                        (blockVar.isobj && blockVar.objval instanceof LogicBlock)
+                        || logicBlockAliases.contains(blockVar.name)
+                    );
+                    boolean buildsReactor = blockVar != null && (
+                        (blockVar.isobj && blockVar.objval instanceof NuclearReactor)
+                        || reactorBlockAliases.contains(blockVar.name)
+                    );
+                    boolean cfgIsThis = cfgVar != null && (
+                        thisAliases.contains(cfgVar.name)
+                        || (cfgVar.isobj && cfgVar.objval instanceof LogicBlock.LogicBuild)
+                    );
+                    boolean cfgNonEmpty = cfgVar != null && (
+                        !cfgVar.constant
+                        || (cfgVar.isobj && cfgVar.objval != null)
+                        || (!cfgVar.isobj && Math.abs(cfgVar.numval) > 0.0001)
+                    );
+
+                    if(checkSelfReplicate && (cfgIsThis || (buildsLogicBlock && (cfgNonEmpty || referencesThisOrGetBlock)))){
+                        return "self-replicating code";
+                    }
+                    if(checkReactorBuild && buildsReactor){
+                        return "builds Thorium Reactor";
+                    }
+                }else if(u.type == LUnitControl.deconstruct && checkDeconstruct){
+                    return "unit deconstruct script";
+                }
+            }
+        }
+        return null;
     }
 
     public void onPlayerRotateAction(SidebarAlerts alerts, @Nullable Player actor, @Nullable Building build){
@@ -2232,6 +2690,81 @@ public class WatcherRules{
             }
         }
         return null;
+    }
+
+    public static String defaultVolatileBlockNames(){
+        return "thorium-reactor,impact-reactor,flux-reactor,neoplasia-reactor,liquid-tank,liquid-container,reinforced-liquid-tank,reinforced-liquid-container,vault,container,reinforced-vault,reinforced-container,combustion-generator,steam-generator";
+    }
+
+    public static String defaultCriticalBlockNames(){
+        return "core-shard,core-foundation,core-nucleus,core-bastion,core-citadel,core-acropolis,thorium-reactor,impact-reactor,flux-reactor,neoplasia-reactor,overdrive-dome,overdrive-projector,force-projector,mend-projector,liquid-tank,vault";
+    }
+
+    public static boolean hasExplosiveItemConsumer(@Nullable Block block){
+        if(!(block instanceof ConsumeGenerator)) return false;
+        return block.findConsumer(c -> c instanceof ConsumeItemExplode) != null;
+    }
+
+    public static boolean isVolatileBlock(@Nullable Block block){
+        if(block == null) return false;
+        if(block instanceof NuclearReactor || block instanceof ImpactReactor || block instanceof VariableReactor) return true;
+        if(block instanceof ConsumeGenerator cg && (cg.explodeOnFull || hasExplosiveItemConsumer(cg))) return true;
+        if(block instanceof StorageBlock && !(block instanceof CoreBlock)) return true;
+        return block instanceof LiquidRouter && block.liquidCapacity >= 500f;
+    }
+
+    private static @Nullable Item findExplosiveItemIn(Building b){
+        if(b.items == null || content == null) return null;
+        Seq<Item> all = content.items();
+        Item worst = null;
+        for(int i = 0; i < all.size; i++){
+            Item it = all.get(i);
+            if(it.explosiveness >= 0.5f && b.items.get(it) > 0){
+                if(worst == null || it.explosiveness > worst.explosiveness){
+                    worst = it;
+                }
+            }
+        }
+        return worst;
+    }
+
+    private static boolean hasExplosiveItemNearby(Tile tile, Team team){
+        if(world == null || tile == null) return false;
+        int tx = tile.x, ty = tile.y;
+        for(int dx = -2; dx <= 2; dx++){
+            for(int dy = -2; dy <= 2; dy++){
+                Building b = world.build(tx + dx, ty + dy);
+                if(b == null || b.team != team) continue;
+                if(findExplosiveItemIn(b) != null) return true;
+                if(b.config() instanceof Item it && it.explosiveness >= 0.5f) return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean hasExplosiveGeneratorNearby(@Nullable Tile tile, Team team){
+        if(world == null || tile == null) return false;
+        int tx = tile.x, ty = tile.y;
+        for(int dx = -2; dx <= 2; dx++){
+            for(int dy = -2; dy <= 2; dy++){
+                Building b = world.build(tx + dx, ty + dy);
+                if(b != null && b.team == team && hasExplosiveItemConsumer(b.block)) return true;
+            }
+        }
+        return false;
+    }
+
+    public static Seq<Block> findBlocks(@Nullable String targetName){
+        Seq<Block> out = new Seq<>();
+        if(targetName == null || targetName.trim().isEmpty()) return out;
+        String[] parts = targetName.split(",");
+        for(String p : parts){
+            Block b = findBlock(p);
+            if(b != null && !out.contains(b, true)){
+                out.add(b);
+            }
+        }
+        return out;
     }
 
     public static @Nullable Block findBlock(@Nullable String name){

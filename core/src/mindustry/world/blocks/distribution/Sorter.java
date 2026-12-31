@@ -13,6 +13,7 @@ import mindustry.type.*;
 import mindustry.world.*;
 import mindustry.world.blocks.*;
 import mindustry.world.meta.*;
+import mindustry.world.modules.*;
 
 import static mindustry.Vars.*;
 
@@ -61,6 +62,13 @@ public class Sorter extends Block{
 
     public class SorterBuild extends Building{
         public @Nullable Item sortItem;
+        private @Nullable ItemModule flowItems;
+
+        @Override
+        public ItemModule flowItems(){
+            if(flowItems == null) flowItems = new ItemModule();
+            return flowItems;
+        }
 
         @Override
         public void configured(Unit player, Object value){
@@ -100,7 +108,11 @@ public class Sorter extends Block{
 
         @Override
         public void handleItem(Building source, Item item){
-            getTileTarget(item, source, true).handleItem(this, item);
+            Building target = getTileTarget(item, source, true);
+            if(target != null){
+                if(flowItems != null) flowItems.handleFlow(item, 1);
+                target.handleItem(this, item);
+            }
         }
 
         public boolean isSame(Building other){

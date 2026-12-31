@@ -79,27 +79,25 @@ public final class ChatTranslator{
     );
 
     /**
-     * Everyday English / Latin words that happen to be Mindustry content names.
-     * Skipping these avoids replacing normal conversation words inside English/Latin sentences.
+     * Truly generic everyday English/Latin words (terrain, status adjectives, or ambiguous nouns like "wave")
+     * that frequently appear in ordinary non-game chat and are skipped completely.
      */
     private static final ObjectSet<String> AMBIGUOUS_HOMOGRAPHS = ObjectSet.with(
-        "wave", "arc", "wall", "door", "switch", "message", "hail", "fuse", "sand", "water", "oil", "core", "duo",
-        "unit", "battery", "container", "surge", "slag", "phase", "coal", "lead", "copper", "scrap", "spore", "ice",
-        "snow", "grass", "moss", "mud", "tar", "lava", "air", "stone", "floor", "cliff", "spawn", "salt", "rock",
-        "pine", "char", "shale", "scatter", "scorch", "ripple", "cyclone", "spectre", "meltdown", "flare", "horizon",
-        "zenith", "eclipse", "nova", "pulsar", "quasar", "dagger", "mace", "fortress", "scepter", "reign", "crawler",
-        "mega", "quad", "oct", "poly", "mono", "alpha", "beta", "gamma", "evoke", "incite", "emanate", "elude",
-        "avert", "obviate", "quell", "disrupt", "locus", "precept", "vanquish", "conquer", "router", "sorter",
-        "junction", "bridge", "vault", "pump", "drill", "radar", "laser", "shield", "turret", "factory", "reactor",
-        "generator", "conveyor", "pipe", "mender", "mine", "bomb", "fire", "wet", "burning", "freezing", "melting",
-        "shocked", "slow", "fast", "shielded", "overdrive", "boss", "unmoving", "disarmed", "sapped", "tarred",
-        "muddy", "corroded", "electrified", "blasted", "spored", "sun", "dark", "metal", "panel", "pebbles",
-        "tendrils", "shrubs", "craters", "crater", "kiln", "melter", "separator", "pulverizer", "incinerator",
-        "thruster", "segment", "parallax", "disassembler", "illuminator", "unloader", "distributor", "diode",
-        "conduit", "cultivator", "swarmer", "salvo", "lancer", "oxide", "ozone", "hydrogen", "nitrogen", "carbide",
-        "tungsten", "canvas", "display", "processor", "memory", "cell", "bank", "node", "beam", "link", "duct",
-        "vent", "heat", "source", "void", "liquid", "item", "power", "repair", "point", "force", "dome", "tower",
-        "large", "small", "huge", "gigantic", "basic", "advanced", "press", "mixer", "smelter", "weaver"
+        "wave", "space", "empty", "message", "switch", "door", "sun", "dynamic",
+        "water", "ice", "snow", "sand", "stone", "dirt", "grass", "moss", "mud", "tar", "salt", "pine",
+        "cliff", "shale", "boulder", "pebbles", "tendrils", "shrubs", "craters",
+        "wet", "slow", "fast", "burning", "freezing", "melting", "shocked", "blasted", "muddy",
+        "corroded", "electrified", "unmoving", "disarmed", "shielded", "invincible", "tarred", "sapped"
+    );
+
+    /**
+     * Uniquely Mindustry single-word terms that are always safe for direct Tier-1 inline replacement
+     * (alongside all multi-word and CJK terms). Every other single-word alphabetic game term automatically
+     * uses Tier-2 hybrid glossing so grammar and ordinary meanings never break, including for modded content.
+     */
+    private static final ObjectSet<String> DIRECT_SINGLE_WORD_TERMS = ObjectSet.with(
+        "cryofluid", "plastanium", "metaglass", "pyratite", "thorium", "beryllium", "tungsten", "carbide",
+        "neoplasm", "arkycite", "toxopid", "foreshadow", "serpulo", "erekir", "conveyor", "unloader"
     );
 
     private static final String[] LATIN_FOREIGN_GLOSSARY_CODES = {"es", "pt", "fr", "de", "pl", "tr", "vi", "id", "it"};
@@ -744,7 +742,7 @@ public final class ChatTranslator{
         // Offline glossary-only shortcut (0 API quota!)
         String src = detectScriptLanguage(parsed.body);
         GlossaryMaskResult mask = GameGlossary.applyMask(parsed.body, src, target);
-        if(mask.fullyCovered && !mask.replacements.isEmpty()){
+        if(mask.fullyCovered && (!mask.replacements.isEmpty() || !mask.glossTerms.isEmpty())){
             String display = GameGlossary.restoreTerms(mask.maskedText, mask.replacements, true);
             String plain = GameGlossary.restoreTerms(mask.maskedText, mask.replacements, false);
             if(display != null && plain != null){
@@ -825,7 +823,7 @@ public final class ChatTranslator{
 
         String src = detectScriptLanguage(body);
         GlossaryMaskResult mask = GameGlossary.applyMask(body, src, target);
-        if(mask.fullyCovered && !mask.replacements.isEmpty()){
+        if(mask.fullyCovered && (!mask.replacements.isEmpty() || !mask.glossTerms.isEmpty())){
             String plain = GameGlossary.restoreTerms(mask.maskedText, mask.replacements, false);
             if(plain != null){
                 dispatchCallback(callback, new TranslationResult(plain, plain, null, true, false));
@@ -1313,6 +1311,10 @@ public final class ChatTranslator{
                     plain = cleaned;
                 }
             }
+            if(mask != null && !mask.glossTerms.isEmpty()){
+                display = GameGlossary.applyGlossAnnotations(display, mask.glossTerms, true);
+                plain = GameGlossary.applyGlossAnnotations(plain, mask.glossTerms, false);
+            }
             boolean redundant = plain.trim().equalsIgnoreCase(originalBody.trim());
             return new TranslationRecord(display, plain, false, false, redundant, srcTag);
         }catch(Throwable e){
@@ -1545,11 +1547,17 @@ public final class ChatTranslator{
     public static final class GlossaryMaskResult{
         public final String maskedText;
         public final Seq<String> replacements;
+        public final Seq<String> glossTerms;
         public final boolean fullyCovered;
 
         public GlossaryMaskResult(String maskedText, Seq<String> replacements, boolean fullyCovered){
+            this(maskedText, replacements, new Seq<>(0), fullyCovered);
+        }
+
+        public GlossaryMaskResult(String maskedText, Seq<String> replacements, Seq<String> glossTerms, boolean fullyCovered){
             this.maskedText = maskedText;
             this.replacements = replacements;
+            this.glossTerms = glossTerms;
             this.fullyCovered = fullyCovered;
         }
     }
@@ -1679,7 +1687,9 @@ public final class ChatTranslator{
                 }
                 String dedupKey = cjk ? term : term.toLowerCase(Locale.ROOT);
                 if(!seen.add(dedupKey)) continue;
-                list.add(new TermEntry(e.key, term, cjk ? term : term.toLowerCase(Locale.ROOT), !cjk));
+                boolean isSingleWord = term.indexOf(' ') < 0 && term.indexOf('-') < 0;
+                boolean glossOnly = !cjk && isSingleWord && !DIRECT_SINGLE_WORD_TERMS.contains(term.toLowerCase(Locale.ROOT));
+                list.add(new TermEntry(e.key, term, cjk ? term : term.toLowerCase(Locale.ROOT), !cjk, glossOnly));
             }
             list.sort((a, b) -> Integer.compare(b.term.length(), a.term.length()));
             SORTED_TERMS.put(norm, list);
@@ -1788,44 +1798,130 @@ public final class ChatTranslator{
                     for(int k = idx; k < idx + tLen; k++){
                         matched[k] = true;
                     }
-                    spans.add(new MatchSpan(idx, idx + tLen, targetTerm));
+                    spans.add(new MatchSpan(idx, idx + tLen, targetTerm, te.glossOnly));
                 }
             }
 
             if(spans.isEmpty()){
-                return new GlossaryMaskResult(text, new Seq<>(0), false);
+                return new GlossaryMaskResult(text, new Seq<>(0), new Seq<>(0), false);
             }
 
             spans.sort((a, b) -> Integer.compare(a.start, b.start));
+            // Check whether the entire message is purely recognized game terms (+ punctuation/whitespace)
+            boolean hasUnmatchedContent = false;
+            int checkCursor = 0;
+            for(int i = 0; i < spans.size; i++){
+                MatchSpan sp = spans.get(i);
+                if(sp.start > checkCursor && hasMeaningfulContent(text.substring(checkCursor, sp.start))){
+                    hasUnmatchedContent = true;
+                    break;
+                }
+                checkCursor = sp.end;
+            }
+            if(!hasUnmatchedContent && checkCursor < len && hasMeaningfulContent(text.substring(checkCursor))){
+                hasUnmatchedContent = true;
+            }
+
             StringBuilder masked = new StringBuilder(len + spans.size * 8);
             Seq<String> replacements = new Seq<>(spans.size);
+            Seq<String> glossTerms = new Seq<>(4);
+            ObjectSet<String> seenGloss = new ObjectSet<>();
             int cursor = 0;
-            boolean hasUnmatchedContent = false;
 
             for(int i = 0; i < spans.size; i++){
                 MatchSpan sp = spans.get(i);
                 if(sp.start > cursor){
-                    String gap = text.substring(cursor, sp.start);
-                    masked.append(gap);
-                    if(hasMeaningfulContent(gap)) hasUnmatchedContent = true;
+                    masked.append(text, cursor, sp.start);
                 }
-                if(masked.length() > 0 && isWordChar(masked.charAt(masked.length() - 1))){
-                    masked.append(' ');
+                // Pure-glossary messages (no surrounding prose) resolve directly offline even for Tier-2 terms.
+                // In mixed sentences, Tier-1 terms are masked inline (MNDTR<n>) while Tier-2 terms stay
+                // untouched for natural MT and become smart post-translation gold glosses.
+                if(!sp.glossOnly || !hasUnmatchedContent){
+                    if(masked.length() > 0 && isWordChar(masked.charAt(masked.length() - 1))){
+                        masked.append(' ');
+                    }
+                    masked.append(PLACEHOLDER_PREFIX).append(replacements.size);
+                    if(sp.end < len && isWordChar(text.charAt(sp.end))){
+                        masked.append(' ');
+                    }
+                    replacements.add(sp.targetTerm);
+                }else{
+                    masked.append(text, sp.start, sp.end);
+                    String dedupKey = sp.targetTerm.toLowerCase(Locale.ROOT);
+                    if(seenGloss.add(dedupKey)){
+                        glossTerms.add(sp.targetTerm);
+                    }
                 }
-                masked.append(PLACEHOLDER_PREFIX).append(i);
-                if(sp.end < len && isWordChar(text.charAt(sp.end))){
-                    masked.append(' ');
-                }
-                replacements.add(sp.targetTerm);
                 cursor = sp.end;
             }
             if(cursor < len){
-                String tail = text.substring(cursor);
-                masked.append(tail);
-                if(hasMeaningfulContent(tail)) hasUnmatchedContent = true;
+                masked.append(text, cursor, len);
             }
 
-            return new GlossaryMaskResult(masked.toString(), replacements, !hasUnmatchedContent);
+            return new GlossaryMaskResult(masked.toString(), replacements, glossTerms, !hasUnmatchedContent);
+        }
+
+        /**
+         * Post-processes a translated string for Tier-2 hybrid glossary terms:
+         * if a matched game term already appears in the translation, highlights it inline in gold (when
+         * {@code highlight} is true); otherwise appends missing official game terms cleanly in parentheses.
+         */
+        public static String applyGlossAnnotations(String translated, Seq<String> glossTerms, boolean highlight){
+            if(translated == null || glossTerms == null || glossTerms.isEmpty()) return translated == null ? "" : translated;
+            String out = translated;
+            Seq<String> missing = new Seq<>(glossTerms.size);
+
+            for(int i = 0; i < glossTerms.size; i++){
+                String term = glossTerms.get(i);
+                if(term == null || term.isEmpty()) continue;
+                int hitIdx = findTermIndex(out, term);
+                if(hitIdx >= 0){
+                    if(highlight && !isInsideGoldHighlight(out, hitIdx)){
+                        String matchedSlice = out.substring(hitIdx, hitIdx + term.length());
+                        out = out.substring(0, hitIdx) + GLOSSARY_HIGHLIGHT_COLOR + matchedSlice + SUBLINE_COLOR + out.substring(hitIdx + term.length());
+                    }
+                }else{
+                    missing.add(term);
+                }
+            }
+
+            if(missing.isEmpty()) return out;
+            StringBuilder gloss = new StringBuilder();
+            for(int i = 0; i < missing.size; i++){
+                if(i > 0) gloss.append(" \u00B7 ");
+                gloss.append(missing.get(i));
+            }
+            if(highlight){
+                return out + " " + GLOSSARY_HIGHLIGHT_COLOR + "(" + gloss + ")" + SUBLINE_COLOR;
+            }
+            return out + " (" + gloss + ")";
+        }
+
+        private static int findTermIndex(String text, String term){
+            boolean cjk = hasCjk(term);
+            String hay = cjk ? text : text.toLowerCase(Locale.ROOT);
+            String needle = cjk ? term : term.toLowerCase(Locale.ROOT);
+            int tLen = needle.length();
+            int len = hay.length();
+            int from = 0;
+            while(from <= len - tLen){
+                int idx = hay.indexOf(needle, from);
+                if(idx < 0) return -1;
+                from = idx + 1;
+                if(!cjk){
+                    if(idx > 0 && isWordChar(text.charAt(idx - 1))) continue;
+                    if(idx + tLen < len && isWordChar(text.charAt(idx + tLen))) continue;
+                }
+                return idx;
+            }
+            return -1;
+        }
+
+        private static boolean isInsideGoldHighlight(String text, int index){
+            int lastGold = text.lastIndexOf(GLOSSARY_HIGHLIGHT_COLOR, index);
+            if(lastGold < 0) return false;
+            int lastClose = text.lastIndexOf(SUBLINE_COLOR, index);
+            return lastGold > lastClose;
         }
 
         private static boolean hasMeaningfulContent(String gap){
@@ -1861,12 +1957,14 @@ public final class ChatTranslator{
             final String term;
             final String matchText;
             final boolean needsWordBoundary;
+            final boolean glossOnly;
 
-            TermEntry(String key, String term, String matchText, boolean needsWordBoundary){
+            TermEntry(String key, String term, String matchText, boolean needsWordBoundary, boolean glossOnly){
                 this.key = key;
                 this.term = term;
                 this.matchText = matchText;
                 this.needsWordBoundary = needsWordBoundary;
+                this.glossOnly = glossOnly;
             }
         }
 
@@ -1874,11 +1972,13 @@ public final class ChatTranslator{
             final int start;
             final int end;
             final String targetTerm;
+            final boolean glossOnly;
 
-            MatchSpan(int start, int end, String targetTerm){
+            MatchSpan(int start, int end, String targetTerm, boolean glossOnly){
                 this.start = start;
                 this.end = end;
                 this.targetTerm = targetTerm;
+                this.glossOnly = glossOnly;
             }
         }
     }

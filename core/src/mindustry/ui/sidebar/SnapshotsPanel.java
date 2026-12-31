@@ -27,6 +27,7 @@ public final class SnapshotsPanel{
         Table createScrollBottomOverlay(ScrollPane pane, Boolp pausedAutoScroll, Intp pendingCount, Runnable onJump);
         boolean isAtBottom(@Nullable ScrollPane pane);
         void scrollToBottom(@Nullable ScrollPane pane);
+        void scrollToBottomInstant(@Nullable ScrollPane pane);
     }
 
     private final Host host;
@@ -36,6 +37,9 @@ public final class SnapshotsPanel{
 
     private int lastSnapshotsVersion = -1;
     private int lastSnapshotsCount = -1;
+    private int scrollTaskSeq = 0;
+    private boolean lastTabVisible = false;
+    private boolean pendingSnapToBottom = false;
     private @Nullable String expandedSnapshotId = null;
     private final ObjectFloatMap<String> snapshotExpandAnims = new ObjectFloatMap<>();
 
@@ -70,7 +74,7 @@ public final class SnapshotsPanel{
 
         TextButton.TextButtonStyle snapBtnStyle = new TextButton.TextButtonStyle(Styles.flatt);
         snapBtnStyle.font = Fonts.small;
-        TextButton snapBtn = footer.button("Take Snapshot", Icon.save, snapBtnStyle, () -> {
+        TextButton snapBtn = footer.button("@sidebar.snapshots.take", Icon.save, snapBtnStyle, () -> {
             if(control != null && control.snapshots != null){
                 control.snapshots.takeSnapshot(true);
             }
@@ -80,9 +84,9 @@ public final class SnapshotsPanel{
 
         footer.label(() -> {
             if(control == null || control.snapshots == null) return "";
-            if(state != null && state.gameOver) return "[scarlet]Game Over[]";
-            if(state != null && state.isPaused()) return "[lightgray]Paused[]";
-            return "[lightgray]Next " + SnapshotsDialog.formatCountdown(control.snapshots.secondsUntilNextAuto()) + "[]";
+            if(state != null && state.gameOver) return "[scarlet]" + Core.bundle.get("sidebar.snapshots.gameover", "Game Over") + "[]";
+            if(state != null && state.isPaused()) return "[lightgray]" + Core.bundle.get("sidebar.snapshots.paused", "Paused") + "[]";
+            return "[lightgray]" + Core.bundle.format("sidebar.snapshots.next", SnapshotsDialog.formatCountdown(control.snapshots.secondsUntilNextAuto())) + "[]";
         }).style(Styles.smallLabel).right().growX().get().setAlignment(Align.right);
 
         page.add(footer).width(SidebarTheme.DRAWER_WIDTH).height(34f).left();
@@ -94,14 +98,41 @@ public final class SnapshotsPanel{
         expandedSnapshotId = null;
         lastSnapshotsCount = -1;
         lastSnapshotsVersion = -1;
+        pendingSnapToBottom = false;
+        scrollTaskSeq++;
         snapshotExpandAnims.clear();
     }
 
-    public void sync(){
-        rebuild(false, true);
+    public void snapVisualScroll(){
+        scrollTaskSeq++;
+        scroll.layout();
+        if(pendingSnapToBottom){
+            pendingSnapToBottom = false;
+            host.scrollToBottomInstant(scroll);
+        }else{
+            scroll.updateVisualScroll();
+        }
     }
 
-    public void rebuild(boolean force, boolean allowAutoFollow){
+    public void sync(boolean snapshotsTabVisible){
+        lastTabVisible = snapshotsTabVisible;
+        if(!snapshotsTabVisible){
+            if(!snapshotExpandAnims.isEmpty()){
+                for(ObjectFloatMap.Entry<String> e : snapshotExpandAnims.entries()){
+                    float goal = e.key != null && e.key.equals(expandedSnapshotId) ? 1f : 0f;
+                    if(Math.abs(e.value - goal) > 1e-4f){
+                        snapshotExpandAnims.put(e.key, goal);
+                    }
+                }
+            }
+            if(Math.abs(scroll.getVisualScrollY() - scroll.getScrollY()) > 0.5f){
+                scroll.updateVisualScroll();
+            }
+        }
+        rebuild(false, true, snapshotsTabVisible);
+    }
+
+    public void rebuild(boolean force, boolean allowAutoFollow, boolean tabVisible){
         if(control == null || control.snapshots == null) return;
         int curVersion = control.snapshots.version();
         if(!force && lastSnapshotsVersion == curVersion) return;
@@ -114,7 +145,7 @@ public final class SnapshotsPanel{
             expandedSnapshotId = null;
         }
 
-        boolean follow = allowAutoFollow && countChanged && host.isAtBottom(scroll);
+        boolean follow = allowAutoFollow && countChanged && (host.isAtBottom(scroll) || pendingSnapToBottom);
         float prevScrollY = scroll.getScrollY();
         list.clearChildren();
 
@@ -145,17 +176,40 @@ public final class SnapshotsPanel{
             list.add(card).width(SidebarTheme.DRAWER_WIDTH - 18f).left().padBottom(5f).row();
         }
         if(entries.isEmpty()){
-            list.add("[lightgray]No saved snapshots yet.\nUse Take Snapshot below or wait for auto-save.[]", Styles.smallLabel)
+            list.add("[lightgray]" + Core.bundle.get("sidebar.snapshots.empty", "No saved snapshots yet.\nUse Take Snapshot below or wait for auto-save.") + "[]", Styles.smallLabel)
                 .wrap().width(SidebarTheme.DRAWER_WIDTH - 24f).pad(8f).left().row();
         }
         if(follow){
-            Time.runTask(0f, () -> host.scrollToBottom(scroll));
+            if(tabVisible){
+                pendingSnapToBottom = false;
+                int seq = ++scrollTaskSeq;
+                Time.runTask(0f, () -> {
+                    if(seq != scrollTaskSeq) return;
+                    if(lastTabVisible){
+                        host.scrollToBottom(scroll);
+                    }else{
+                        host.scrollToBottomInstant(scroll);
+                    }
+                });
+            }else{
+                scrollTaskSeq++;
+                host.scrollToBottomInstant(scroll);
+                pendingSnapToBottom = scroll.getHeight() <= 1f;
+            }
         }else{
-            Time.runTask(0f, () -> {
-                scroll.layout();
-                scroll.setScrollY(Mathf.clamp(prevScrollY, 0f, scroll.getMaxY()));
-                scroll.updateVisualScroll();
-            });
+            scrollTaskSeq++;
+            scroll.layout();
+            scroll.setScrollY(Mathf.clamp(prevScrollY, 0f, scroll.getMaxY()));
+            scroll.updateVisualScroll();
+            if(scroll.getHeight() <= 1f){
+                int seq = scrollTaskSeq;
+                Time.runTask(0f, () -> {
+                    if(seq != scrollTaskSeq) return;
+                    scroll.layout();
+                    scroll.setScrollY(Mathf.clamp(prevScrollY, 0f, scroll.getMaxY()));
+                    scroll.updateVisualScroll();
+                });
+            }
         }
     }
 
@@ -200,14 +254,14 @@ public final class SnapshotsPanel{
         right.table(bottomRow -> {
             bottomRow.left();
             bottomRow.label(() -> {
-                if(state != null && state.gameOver) return "[scarlet]Game Over \u2014 Paused[]";
+                if(state != null && state.gameOver) return "[scarlet]" + Core.bundle.get("sidebar.snapshots.gameoverpaused", "Game Over \u2014 Paused") + "[]";
                 SnapshotEntry anchor = control != null && control.snapshots != null ? control.snapshots.getCurrentAnchorEntry() : null;
-                String prefix = anchor != null ? ("[lightgray]From W" + anchor.wave + " \u2022 ") : "[lightgray]";
+                String prefix = anchor != null ? ("[lightgray]" + Core.bundle.format("sidebar.snapshots.fromwave", anchor.wave) + " \u2022 ") : "[lightgray]";
                 if(state != null && state.isPaused()){
-                    return prefix + "Paused[]";
+                    return prefix + Core.bundle.get("sidebar.snapshots.paused", "Paused") + "[]";
                 }
                 float sec = control != null && control.snapshots != null ? control.snapshots.secondsUntilNextAuto() : 0f;
-                return prefix + "Next " + SnapshotsDialog.formatCountdown(sec) + "[]";
+                return prefix + Core.bundle.format("sidebar.snapshots.next", SnapshotsDialog.formatCountdown(sec)) + "[]";
             }).style(Styles.smallLabel).growX().left();
 
             bottomRow.add(SnapshotsDialog.createSnapshotIconButton(
@@ -217,7 +271,7 @@ public final class SnapshotsPanel{
                 () -> Color.white,
                 () -> false,
                 () -> control == null || control.snapshots == null || !control.snapshots.canTakeSnapshot(),
-                () -> "Take Snapshot Now",
+                () -> Core.bundle.get("sidebar.snapshots.takenow", "Take Snapshot Now"),
                 () -> {
                     if(control != null && control.snapshots != null){
                         control.snapshots.takeSnapshot(true);

@@ -829,9 +829,13 @@ public class LogicBlock extends Block{
                 Drawf.circles(x, y, range);
             }
 
+            Building previewTarget = control != null && control.input != null
+                ? control.input.config.getPressReleasePreviewTarget(this)
+                : null;
+
             for(LogicLink l : links){
                 Building build = world.build(l.x, l.y);
-                if(validLink(build)){
+                if(validLink(build) && build != previewTarget){
                     Drawf.square(build.x, build.y, build.block.size * tilesize / 2f + 1f, Pal.place);
                 }
             }
@@ -839,7 +843,7 @@ public class LogicBlock extends Block{
             //draw top text on separate layer
             for(LogicLink l : links){
                 Building build = world.build(l.x, l.y);
-                if(validLink(build)){
+                if(validLink(build) && build != previewTarget){
                     build.block.drawPlaceText(l.name, build.tileX(), build.tileY(), true);
                 }
             }

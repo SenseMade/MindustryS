@@ -179,12 +179,12 @@ public class MapIO{
                     Block block = tile.block();
                     Block floor = content.block(floorIds[idx]);
 
-                    if(!block.synthetic() && block != Blocks.air){
+                    if(block != Blocks.air){
                         int color = block.minimapColor(tile);
                         if(color != 0){
                             tileColorOverrides[idx] = color;
                         }
-                    }else if(overlayIds[idx] == 0 && block == Blocks.air){
+                    }else if(overlayIds[idx] == 0){
                         int color = floor.minimapColor(tile);
                         if(color != 0){
                             tileColorOverrides[idx] = color;

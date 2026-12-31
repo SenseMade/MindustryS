@@ -37,6 +37,9 @@ public final class CollapsedHudPanel{
         String chatMessageFingerprint(String rawMsg, String targetLang);
         void populateChatMessageContent(Table container, String rawMsg, String targetLang, float maxWidth, @Nullable Floatp alphaSupplier);
         void onCollapsedChatClicked(String rawMsg, String targetLang);
+        default void onCollapsedToolPillClicked(String toolId, @Nullable Runnable customAction){
+            if(customAction != null) customAction.run();
+        }
     }
 
     private final SidebarAlerts alerts;
@@ -45,9 +48,16 @@ public final class CollapsedHudPanel{
     private final Table root;
     private final Table serverHost;
     private final Table liveHost;
+    private final Table toolPillsHost;
     private final ChatFeedReconciler liveReconciler = new ChatFeedReconciler();
     private final ChatFeedReconciler.FlipFeedTable fadingHost;
     private final ChatFeedReconciler fadingReconciler = new ChatFeedReconciler();
+
+    private final Seq<SidebarTools.ResolvedPill> activeToolPills = new Seq<>();
+    private final StringBuilder pillFingerprintBuf = new StringBuilder();
+    private String lastToolPillsFingerprint = "";
+    private int toolPillsVersion = 1;
+    private float lastRenderedPillsH = -1f;
 
     private final Seq<ServerOverlayEntry> serverOverlays = new Seq<>();
     private final ObjectMap<String, Long> serverOverlayOrderByKey = new ObjectMap<>();
@@ -113,6 +123,29 @@ public final class CollapsedHudPanel{
         liveHost.top().left();
         root.add(liveHost).top().left().row();
 
+        // Compact structured status pills supplied by registered SidebarTools.
+        toolPillsHost = new Table(){
+            @Override
+            protected void drawBackground(float x, float y){
+                SnapshotSeq<Element> kids = getChildren();
+                if(kids.size == 0) return;
+                float opacity = Core.settings.getInt("chatopacity", 100) / 100f;
+                if(opacity <= 0.01f) return;
+                int x0 = Math.round(x);
+                int w0 = Math.round(x + width) - x0;
+                int y0 = Math.round(y);
+                int h0 = Math.round(y + height) - y0;
+                if(w0 > 0 && h0 > 0){
+                    Draw.color(0f, 0f, 0f, 0.50f * opacity * parentAlpha);
+                    Fill.crect(x0, y0, w0, h0);
+                    Draw.reset();
+                }
+            }
+        };
+        toolPillsHost.touchable = Touchable.childrenOnly;
+        toolPillsHost.top().left();
+        root.add(toolPillsHost).top().left().padBottom(2f).row();
+
         fadingHost = new ChatFeedReconciler.FlipFeedTable(){
             @Override
             protected void drawBackground(float x, float y){
@@ -167,12 +200,20 @@ public final class CollapsedHudPanel{
         root.visible(() -> visibleCond.get()
             && (!serverOverlays.isEmpty()
                 || alerts.hasVisibleCollapsed()
+                || !activeToolPills.isEmpty()
                 || !collapsedChats.isEmpty()));
     }
 
     public Table root(){ return root; }
     public Table liveHost(){ return liveHost; }
+    public Table toolPillsHost(){ return toolPillsHost; }
     public Table fadingHost(){ return fadingHost; }
+    public Seq<SidebarTools.ResolvedPill> activeToolPills(){ return activeToolPills; }
+
+    public void invalidateToolPills(){
+        toolPillsVersion++;
+        lastToolPillsFingerprint = "";
+    }
     public ChatFeedReconciler liveReconciler(){ return liveReconciler; }
     public ChatFeedReconciler fadingReconciler(){ return fadingReconciler; }
     public float lastFeedAvailHeight(){ return lastFeedAvailHeight; }
@@ -485,9 +526,14 @@ public final class CollapsedHudPanel{
             liveReconciler.reconcile(liveHost, liveSpecs);
         }
 
+        // 1b. Registered SidebarTool collapsed-edge status pills (structured, capped, user-togglable).
+        syncToolPills(rowW);
+
         float serverH = serverHost.getPrefHeight();
         float liveH = liveHost.getPrefHeight();
-        boolean liveHeightChanged = lastRenderedLiveH < 0f || Math.abs(liveH - lastRenderedLiveH) > 1f;
+        float pillsH = toolPillsHost.getPrefHeight();
+        boolean liveHeightChanged = lastRenderedLiveH < 0f || Math.abs(liveH - lastRenderedLiveH) > 1f
+            || lastRenderedPillsH < 0f || Math.abs(pillsH - lastRenderedPillsH) > 1f;
 
         // 2. Fading chronological chat + combined event watchers - height-gated so live number ticks don't rebuild chat.
         int alertsColVer = alerts.collapsedVersion();
@@ -499,12 +545,13 @@ public final class CollapsedHudPanel{
             return;
         }
 
-        float availPx = Math.max(Scl.scl(80f), bodyH - Scl.scl(18f) - serverH - liveH);
+        float availPx = Math.max(Scl.scl(80f), bodyH - Scl.scl(18f) - serverH - liveH - pillsH);
         lastRenderedFeedChatVersion = collapsedFeedVersion;
         lastRenderedFeedAlertsVersion = alertsColVer;
         lastRenderedFeedServerVersion = serverOverlaysVersion;
         lastRenderedBodyH = bodyH;
         lastRenderedLiveH = liveH;
+        lastRenderedPillsH = pillsH;
         lastFeedAvailHeight = availPx;
 
         String targetLang = ChatTranslator.resolveTargetLanguage();
@@ -636,5 +683,77 @@ public final class CollapsedHudPanel{
 
         chatHost.populateChatMessageContent(line, chat.message, targetLang, SidebarTheme.DRAWER_WIDTH - 16f, () -> opacity * chat.alpha());
         return line;
+    }
+
+    private void syncToolPills(float rowW){
+        SidebarTools.collectActivePills(activeToolPills);
+        pillFingerprintBuf.setLength(0);
+        pillFingerprintBuf.append(toolPillsVersion).append('|');
+        for(int i = 0; i < activeToolPills.size; i++){
+            SidebarTools.ResolvedPill rp = activeToolPills.get(i);
+            pillFingerprintBuf.append(rp.tool.id).append('=')
+                .append(rp.pill.sanitizedText()).append('#')
+                .append(rp.pill.accentColor != null ? rp.pill.accentColor.rgba() : 0).append('|');
+            if(rp.pill.subtitle != null) pillFingerprintBuf.append(rp.pill.subtitle).append('|');
+        }
+        String fp = pillFingerprintBuf.toString();
+        if(fp.equals(lastToolPillsFingerprint)) return;
+        lastToolPillsFingerprint = fp;
+
+        toolPillsHost.clearChildren();
+        for(int i = 0; i < activeToolPills.size; i++){
+            SidebarTools.ResolvedPill rp = activeToolPills.get(i);
+            toolPillsHost.add(buildToolPillRow(rp, rowW)).width(rowW).left().row();
+        }
+    }
+
+    private Table buildToolPillRow(SidebarTools.ResolvedPill rp, float rowW){
+        float opacity = Core.settings.getInt("chatopacity", 100) / 100f;
+        Color accent = rp.pill.accentColor != null ? rp.pill.accentColor : Pal.accent;
+        final ClickListener[] clickRef = new ClickListener[1];
+
+        Table row = new Table(){
+            @Override
+            protected void drawBackground(float x, float y){
+                ClickListener cl = clickRef[0];
+                if(cl == null || opacity <= 0.01f) return;
+                if(cl.isPressed()){
+                    Draw.color(accent, 0.24f * opacity);
+                    Fill.crect(x, y, width, height);
+                }else if(cl.isOver()){
+                    Draw.color(1f, 1f, 1f, 0.12f * opacity);
+                    Fill.crect(x, y, width, height);
+                }
+                Draw.color(accent, 0.90f * opacity);
+                Fill.crect(x, y + Scl.scl(2f), Scl.scl(3f), Math.max(0f, height - Scl.scl(4f)));
+                Draw.reset();
+            }
+        };
+        row.touchable = Touchable.enabled;
+        row.left().margin(3f, 8f, 3f, 6f);
+
+        ClickListener click = new ClickListener(){
+            @Override
+            public void clicked(InputEvent event, float x, float y){
+                chatHost.onCollapsedToolPillClicked(rp.tool.id, rp.pill.onClick);
+            }
+        };
+        clickRef[0] = click;
+        row.addListener(click);
+
+        arc.scene.style.Drawable icon = rp.pill.icon != null ? rp.pill.icon : rp.tool.resolveIcon();
+        if(icon != null){
+            row.image(icon).scaling(Scaling.fit).size(14f).color(accent).padRight(6f);
+        }
+        Label textLbl = row.add(rp.pill.sanitizedText(), Styles.smallOutlineLabel)
+            .color(Color.white).left().growX().minWidth(0f).get();
+        textLbl.setEllipsis(true);
+
+        String sub = rp.pill.subtitle != null ? rp.pill.subtitle : rp.tool.resolveTitle();
+        if(sub != null && !sub.isEmpty()){
+            Label subLbl = row.add(sub, Styles.smallOutlineLabel).color(Color.lightGray).right().padLeft(6f).get();
+            subLbl.setFontScale(0.85f);
+        }
+        return row;
     }
 }

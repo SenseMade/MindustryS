@@ -58,7 +58,9 @@ public class Bar extends Element{
     }
 
     public void snap(){
-        lastValue = value = fraction.get();
+        if(fraction == null) return;
+        lastValue = value = Mathf.clamp(fraction.get());
+        blink = 0f;
     }
 
     public Bar outline(Color color, float stroke){

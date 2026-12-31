@@ -85,6 +85,13 @@ public final class SchematicsPanel{
         }
     }
 
+    public void snapVisualScroll(){
+        if(scroll != null){
+            scroll.layout();
+            scroll.updateVisualScroll();
+        }
+    }
+
     public float getSavedTagScroll(@Nullable String tag){
         return tag == null ? 0f : tagScrollY.get(tag, 0f);
     }
@@ -165,7 +172,7 @@ public final class SchematicsPanel{
         searchField.getStyle().background = null;
         searchField.getStyle().fontColor = Color.white;
         searchField.setStyle(searchField.getStyle());
-        searchField.setMessageText("Search...");
+        searchField.setMessageText(Core.bundle.get("sidebar.schematics.search", "Search..."));
         searchField.changed(() -> {
             search = searchField.getText();
             version++;
@@ -254,7 +261,7 @@ public final class SchematicsPanel{
     }
 
     public void showManageTagsDialog(Runnable onChanged){
-        BaseDialog dialog = new BaseDialog("Sidebar Schematic Tags");
+        BaseDialog dialog = new BaseDialog("@sidebar.schematics.tags.title");
         dialog.addCloseButton();
         dialog.buttons.button("@schematics", Icon.paste, () -> {
             dialog.hide();
@@ -281,7 +288,7 @@ public final class SchematicsPanel{
                 }
 
                 if(allTags.isEmpty()){
-                    p.add("No schematic tags found. Create tags in the Schematics dialog.").color(Color.lightGray).pad(12f).row();
+                    p.add("@sidebar.schematics.tags.empty").color(Color.lightGray).pad(12f).row();
                     return;
                 }
 
@@ -295,7 +302,7 @@ public final class SchematicsPanel{
                             ForkQoL.toggleSidebarSchematicTag(tag);
                             onChanged.run();
                             rebuild[0].run();
-                        }).size(34f).with(b -> b.getImage().setColor(Pal.accent)).tooltip("Remove from Sidebar Rail").padRight(8f);
+                        }).size(34f).with(b -> b.getImage().setColor(Pal.accent)).tooltip("@sidebar.schematics.tags.remove").padRight(8f);
                         row.add(tag + " [lightgray](" + count + ")[]", Styles.outlineLabel).left().growX();
                         row.button(Icon.upOpen, Styles.emptyi, () -> {
                             if(ForkQoL.moveSidebarSchematicTag(tag, -1)){
@@ -333,7 +340,7 @@ public final class SchematicsPanel{
                             ForkQoL.toggleSidebarSchematicTag(tag);
                             onChanged.run();
                             rebuild[0].run();
-                        }).size(34f).with(b -> b.getImage().setColor(Color.lightGray)).tooltip("Show in Sidebar Rail").padRight(8f);
+                        }).size(34f).with(b -> b.getImage().setColor(Color.lightGray)).tooltip("@sidebar.schematics.tags.add").padRight(8f);
                         row.add(tag + " [lightgray](" + count + ")[]", Styles.outlineLabel).left().growX();
                     }).minWidth(360f).row();
                 }
@@ -363,7 +370,7 @@ public final class SchematicsPanel{
         firstMatching = null;
 
         if(activeTag == null || schematics == null){
-            grid.add("No tag selected.").color(Color.lightGray).pad(12f).left();
+            grid.add("@sidebar.schematics.notag").color(Color.lightGray).pad(12f).left();
             return;
         }
 
@@ -489,7 +496,7 @@ public final class SchematicsPanel{
         }
 
         if(firstMatching == null){
-            grid.add(searchNorm.isEmpty() ? "No schematics with this tag." : "@none.found").color(Color.lightGray).colspan(2).pad(12f).left();
+            grid.add(searchNorm.isEmpty() ? "@sidebar.schematics.empty" : "@none.found").color(Color.lightGray).colspan(2).pad(12f).left();
         }
 
         if(scroll != null && (tagChanged || searchChanged)){
@@ -566,7 +573,11 @@ public final class SchematicsPanel{
         }
     }
 
-    private static void drawTagGlyph(String tag, float x, float y, float width, float height, float baseSize, float scl, float offsetY, float alpha){
+    public static void drawTagGlyph(String tag, float x, float y, float width, float height, float baseSize, float scl, float offsetY, float alpha){
+        drawTagGlyph(tag, x, y, width, height, baseSize, scl, offsetY, Color.white, alpha);
+    }
+
+    public static void drawTagGlyph(String tag, float x, float y, float width, float height, float baseSize, float scl, float offsetY, Color tint, float alpha){
         Font font = Fonts.outline != null ? Fonts.outline : Fonts.def;
         if(font == null) return;
 
@@ -584,7 +595,7 @@ public final class SchematicsPanel{
             float off = Scl.scl(1.5f);
             font.setColor(0f, 0f, 0f, 0.65f * alpha);
             font.draw(g.label, tx + off, ty - off);
-            font.setColor(1f, 1f, 1f, alpha);
+            font.setColor(tint.r, tint.g, tint.b, tint.a * alpha);
             font.draw(g.label, tx, ty);
         }finally{
             font.getData().setScale(prevSX, prevSY);

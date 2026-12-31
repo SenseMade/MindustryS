@@ -23,6 +23,7 @@ import mindustry.gen.*;
 import mindustry.graphics.*;
 import mindustry.ui.*;
 import mindustry.world.*;
+import mindustry.world.blocks.distribution.*;
 
 import static arc.Core.*;
 import static mindustry.Vars.*;
@@ -471,6 +472,7 @@ public class DesktopInput extends InputHandler{
         RangeViewerOverlay.updateFromInput();
 
         if(state.isMenu() || Core.scene.hasDialog()){
+            config.cancelPressRelease();
             if(!Core.input.keyDown(Binding.select)) player.shooting = false;
             if(mode == breaking && !Core.input.keyDown(Binding.breakBlock)) mode = none;
             if(mode == placing && !Core.input.keyDown(Binding.select)) mode = none;
@@ -506,6 +508,17 @@ public class DesktopInput extends InputHandler{
             selectUnitsRect();
         }
 
+        if(locked){
+            config.cancelPressRelease();
+        }else if(Core.input.keyRelease(Binding.select) && config.isPressReleaseActive()){
+            Tile releaseTile = Core.scene.hasMouse() ? null : tileAt(Core.input.mouseX(), Core.input.mouseY());
+            config.finishPressRelease(
+                Core.input.mouseX(), Core.input.mouseY(),
+                Core.input.mouseWorldX(), Core.input.mouseWorldY(),
+                releaseTile == null ? null : releaseTile.build
+            );
+        }
+
         if(player.dead() || locked){
             cursorType = SystemCursor.arrow;
             if(!locked){
@@ -534,6 +547,7 @@ public class DesktopInput extends InputHandler{
     @Override
     public void useSchematic(Schematic schem, boolean checkHidden){
         block = null;
+        ItemBridge.clearAllLastBuilds();
         schematicX = tileX(getMouseX());
         schematicY = tileY(getMouseY());
 
@@ -602,7 +616,11 @@ public class DesktopInput extends InputHandler{
                 commandRectX = input.mouseWorldX();
                 commandRectY = input.mouseWorldY();
             }else if(selected != null){
+                Building prevConfig = config.isShown() ? config.getSelected() : null;
                 tileTapped(selected.build);
+                if(ForkQoL.pressReleaseConfig && config.isShown() && config.getSelected() != null && config.getSelected() != prevConfig){
+                    config.beginPressRelease(config.getSelected(), Core.input.mouseX(), Core.input.mouseY());
+                }
             }
         }
     }
@@ -632,6 +650,10 @@ public class DesktopInput extends InputHandler{
 
             schematicX += shiftX;
             schematicY += shiftY;
+        }
+
+        if(Core.input.keyTap(Binding.deselect)){
+            config.cancelPressRelease();
         }
 
         if(Core.input.keyTap(Binding.deselect) && !ui.minimapfrag.shown() && !isPlacing() && player.unit().plans.isEmpty() && !commandMode
@@ -756,10 +778,14 @@ public class DesktopInput extends InputHandler{
                 commandRectX = input.mouseWorldX();
                 commandRectY = input.mouseWorldY();
             }else if(!checkConfigTap() && selected != null && !tryRepairDerelict(selected)){
+                Building prevConfig = config.isShown() ? config.getSelected() : null;
                 //only begin shooting if there's no cursor event
                 if(!tryTapPlayer(Core.input.mouseWorld().x, Core.input.mouseWorld().y) && !tileTapped(selected.build) && !player.unit().activelyBuilding() && !droppingItem
                     && !(tryStopMine(selected) || (!settings.getBool("doubletapmine") || selected == prevSelected && Time.timeSinceMillis(selectMillis) < 500) && tryBeginMine(selected)) && !Core.scene.hasKeyboard()){
                     player.shooting = shouldShoot;
+                }
+                if(ForkQoL.pressReleaseConfig && config.isShown() && config.getSelected() != null && config.getSelected() != prevConfig){
+                    config.beginPressRelease(config.getSelected(), Core.input.mouseX(), Core.input.mouseY());
                 }
             }else if(!Core.scene.hasKeyboard()){ //if it's out of bounds, shooting is just fine
                 player.shooting = shouldShoot;
@@ -767,12 +793,15 @@ public class DesktopInput extends InputHandler{
             selectMillis = Time.millis();
             prevSelected = selected;
         }else if(Core.input.keyTap(Binding.deselect) && isPlacing() && !(ui.hudfrag != null && ui.hudfrag.blockfrag.isSuppressingWorldRightClick())){
+            config.cancelPressRelease();
             block = null;
             mode = none;
         }else if(Core.input.keyTap(Binding.deselect) && !selectPlans.isEmpty() && !(ui.hudfrag != null && ui.hudfrag.blockfrag.isSuppressingWorldRightClick())){
+            config.cancelPressRelease();
             selectPlans.clear();
             lastSchematic = null;
         }else if(Core.input.keyTap(Binding.breakBlock) && !Core.scene.hasMouse() && player.isBuilder() && !commandMode && !(ui.hudfrag != null && ui.hudfrag.blockfrag.isSuppressingWorldRightClick())){
+            config.cancelPressRelease();
             //is recalculated because setting the mode to breaking removes potential multiblock cursor offset
             deleting = false;
             mode = breaking;

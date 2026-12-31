@@ -17,6 +17,7 @@ import mindustry.game.EventType.*;
 import mindustry.gen.*;
 import mindustry.input.*;
 import mindustry.ui.*;
+import mindustry.ui.sidebar.*;
 
 import static arc.Core.*;
 import static mindustry.Vars.*;
@@ -41,7 +42,7 @@ public class ConsoleFragment extends Table{
         font = Fonts.def;
 
         visible(() -> {
-            if(ForkQoL.isLeftSidebarActive()) return false;
+            if(SidebarTools.isConsoleHostedInSidebar()) return false;
             if(input.keyTap(Binding.console) && (settings.getBool("console") || shown) && (scene.getKeyboardFocus() == chatfield || !(scene.getKeyboardFocus() instanceof TextField)) && !ui.chatfrag.shown()){
                 shown = !shown;
                 if(shown && !open && settings.getBool("console")){
@@ -63,7 +64,7 @@ public class ConsoleFragment extends Table{
         });
 
         update(() -> {
-            if(ForkQoL.isLeftSidebarActive()) return;
+            if(SidebarTools.isConsoleHostedInSidebar()) return;
             if(input.keyTap(Binding.chat) && settings.getBool("console") && (scene.getKeyboardFocus() == chatfield || !(scene.getKeyboardFocus() instanceof TextField))){
                 toggle();
             }
@@ -150,7 +151,7 @@ public class ConsoleFragment extends Table{
 
     @Override
     public void draw(){
-        if(ForkQoL.isLeftSidebarActive()) return;
+        if(SidebarTools.isConsoleHostedInSidebar()) return;
         float opacity = 1f;
         float textWidth = graphics.getWidth() - offsetx*2f;
 
@@ -235,7 +236,7 @@ public class ConsoleFragment extends Table{
     }
 
     public void close(){
-        if(ForkQoL.isLeftSidebarActive() && ui != null && ui.sidebarfrag != null){
+        if(SidebarTools.isConsoleHostedInSidebar() && ui != null && ui.sidebarfrag != null){
             ui.sidebarfrag.closeConsole();
             return;
         }
@@ -244,7 +245,7 @@ public class ConsoleFragment extends Table{
     }
 
     public void toggle(){
-        if(ForkQoL.isLeftSidebarActive() && ui != null && ui.sidebarfrag != null){
+        if(SidebarTools.isConsoleHostedInSidebar() && ui != null && ui.sidebarfrag != null){
             ui.sidebarfrag.toggleConsoleInput();
             return;
         }
@@ -263,7 +264,7 @@ public class ConsoleFragment extends Table{
     }
 
     public void hide(){
-        if(ForkQoL.isLeftSidebarActive() && ui != null && ui.sidebarfrag != null){
+        if(SidebarTools.isConsoleHostedInSidebar() && ui != null && ui.sidebarfrag != null){
             ui.sidebarfrag.closeConsole();
             return;
         }
@@ -284,14 +285,14 @@ public class ConsoleFragment extends Table{
     }
 
     public boolean open(){
-        if(ForkQoL.isLeftSidebarActive() && ui != null && ui.sidebarfrag != null){
+        if(SidebarTools.isConsoleHostedInSidebar() && ui != null && ui.sidebarfrag != null){
             return ui.sidebarfrag.isConsoleFocused();
         }
         return open;
     }
 
     public boolean shown(){
-        if(ForkQoL.isLeftSidebarActive() && ui != null && ui.sidebarfrag != null){
+        if(SidebarTools.isConsoleHostedInSidebar() && ui != null && ui.sidebarfrag != null){
             return ui.sidebarfrag.isConsoleOpen();
         }
         return shown;

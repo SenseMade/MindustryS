@@ -472,6 +472,9 @@ public class PowerNode extends PowerBlock{
         public void drawConfigure(){
 
             Drawf.circles(x, y, tile.block().size * tilesize / 2f + 1f + Mathf.absin(Time.time, 4f, 1f));
+            Building previewTarget = control != null && control.input != null
+                ? control.input.config.getPressReleasePreviewTarget(this)
+                : null;
 
             if(drawRange){
                 Drawf.circles(x, y, laserRange * tilesize);
@@ -480,7 +483,7 @@ public class PowerNode extends PowerBlock{
                     for(int y = (int)(tile.y - laserRange - 2); y <= tile.y + laserRange + 2; y++){
                         Building link = world.build(x, y);
 
-                        if(link != this && linkValid(this, link, false)){
+                        if(link != this && link != previewTarget && linkValid(this, link, false)){
                             boolean linked = linked(link);
 
                             if(linked){
@@ -494,7 +497,7 @@ public class PowerNode extends PowerBlock{
             }else{
                 power.links.each(i -> {
                     var link = world.build(i);
-                    if(link != null && linkValid(this, link, false)){
+                    if(link != null && link != previewTarget && linkValid(this, link, false)){
                         Drawf.square(link.x, link.y, link.block.size * tilesize / 2f + 1f, Pal.place);
                     }
                 });

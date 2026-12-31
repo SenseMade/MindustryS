@@ -44,6 +44,46 @@ public class ItemBridge extends Block{
     //for autolink
     public @Nullable ItemBridgeBuild lastBuild;
 
+    // Client-side tracking so schematics, rebuilds, drag-lines, and stale selections never hijack bridge links.
+    private static final Seq<ItemBridge> armedBridges = new Seq<>(false, 4, ItemBridge.class);
+    private static final IntSet suppressedAutoLinkPositions = new IntSet();
+
+    /** Marks a tile position so the next bridge finished there will not auto-link or arm lastBuild. */
+    public static void suppressAutoLink(int tilePos){
+        suppressedAutoLinkPositions.add(tilePos);
+    }
+
+    /** Clears any prior auto-link suppression for a tile position (used for explicit manual single placement). */
+    public static void allowAutoLink(int tilePos){
+        suppressedAutoLinkPositions.remove(tilePos);
+    }
+
+    /** Clears all remembered bridge auto-link anchors across all ItemBridge subclasses. */
+    public static void clearAllLastBuilds(){
+        for(int i = 0; i < armedBridges.size; i++){
+            armedBridges.get(i).lastBuild = null;
+        }
+        armedBridges.clear();
+    }
+
+    /** Resets all client-side bridge auto-link tracking (call on world load / reset). */
+    public static void resetAutoLinkState(){
+        clearAllLastBuilds();
+        suppressedAutoLinkPositions.clear();
+    }
+
+    /** Pure decision helper for whether a freshly built bridge should participate in manual auto-linking. */
+    public static boolean shouldAutoLink(boolean suppressed, @Nullable Object config, int currentLink){
+        return !suppressed && config == null && currentLink == -1;
+    }
+
+    protected void armLastBuild(ItemBridgeBuild build){
+        lastBuild = build;
+        if(build != null && !armedBridges.contains(this, true)){
+            armedBridges.add(this);
+        }
+    }
+
     public ItemBridge(String name){
         super(name);
         update = true;
@@ -180,7 +220,8 @@ public class ItemBridge extends Block{
 
     public Tile findLink(int x, int y){
         Tile tile = world.tile(x, y);
-        if(tile != null && lastBuild != null && linkValid(tile, lastBuild.tile) && lastBuild.tile != tile && lastBuild.link == -1){
+        if(tile != null && lastBuild != null && lastBuild.isValid() && lastBuild.tile.build == lastBuild
+            && linkValid(tile, lastBuild.tile) && lastBuild.tile != tile && lastBuild.link == -1){
             return lastBuild.tile;
         }
         return null;
@@ -225,12 +266,17 @@ public class ItemBridge extends Block{
         public void playerPlaced(Object config){
             super.playerPlaced(config);
 
+            boolean suppressed = suppressedAutoLinkPositions.remove(tile.pos());
+            if(!shouldAutoLink(suppressed, config, this.link)){
+                return;
+            }
+
             Tile link = findLink(tile.x, tile.y);
             if(linkValid(tile, link) && this.link != link.pos() && !proximity.contains(link.build)){
                 link.build.configure(tile.pos());
             }
 
-            lastBuild = this;
+            armLastBuild(this);
         }
 
         @Override
@@ -246,47 +292,44 @@ public class ItemBridge extends Block{
 
         private void drawInput(Tile other){
             if(!linkValid(tile, other, false)) return;
-            boolean linked = other.pos() == link;
+            Building previewTarget = control != null && control.input != null
+                ? control.input.config.getPressReleasePreviewTarget(this)
+                : null;
+            if(previewTarget != null && previewTarget.tile == other) return;
 
-            Tmp.v2.trns(tile.angleTo(other), 2f);
-            float tx = tile.drawx(), ty = tile.drawy();
-            float ox = other.drawx(), oy = other.drawy();
-            float alpha = Math.abs((linked ? 100 : 0)-(Time.time * 2f) % 100f) / 100f;
-            float x = Mathf.lerp(ox, tx, alpha);
-            float y = Mathf.lerp(oy, ty, alpha);
+            boolean outgoing = other.pos() == link;
+            boolean configuringSelf = control != null && control.input != null
+                && control.input.config.isShown() && control.input.config.getSelected() == this;
+            Color color = outgoing ? Pal.place : Pal.accent;
 
-            Tile otherLink = linked ? other : tile;
-            int rel = (linked ? tile : other).absoluteRelativeTo(otherLink.x, otherLink.y);
+            float sx = outgoing ? tile.drawx() : other.drawx();
+            float sy = outgoing ? tile.drawy() : other.drawy();
+            float ex = outgoing ? other.drawx() : tile.drawx();
+            float ey = outgoing ? other.drawy() : tile.drawy();
 
-            //draw "background"
-            Draw.color(Pal.gray);
-            Lines.stroke(2.5f);
-            Lines.square(ox, oy, 2f, 45f);
-            Lines.stroke(2.5f);
-            Lines.line(tx + Tmp.v2.x, ty + Tmp.v2.y, ox - Tmp.v2.x, oy - Tmp.v2.y);
-
-            float color = (linked ? Pal.place : Pal.accent).toFloatBits();
-
-            //draw foreground colors
-            Draw.color(color);
-            Lines.stroke(1f);
-            Lines.line(tx + Tmp.v2.x, ty + Tmp.v2.y, ox - Tmp.v2.x, oy - Tmp.v2.y);
-
-            Lines.square(ox, oy, 2f, 45f);
-            Draw.mixcol(color);
-            Draw.color();
-            Draw.rect(arrowRegion, x, y, rel * 90);
-            Draw.mixcol();
+            if(!(configuringSelf && outgoing)){
+                Drawf.selected(other, color);
+            }
+            Drawf.flowingDashLine(color, sx, sy, ex, ey, 2.5f, 2.5f, 3.0f, 4.2f, 10f, 0f);
         }
 
         @Override
         public void drawConfigure(){
             Drawf.select(x, y, tile.block().size * tilesize / 2f + 2f, Pal.accent);
 
+            Building previewTarget = control != null && control.input != null
+                ? control.input.config.getPressReleasePreviewTarget(this)
+                : null;
+
+            if(world.buildWorld(arc.Core.input.mouseWorldX(), arc.Core.input.mouseWorldY()) != this){
+                drawSelect();
+            }
+
             for(int i = 1; i <= range; i++){
                 for(int j = 0; j < 4; j++){
                     Tile other = tile.nearby(Geometry.d4[j].x * i, Geometry.d4[j].y * i);
                     if(linkValid(tile, other)){
+                        if(previewTarget != null && previewTarget.tile == other) continue;
                         boolean linked = other.pos() == link;
 
                         Drawf.select(other.drawx(), other.drawy(),

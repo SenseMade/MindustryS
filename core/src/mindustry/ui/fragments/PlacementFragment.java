@@ -803,9 +803,14 @@ public class PlacementFragment{
         return false;
     }
 
+    public boolean isPlacementRoot(@Nullable Element element){
+        return element != null && element == toggler;
+    }
+
     public void build(Group parent){
         parent.fill(full -> {
             toggler = full;
+            full.name = "placement";
             full.bottom().right().visible(() -> ui.hudfrag.shown());
 
             full.table(frame -> {

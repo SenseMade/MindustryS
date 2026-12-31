@@ -64,7 +64,7 @@ public final class WatchersPanel{
         };
         bottomBar.left().margin(4f, 8f, 4f, 10f);
 
-        Table addBtn = WatcherRuleDialog.createChamferButton("+ Watcher", Pal.accent, null, () -> {
+        Table addBtn = WatcherRuleDialog.createChamferButton(arc.Core.bundle.get("sidebar.watchers.add", "+ Watcher"), Pal.accent, null, () -> {
             new WatcherRuleDialog(alerts.rules, alerts, null, () -> {
                 invalidate();
                 onRulesMutated.run();
@@ -72,13 +72,14 @@ public final class WatchersPanel{
         });
         bottomBar.add(addBtn).height(26f).padRight(5f).left();
 
-        Table grpBtn = WatcherRuleDialog.createChamferButton("+ Group", Color.lightGray, null, this::showCreateGroupDialog);
+        Table grpBtn = WatcherRuleDialog.createChamferButton(arc.Core.bundle.get("sidebar.watchers.addgroup", "+ Group"), Color.lightGray, null, this::showCreateGroupDialog);
         bottomBar.add(grpBtn).height(26f).left();
 
         bottomBar.label(() -> {
             int armed = alerts.rules.enabledCount();
             int active = alerts.rules.triggeredCount();
-            return "[lightgray]" + armed + " armed" + (active > 0 ? " \u00B7 [accent]" + active + " active[]" : "[]");
+            return "[lightgray]" + arc.Core.bundle.format("sidebar.watchers.armed", armed)
+                + (active > 0 ? " \u00B7 [accent]" + arc.Core.bundle.format("sidebar.watchers.active", active) + "[]" : "[]");
         }).style(Styles.smallLabel).right().growX().get().setAlignment(Align.right);
 
         page.add(bottomBar).width(SidebarTheme.DRAWER_WIDTH).height(36f).left();
@@ -88,6 +89,13 @@ public final class WatchersPanel{
     public void invalidate(){
         lastRulesVersion = -1;
         lastTriggerHash = -1;
+    }
+
+    public void snapVisualScroll(){
+        if(scrollPane != null){
+            scrollPane.layout();
+            scrollPane.updateVisualScroll();
+        }
     }
 
     private int computeTriggerHash(){
@@ -136,7 +144,7 @@ public final class WatchersPanel{
 
             if(!group.collapsed){
                 if(members.isEmpty()){
-                    listTable.add("[gray]No watchers in this group yet.[]", Styles.smallLabel).left().padLeft(10f).padBottom(4f).row();
+                    listTable.add("[gray]" + arc.Core.bundle.get("sidebar.watchers.group.empty", "No watchers in this group yet.") + "[]", Styles.smallLabel).left().padLeft(10f).padBottom(4f).row();
                 }else{
                     for(int i = 0; i < members.size; i++){
                         WatcherRules.WatcherRule r = members.get(i);
@@ -150,6 +158,7 @@ public final class WatchersPanel{
         if(scrollPane != null && prevScrollY > 0.5f){
             scrollPane.layout();
             scrollPane.setScrollYForce(prevScrollY);
+            scrollPane.updateVisualScroll();
         }
     }
 
@@ -210,7 +219,7 @@ public final class WatchersPanel{
         String arrow = group.collapsed ? "\u25B8" : "\u25BE";
         String titleColor = !group.enabled ? "[gray]" : (isBuiltin || isSystem ? "[lightgray]" : "[accent]");
         String countText = totalCount > 0 ? (" [gray](" + armedCount + "/" + totalCount + ")[]") : " [gray](0)[]";
-        Label titleLbl = header.add(titleColor + arrow + " " + group.name + "[]" + countText, Styles.smallOutlineLabel)
+        Label titleLbl = header.add(titleColor + arrow + " " + group.localizedName() + "[]" + countText, Styles.smallOutlineLabel)
             .left().ellipsis(true).growX().minWidth(0f).get();
         titleLbl.touchable = Touchable.disabled;
 
@@ -225,7 +234,7 @@ public final class WatchersPanel{
             ImageButton renameBtn = new ImageButton(editStyle);
             renameBtn.resizeImage(13f);
             renameBtn.clicked(() -> showRenameGroupDialog(group));
-            renameBtn.addListener(new Tooltip(t -> t.label(() -> "Rename group").style(Styles.outlineLabel)));
+            renameBtn.addListener(new Tooltip(t -> t.label(() -> arc.Core.bundle.get("sidebar.watchers.group.rename", "Rename group")).style(Styles.outlineLabel)));
             actionBtnRefs[0] = renameBtn;
             header.add(renameBtn).size(20f).padLeft(3f);
 
@@ -236,24 +245,28 @@ public final class WatchersPanel{
             delBtn.resizeImage(13f);
             delBtn.clicked(() -> {
                 if(ui != null){
-                    ui.showConfirm("Delete Group", "Delete group \"" + group.name + "\"? Watchers inside will move to Custom.", () -> {
-                        alerts.rules.deleteCustomGroup(group.id, alerts);
-                        invalidate();
-                        onRulesMutated.run();
-                    });
+                    ui.showConfirm(
+                        arc.Core.bundle.get("sidebar.watchers.group.delete", "Delete Group"),
+                        arc.Core.bundle.format("sidebar.watchers.group.deleteconfirm", group.localizedName()),
+                        () -> {
+                            alerts.rules.deleteCustomGroup(group.id, alerts);
+                            invalidate();
+                            onRulesMutated.run();
+                        }
+                    );
                 }else{
                     alerts.rules.deleteCustomGroup(group.id, alerts);
                     invalidate();
                     onRulesMutated.run();
                 }
             });
-            delBtn.addListener(new Tooltip(t -> t.label(() -> "Delete group").style(Styles.outlineLabel)));
+            delBtn.addListener(new Tooltip(t -> t.label(() -> arc.Core.bundle.get("sidebar.watchers.group.delete", "Delete group")).style(Styles.outlineLabel)));
             actionBtnRefs[1] = delBtn;
             header.add(delBtn).size(20f).padLeft(2f);
         }
 
         Table groupSwitch = WatcherRuleDialog.createChamferButton(
-            () -> group.enabled ? "ON" : "OFF",
+            () -> group.enabled ? arc.Core.bundle.get("sidebar.watchers.on", "ON") : arc.Core.bundle.get("sidebar.watchers.off", "OFF"),
             SidebarTheme.ON_GREEN_COLOR,
             () -> group.enabled,
             () -> {
@@ -264,8 +277,8 @@ public final class WatchersPanel{
         );
         groupSwitch.addListener(new Tooltip(t -> t.label(() ->
             group.enabled
-                ? "Mute entire \"" + group.name + "\" group (preserves individual switches)"
-                : "Re-enable \"" + group.name + "\" group"
+                ? arc.Core.bundle.format("sidebar.watchers.group.mute", group.localizedName())
+                : arc.Core.bundle.format("sidebar.watchers.group.unmute", group.localizedName())
         ).style(Styles.outlineLabel)));
         switchRef[0] = groupSwitch;
         header.add(groupSwitch).height(21f).minWidth(40f).padLeft(6f).right();
@@ -337,15 +350,19 @@ public final class WatchersPanel{
 
         Table textCol = new Table();
         textCol.left();
-        String baseName = rule.name == null || rule.name.isEmpty() ? rule.triggerType.label : rule.name;
+        String baseName = rule.localizedDisplayName();
         boolean overridden = !systemOnly && rule.enabled != rule.defaultEnabled;
-        String overrideTag = overridden ? (" [lightgray](def " + (rule.defaultEnabled ? "ON" : "OFF") + ")[]") : "";
-        String mutedTag = (!groupEnabled && rule.enabled) ? " [gray](muted)[]" : "";
+        String onText = arc.Core.bundle.get("sidebar.watchers.on", "ON");
+        String offText = arc.Core.bundle.get("sidebar.watchers.off", "OFF");
+        String overrideTag = overridden ? (" [lightgray](" + arc.Core.bundle.format("sidebar.watchers.def", rule.defaultEnabled ? onText : offText) + ")[]") : "";
+        String mutedTag = (!groupEnabled && rule.enabled) ? (" [gray](" + arc.Core.bundle.get("sidebar.watchers.muted", "muted") + ")[]") : "";
         String nameLabel = (effectiveOn ? "" : "[gray]") + baseName
-            + (rule.sessionOnly ? " [lightgray](session)[]" : "")
+            + (rule.sessionOnly ? (" [lightgray](" + arc.Core.bundle.get("sidebar.watchers.session", "session") + ")[]") : "")
             + overrideTag
             + mutedTag
-            + (effectiveOn && isTracker ? " [#" + ruleCol + "]LIVE[]" : (isActive ? " [#" + ruleCol + "]ACTIVE[]" : ""));
+            + (effectiveOn && isTracker
+                ? " [#" + ruleCol + "]" + arc.Core.bundle.get("sidebar.watchers.live", "LIVE") + "[]"
+                : (isActive ? " [#" + ruleCol + "]" + arc.Core.bundle.get("sidebar.watchers.activebadge", "ACTIVE") + "[]" : ""));
         textCol.add(nameLabel, systemOnly ? Styles.smallLabel : Styles.smallOutlineLabel).left().ellipsis(true).growX().minWidth(0f).row();
         if(!systemOnly){
             textCol.add((effectiveOn ? "[lightgray]" : "[gray]") + rule.conditionSummaryText() + "[]", Styles.smallLabel)
@@ -355,7 +372,8 @@ public final class WatchersPanel{
 
         Color toggleAccent = overridden ? Pal.accent : (groupEnabled ? SidebarTheme.ON_GREEN_COLOR : Color.gray);
         Table toggleBtn = WatcherRuleDialog.createChamferButton(
-            () -> (rule.enabled ? "ON" : "OFF") + (!systemOnly && rule.enabled != rule.defaultEnabled ? "*" : ""),
+            () -> (rule.enabled ? arc.Core.bundle.get("sidebar.watchers.on", "ON") : arc.Core.bundle.get("sidebar.watchers.off", "OFF"))
+                + (!systemOnly && rule.enabled != rule.defaultEnabled ? "*" : ""),
             toggleAccent,
             () -> rule.enabled || (!systemOnly && rule.enabled != rule.defaultEnabled),
             () -> {
@@ -369,8 +387,8 @@ public final class WatchersPanel{
             }
         );
         toggleBtn.addListener(new Tooltip(t -> t.label(() -> systemOnly
-            ? "Toggle system watcher"
-            : ("This match only (Default: " + (rule.defaultEnabled ? "ON" : "OFF") + ")")
+            ? arc.Core.bundle.get("sidebar.watchers.togglesystem", "Toggle system watcher")
+            : arc.Core.bundle.format("sidebar.watchers.thismatchonly", rule.defaultEnabled ? onText : offText)
         ).style(Styles.outlineLabel)));
         btnRefs[0] = toggleBtn;
         card.add(toggleBtn).height(systemOnly ? 22f : 24f).minWidth(46f).padLeft(6f).right();
@@ -397,24 +415,32 @@ public final class WatchersPanel{
 
     private void showCreateGroupDialog(){
         if(ui == null) return;
-        ui.showTextInput("New Watcher Group", "Group name:", 24, "", false, text -> {
-            String trimmed = text != null ? text.trim() : "";
-            if(trimmed.isEmpty()) return;
-            alerts.rules.createCustomGroup(trimmed);
-            invalidate();
-            onRulesMutated.run();
-        });
+        ui.showTextInput(
+            arc.Core.bundle.get("sidebar.watchers.group.new", "New Watcher Group"),
+            arc.Core.bundle.get("sidebar.watchers.group.nameprompt", "Group name:"),
+            24, "", false, text -> {
+                String trimmed = text != null ? text.trim() : "";
+                if(trimmed.isEmpty()) return;
+                alerts.rules.createCustomGroup(trimmed);
+                invalidate();
+                onRulesMutated.run();
+            }
+        );
     }
 
     private void showRenameGroupDialog(WatcherGroup group){
         if(ui == null) return;
-        ui.showTextInput("Rename Group", "Group name:", 24, group.name, false, text -> {
-            String trimmed = text != null ? text.trim() : "";
-            if(trimmed.isEmpty()) return;
-            alerts.rules.renameCustomGroup(group.id, trimmed);
-            invalidate();
-            onRulesMutated.run();
-        });
+        ui.showTextInput(
+            arc.Core.bundle.get("sidebar.watchers.group.rename", "Rename Group"),
+            arc.Core.bundle.get("sidebar.watchers.group.nameprompt", "Group name:"),
+            24, group.name, false, text -> {
+                String trimmed = text != null ? text.trim() : "";
+                if(trimmed.isEmpty()) return;
+                alerts.rules.renameCustomGroup(group.id, trimmed);
+                invalidate();
+                onRulesMutated.run();
+            }
+        );
     }
 
     public static Drawable resolveRuleFallbackIcon(WatcherRules.TriggerType tt){
@@ -423,8 +449,9 @@ public final class WatchersPanel{
             case unitCount -> Icon.units;
             case builtinPowerDeficit, powerBatteryPct, powerNetRate, powerSatisfactionPct -> Icon.power;
             case builtinCoreItemEmpty, coreItemAmount, coreItemRate -> Icon.box;
-            case builtinReactorExplosion, reactorDanger, mpDangerousReactor, builtinEffectDedupEmergency -> Icon.warning;
-            case builtinBlocksDestroyed, turretNoAmmo, mpMassDeconstruct -> Icon.defense;
+            case builtinReactorExplosion, reactorDanger, explosiveHazard, mpDangerousReactor, builtinEffectDedupEmergency -> Icon.warning;
+            case builtinBlocksDestroyed, blockLowHp, mpMassDeconstruct -> Icon.defense;
+            case mpMaliciousProcessor -> Icon.terminal;
             case builtinPlayerPing -> SidebarTheme.PING_DIAMOND_ICON;
             case builtinServerOverlayBlocked -> Icon.eyeOff;
             case chatKeyword -> Icon.chat;

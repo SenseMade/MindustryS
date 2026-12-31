@@ -45,7 +45,10 @@ public class OverflowGate extends Block{
         public void handleItem(Building source, Item item){
             Building target = getTileTarget(item, source, true);
 
-            if(target != null) target.handleItem(this, item);
+            if(target != null){
+                if(items != null) items.handleFlow(item, 1);
+                target.handleItem(this, item);
+            }
         }
 
         public @Nullable Building getTileTarget(Item item, Building src, boolean flip){

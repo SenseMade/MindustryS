@@ -302,6 +302,9 @@ public class WatcherSimulationTests{
             amtAlways.targetName = "copper,silicon";
             WatcherRule amtLow = addCustomRule(alerts, "sim.core.amt.low", TriggerType.coreItemAmount, CompareOp.lt, 100f, 150f);
             amtLow.targetName = "copper,silicon";
+            amtLow.matchAll = true; // explicitly test All (AND) semantics here
+            WatcherRule amtLowAny = addCustomRule(alerts, "sim.core.amt.low.any", TriggerType.coreItemAmount, CompareOp.lt, 100f, 150f);
+            amtLowAny.targetName = "copper,silicon"; // default matchAll = false -> Any (OR)
 
             WatcherRule rateRule = addCustomRule(alerts, "sim.core.rate.high", TriggerType.coreItemRate, CompareOp.gt, 50f, 10f);
             rateRule.targetName = "copper";
@@ -314,12 +317,14 @@ public class WatcherSimulationTests{
             assertNotNull(eAlways);
             assertEquals(2, eAlways.metricChips.size, "Multi-item ALWAYS watcher must emit 2 chips");
             assertFalse(amtLow.triggered);
+            assertFalse(amtLowAny.triggered);
             assertFalse(rateRule.triggered);
 
-            // Multi-item AND semantics: only copper < 100 while silicon = 200 -> must NOT trigger
+            // Only copper < 100 while silicon = 200 -> Any(OR) triggers, All(AND) does NOT trigger
             core.items.set(Items.copper, 50);
             alerts.rules.poll(0.25f, alerts);
-            assertFalse(amtLow.triggered);
+            assertTrue(amtLowAny.triggered, "Default multi-item Any(OR) must trigger when copper < 100");
+            assertFalse(amtLow.triggered, "Multi-item All(AND) must wait until all items < 100");
 
             // Both < 100 -> triggers; raise both to 120 (< relief 150) -> stays triggered; raise to 160 -> clears
             core.items.set(Items.silicon, 60);
@@ -336,11 +341,13 @@ public class WatcherSimulationTests{
             core.items.set(Items.silicon, 160);
             alerts.rules.poll(0.25f, alerts);
             assertFalse(amtLow.triggered);
+            assertFalse(amtLowAny.triggered);
             assertNull(findAlert(alerts, amtLow.id));
 
             // Disable all core-item rules, jump stock by +3000 while disabled, then re-enable rateRule -> must NOT spike!
             alerts.rules.setRuleEnabled(amtAlways, false, alerts);
             alerts.rules.setRuleEnabled(amtLow, false, alerts);
+            alerts.rules.setRuleEnabled(amtLowAny, false, alerts);
             alerts.rules.setRuleEnabled(rateRule, false, alerts);
             alerts.rules.poll(0.25f, alerts); // clears stale lastCoreItems baseline
 
@@ -467,80 +474,150 @@ public class WatcherSimulationTests{
     }
 
     @Test
-    void testReactorDangerPerReactorIsolationAndTurretNoAmmo(){
+    void testReactorDangerExplosiveHazardAndBlockLowHp(){
         try{
             setupFlatWorld(32, 32);
             Vars.world.tile(4, 4).setBlock(Blocks.coreShard, Team.sharded);
             SidebarAlerts alerts = createCleanAlerts();
 
-            WatcherRule reactorRule = addCustomRule(alerts, "sim.reactor", TriggerType.reactorDanger, CompareOp.lt, 20f, 35f);
-            reactorRule.secondaryValue = 40f;
-            reactorRule.secondaryRelief = 25f;
+            // 1. Reactor Danger: default OR mode, heat-only (cryo = 0 disabled), AND mode, logic-disabled cold reactor, and Erekir Flux Reactor
+            WatcherRule reactorOr = addCustomRule(alerts, "sim.reactor.or", TriggerType.reactorDanger, CompareOp.lt, 20f, 35f);
+            reactorOr.secondaryValue = 40f;
+            reactorOr.secondaryRelief = 25f;
+            reactorOr.matchAll = false;
 
-            WatcherRule turretAny = addCustomRule(alerts, "sim.turret.any", TriggerType.turretNoAmmo, CompareOp.gte, 2f, 0f);
-            WatcherRule turretDuo = addCustomRule(alerts, "sim.turret.duo", TriggerType.turretNoAmmo, CompareOp.gte, 1f, 0f);
-            turretDuo.targetName = "duo";
+            WatcherRule reactorHeatOnly = addCustomRule(alerts, "sim.reactor.heatonly", TriggerType.reactorDanger, CompareOp.lt, 0f, 0f);
+            reactorHeatOnly.secondaryValue = 40f;
+            reactorHeatOnly.secondaryRelief = 30f;
+            reactorHeatOnly.matchAll = false;
 
-            // 1. Place two Thorium Reactors:
-            //    Reactor A: fueled with thorium, 100% cryo, 10% heat (SAFE)
-            //    Reactor B: brand-new empty unfueled reactor, 0% cryo, 0% heat (SAFE — must NOT trigger or cross-mix!)
+            WatcherRule reactorAnd = addCustomRule(alerts, "sim.reactor.and", TriggerType.reactorDanger, CompareOp.lt, 20f, 30f);
+            reactorAnd.secondaryValue = 40f;
+            reactorAnd.secondaryRelief = 30f;
+            reactorAnd.matchAll = true;
+
             Vars.world.tile(10, 10).setBlock(Blocks.thoriumReactor, Team.sharded);
             Vars.world.tile(16, 10).setBlock(Blocks.thoriumReactor, Team.sharded);
+            Vars.world.tile(22, 10).setBlock(Blocks.thoriumReactor, Team.sharded);
             NuclearReactor.NuclearReactorBuild rA = (NuclearReactor.NuclearReactorBuild)Vars.world.build(10, 10);
             NuclearReactor.NuclearReactorBuild rB = (NuclearReactor.NuclearReactorBuild)Vars.world.build(16, 10);
+            NuclearReactor.NuclearReactorBuild rDisabled = (NuclearReactor.NuclearReactorBuild)Vars.world.build(22, 10);
             NuclearReactor nrBlock = (NuclearReactor)Blocks.thoriumReactor;
 
             rA.items.add(Items.thorium, 10);
             rA.liquids.add(Liquids.cryofluid, nrBlock.liquidCapacity);
-            rA.heat = 0.10f;
+            rA.heat = 0.05f;
             // rB remains empty (0 thorium, 0 cryo, 0 heat)
+            // rDisabled is logic-disabled with thorium + 0 cryo + 0 heat (SAFE!)
+            rDisabled.items.add(Items.thorium, 10);
+            rDisabled.enabled = false;
+            rDisabled.heat = 0f;
 
             alerts.rules.poll(0.25f, alerts);
-            assertFalse(reactorRule.triggered,
-                "Cold unfueled Reactor B must NOT false-trigger reactorDanger or cross-mix with safe Reactor A");
+            assertFalse(reactorOr.triggered, "Cold unfueled or logic-disabled reactors must NOT false-trigger reactorDanger");
+            assertFalse(reactorHeatOnly.triggered);
+            assertFalse(reactorAnd.triggered);
 
-            // 2. Drain Reactor A cryo to 10% (< 20% trigger) -> must trigger and point to Reactor A
+            // Drain Reactor A cryo to 0% with 5% heat -> OR triggers (cryo < 20%), but Heat-only (cryo=0 off) & AND (heat 5% <= 40%) MUST NOT trigger!
             rA.liquids.clear();
-            rA.liquids.add(Liquids.cryofluid, nrBlock.liquidCapacity * 0.10f);
+            rA.heat = 0.05f;
             alerts.rules.poll(0.25f, alerts);
-            assertTrue(reactorRule.triggered, "Fueled reactor with 10% cryo must trigger reactorDanger");
-            assertEquals(rA.x, reactorRule.lastWorldX, 1f);
+            assertTrue(reactorOr.triggered, "OR mode with Cryo < 20% triggers when cryo hits 0%");
+            assertFalse(reactorHeatOnly.triggered, "Heat-only rule (Cryo=0 disabled, Heat>40%) must NOT trigger at 5% heat");
+            assertFalse(reactorAnd.triggered, "AND rule (Cryo<20% AND Heat>40%) must NOT trigger at 5% heat");
 
-            // 3. Refill cryo to 25% (< relief 35%) -> hysteresis holds and updates lastDetail; refill to 50% -> clears
-            rA.liquids.add(Liquids.cryofluid, nrBlock.liquidCapacity * 0.15f);
+            // Raise Reactor A heat to 45% -> Heat-only & AND now BOTH trigger!
+            rA.heat = 0.45f;
             alerts.rules.poll(0.25f, alerts);
-            assertTrue(reactorRule.triggered);
-            assertTrue(reactorRule.lastDetail.contains("Cryo 25%"), "lastDetail must update live while active, got " + reactorRule.lastDetail);
+            assertTrue(reactorHeatOnly.triggered, "Heat-only rule must trigger at 45% > 40%");
+            assertTrue(reactorAnd.triggered, "AND rule must trigger when Cryo 0% < 20% AND Heat 45% > 40%");
+            assertEquals(rA.x, reactorHeatOnly.lastWorldX, 1f);
 
-            rA.liquids.add(Liquids.cryofluid, nrBlock.liquidCapacity * 0.40f);
+            // Cool down to 20% and refill cryo -> all 3 clear
+            rA.heat = 0.20f;
+            rA.liquids.add(Liquids.cryofluid, nrBlock.liquidCapacity);
             alerts.rules.poll(0.25f, alerts);
-            assertFalse(reactorRule.triggered, "Restoring cryo above relief must clear reactorDanger");
+            assertFalse(reactorOr.triggered);
+            assertFalse(reactorHeatOnly.triggered);
+            assertFalse(reactorAnd.triggered);
 
-            // 4. Turret No Ammo: 1 dry Duo + 1 dry Scatter -> both turretDuo (>=1) and turretAny (>=2) trigger
-            Vars.world.tile(10, 18).setBlock(Blocks.duo, Team.sharded);
-            Vars.world.tile(14, 18).setBlock(Blocks.scatter, Team.sharded);
-            ItemTurret.ItemTurretBuild duo = (ItemTurret.ItemTurretBuild)Vars.world.build(10, 18);
-            ItemTurret.ItemTurretBuild scatter = (ItemTurret.ItemTurretBuild)Vars.world.build(14, 18);
-
+            // Erekir Flux Reactor instability > 40% triggers heat-only reactor rule
+            Vars.world.tile(10, 16).setBlock(Blocks.fluxReactor, Team.sharded);
+            VariableReactor.VariableReactorBuild flux = (VariableReactor.VariableReactorBuild)Vars.world.build(10, 16);
+            flux.heat = 100f;
+            flux.instability = 0.55f;
             alerts.rules.poll(0.25f, alerts);
-            assertTrue(turretDuo.triggered, "1 dry Duo must trigger duo-filtered rule");
-            assertTrue(turretAny.triggered, "2 dry turrets must trigger Any-turret >= 2 rule");
-            assertEquals("2 without ammo", turretAny.lastDetail);
-
-            // Feed copper into Duo and tick buildings so canConsume() refreshes -> turretDuo clears, turretAny drops to 1
-            duo.handleStack(Items.copper, 10, null);
-            duo.update();
-            scatter.update();
+            assertTrue(reactorHeatOnly.triggered, "Flux Reactor instability 55% > 40% must trigger reactorDanger");
+            flux.instability = 0f;
+            flux.heat = 0f;
             alerts.rules.poll(0.25f, alerts);
-            assertFalse(turretDuo.triggered, "Feeding ammo to Duo must clear duo-filtered rule");
-            assertTrue(turretAny.triggered, "1 dry Scatter still > relief 0");
-            assertEquals("1 without ammo", turretAny.lastDetail, "turretNoAmmo lastDetail must update live");
+            assertFalse(reactorHeatOnly.triggered);
 
-            // Feed lead into Scatter -> turretAny drops to 0 -> clears
-            scatter.handleStack(Items.lead, 10, null);
-            scatter.update();
+            // 2. Explosive Hazard: Blast Compound in Combustion Generator + Oil/Slag liquid clash
+            WatcherRule hazardRule = addCustomRule(alerts, "sim.hazard", TriggerType.explosiveHazard, CompareOp.always, 0f, 0f);
+            hazardRule.flagA = true;
+            hazardRule.flagB = true;
+
+            Vars.world.tile(10, 22).setBlock(Blocks.combustionGenerator, Team.sharded);
+            Building combGen = Vars.world.build(10, 22);
             alerts.rules.poll(0.25f, alerts);
-            assertFalse(turretAny.triggered, "Feeding all turrets must clear turretNoAmmo");
+            assertFalse(hazardRule.triggered, "Empty combustion generator is safe");
+
+            combGen.items.add(Items.blastCompound, 2);
+            alerts.rules.poll(0.25f, alerts);
+            assertTrue(hazardRule.triggered, "Blast compound in Combustion Generator must trigger explosiveHazard");
+            combGen.items.clear();
+            alerts.rules.poll(0.25f, alerts);
+            assertFalse(hazardRule.triggered, "Clearing blast compound must clear explosiveHazard");
+
+            Vars.world.tile(14, 22).setBlock(Blocks.conduit, Team.sharded);
+            Vars.world.tile(15, 22).setBlock(Blocks.conduit, Team.sharded);
+            Building oilPipe = Vars.world.build(14, 22);
+            Building slagPipe = Vars.world.build(15, 22);
+            oilPipe.liquids.add(Liquids.oil, 5f);
+            slagPipe.liquids.add(Liquids.slag, 5f);
+            alerts.rules.poll(0.25f, alerts);
+            assertTrue(hazardRule.triggered, "Adjacent Oil + Slag conduits must trigger explosiveHazard liquid clash");
+            oilPipe.liquids.clear();
+            alerts.rules.poll(0.25f, alerts);
+            assertFalse(hazardRule.triggered);
+
+            // 3. Block Low HP: Liquid Tank dropping below 50% HP triggers, repairing above 65% clears
+            WatcherRule lowHpRule = addCustomRule(alerts, "sim.lowhp", TriggerType.blockLowHp, CompareOp.lt, 50f, 65f);
+            lowHpRule.targetName = WatcherRules.defaultVolatileBlockNames();
+
+            Vars.world.tile(20, 22).setBlock(Blocks.liquidTank, Team.sharded);
+            Building tank = Vars.world.build(20, 22);
+            alerts.rules.poll(0.25f, alerts);
+            assertFalse(lowHpRule.triggered, "Full-HP tank must not trigger blockLowHp");
+
+            tank.health = tank.maxHealth * 0.40f;
+            alerts.rules.poll(0.25f, alerts);
+            assertTrue(lowHpRule.triggered, "Tank at 40% HP < 50% must trigger blockLowHp");
+
+            tank.health = tank.maxHealth * 0.70f;
+            alerts.rules.poll(0.25f, alerts);
+            assertFalse(lowHpRule.triggered, "Repairing tank above 65% relief must clear blockLowHp");
+
+            // 4. Multi-item / Multi-unit Any(OR) vs All(AND) & clamped auto-relief
+            assertTrue(WatcherRules.evaluateFloatsHysteresis(false, new float[]{0f, 600f}, CompareOp.lt, 500f, 575f, false),
+                "Any(OR) multi-item must trigger when Silicon hits 0 even if Graphite is 600");
+            assertFalse(WatcherRules.evaluateFloatsHysteresis(false, new float[]{0f, 600f}, CompareOp.lt, 500f, 575f, true),
+                "All(AND) multi-item requires all selected items below threshold");
+            assertTrue(WatcherRules.evaluateUnitsHysteresis(false, new int[]{0, 0, 1}, CompareOp.gt, 0f, 0f, false),
+                "Any(OR) multi-unit must trigger when any selected unit > 0");
+            assertEquals(0f, WatcherRules.suggestReliefValue(TriggerType.unitCount, CompareOp.gt, 0f), 1e-4f,
+                "Auto-relief for non-negative unitCount > 0 must clamp to 0 so it can clear");
+            assertEquals(100f, WatcherRules.suggestReliefValue(TriggerType.powerBatteryPct, CompareOp.lt, 95f), 1e-4f,
+                "Auto-relief for percentage < 95% must clamp to 100% so it can clear");
+
+            // 5. Wave Timer must not fire when waveTimer rule is disabled
+            WatcherRule waveRule = addCustomRule(alerts, "sim.wavetimer.off", TriggerType.waveTimer, CompareOp.lte, 15f, 25f);
+            Vars.state.rules.waves = true;
+            Vars.state.rules.waveTimer = false;
+            Vars.state.wavetime = 0f;
+            alerts.rules.poll(0.25f, alerts);
+            assertFalse(waveRule.triggered, "waveTimer watcher must not trigger when state.rules.waveTimer is false");
         }finally{
             Vars.logic.reset();
         }
@@ -573,7 +650,14 @@ public class WatcherSimulationTests{
             watchedRule.targetName = "Griefer";
             WatcherRule massDeconRule = addCustomRule(alerts, "sim.mp.decon", TriggerType.mpMassDeconstruct, CompareOp.gte, 3f, 0f);
             massDeconRule.secondaryValue = 10f;
-            WatcherRule dangReactorRule = addCustomRule(alerts, "sim.mp.reactor", TriggerType.mpDangerousReactor, CompareOp.always, 0f, 0f);
+            WatcherRule dangReactorRule = addCustomRule(alerts, "sim.mp.reactor", TriggerType.mpDangerousReactor, CompareOp.always, 16f, 0f);
+            dangReactorRule.flagA = true;
+            dangReactorRule.flagB = true;
+            dangReactorRule.flagC = true;
+            WatcherRule malProcRule = addCustomRule(alerts, "sim.mp.proc", TriggerType.mpMaliciousProcessor, CompareOp.always, 0f, 0f);
+            malProcRule.flagA = true;
+            malProcRule.flagB = true;
+            malProcRule.flagC = false;
             WatcherRule tamperRule = addCustomRule(alerts, "sim.mp.tamper", TriggerType.mpSuspiciousTamper, CompareOp.gte, 1f, 0f);
             tamperRule.secondaryValue = 15f;
 
@@ -581,11 +665,33 @@ public class WatcherSimulationTests{
             griefer.name = "Griefer";
             griefer.team(Team.sharded);
 
-            // Watched player + Dangerous reactor (placing Thorium Reactor without nearby cryo)
+            // Watched player + Dangerous Build (Thorium Reactor without cryo, Volatile Tank near core, Blast deposited into Combustion Gen)
             Vars.world.tile(15, 15).setBlock(Blocks.thoriumReactor, Team.sharded);
             alerts.rules.onPlayerBlockAction(alerts, griefer, Team.sharded, Vars.world.tile(15, 15), Blocks.thoriumReactor, 0, false);
             assertEquals(1, watchedRule.fireCount, "Watched player action must fire");
             assertEquals(1, dangReactorRule.fireCount, "Unprotected Thorium Reactor placement must fire mpDangerousReactor");
+
+            Vars.world.tile(8, 4).setBlock(Blocks.liquidTank, Team.sharded);
+            alerts.rules.onPlayerBlockAction(alerts, griefer, Team.sharded, Vars.world.tile(8, 4), Blocks.liquidTank, 0, false);
+            assertEquals(2, dangReactorRule.fireCount, "Volatile tank placed near core must fire mpDangerousReactor");
+
+            Vars.world.tile(20, 15).setBlock(Blocks.combustionGenerator, Team.sharded);
+            alerts.rules.onPlayerDepositAction(alerts, griefer, Vars.world.build(20, 15), Items.blastCompound);
+            assertEquals(3, dangReactorRule.fireCount, "Depositing Blast Compound into Combustion Generator must fire mpDangerousReactor");
+
+            // Malicious Processor: direct self-replication, aliased worm, logic-built reactor, optional deconstruct, benign code
+            assertNotNull(WatcherRules.analyzeProcessorCode("ubind @poly\nucontrol build 10 10 @micro-processor 0 @this", null, true, true, false));
+            assertNotNull(WatcherRules.analyzeProcessorCode("set a @this\nset b @micro-processor\nucontrol build 10 10 b 0 a", null, true, true, false));
+            assertNotNull(WatcherRules.analyzeProcessorCode("ubind @poly\nucontrol build 10 10 @thorium-reactor 0 0", null, true, true, false));
+            assertNull(WatcherRules.analyzeProcessorCode("ubind @poly\nucontrol deconstruct 10 10 0 0 0", null, true, true, false));
+            assertNotNull(WatcherRules.analyzeProcessorCode("ubind @poly\nucontrol deconstruct 10 10 0 0 0", null, true, true, true));
+            assertNull(WatcherRules.analyzeProcessorCode("ubind @flare\nucontrol move 10 10 0 0 0", null, true, true, true));
+
+            Vars.world.tile(12, 12).setBlock(Blocks.microProcessor, Team.sharded);
+            var proc = (mindustry.world.blocks.logic.LogicBlock.LogicBuild)Vars.world.build(12, 12);
+            proc.updateCode("ubind @poly\nucontrol build 12 13 @micro-processor 0 @this");
+            alerts.rules.onPlayerProcessorAction(alerts, griefer, Team.sharded, proc);
+            assertEquals(1, malProcRule.fireCount, "Self-replicating processor must fire mpMaliciousProcessor");
 
             // Mass deconstruct (3 allied blocks broken by griefer)
             for(int i = 0; i < 3; i++){
@@ -628,8 +734,32 @@ public class WatcherSimulationTests{
             alerts.recordReactorExplosion(Blocks.thoriumReactor, 80f, 80f, true);
             assertNotNull(findAlertByKind(alerts, SidebarAlerts.AlertKind.reactorExplosion));
 
-            alerts.recordBlockDestroyed(Blocks.duo, 96f, 96f);
-            assertNotNull(findAlertByKind(alerts, SidebarAlerts.AlertKind.blocksDestroyed));
+            // Blocks Destroyed default > 10 threshold: 1..10 silent, 11th promotes with best block icon/title, 12th merges
+            WatcherRule bdRule = alerts.rules.getBuiltIn(SidebarAlerts.AlertKind.blocksDestroyed);
+            assertNotNull(bdRule);
+            assertEquals(10f, bdRule.triggerValue, 0.01f, "Blocks Destroyed default threshold must be > 10");
+            for(int i = 0; i < 10; i++){
+                alerts.recordBlockDestroyed(i == 5 ? Blocks.duo : Blocks.conveyor, 96f + i * 2f, 96f);
+            }
+            assertNull(findAlertByKind(alerts, SidebarAlerts.AlertKind.blocksDestroyed),
+                "10 destroyed blocks must NOT fire when threshold is > 10");
+            alerts.recordBlockDestroyed(Blocks.conveyor, 98f, 96f);
+            SidebarAlerts.AlertEntry bdAlert = findAlertByKind(alerts, SidebarAlerts.AlertKind.blocksDestroyed);
+            assertNotNull(bdAlert, "11th destroyed block (> 10) must emit blocksDestroyed alert");
+            assertEquals(11, bdAlert.count);
+            assertEquals(Blocks.duo.localizedName, bdAlert.title, "Promoted cluster must preserve highest-value block title");
+            alerts.recordBlockDestroyed(Blocks.conveyor, 100f, 96f);
+            assertEquals(12, bdAlert.count, "12th destroyed block nearby must merge into active alert");
+
+            // Legacy JSON migration: old saved triggerValue=500 without blocksDestroyedThresholdV2 migrates to 10, explicit saved value preserved
+            WatcherRules migrator = new WatcherRules();
+            migrator.load();
+            migrator.loadFromJson("[{\"id\":\"builtin.blocksDestroyed\",\"builtIn\":true,\"triggerType\":\"builtinBlocksDestroyed\",\"triggerValue\":500}]");
+            assertEquals(10f, migrator.getBuiltIn(SidebarAlerts.AlertKind.blocksDestroyed).triggerValue, 0.01f,
+                "Legacy saved builtin.blocksDestroyed without V2 flag must migrate from 500 to 10");
+            migrator.loadFromJson("[{\"id\":\"builtin.blocksDestroyed\",\"builtIn\":true,\"triggerType\":\"builtinBlocksDestroyed\",\"triggerValue\":25,\"blocksDestroyedThresholdV2\":true}]");
+            assertEquals(25f, migrator.getBuiltIn(SidebarAlerts.AlertKind.blocksDestroyed).triggerValue, 0.01f,
+                "Explicit V2 saved builtin.blocksDestroyed threshold must be preserved");
 
             alerts.recordPlayerPing("Alice", 64f, 64f, "help");
             assertNotNull(findAlertByKind(alerts, SidebarAlerts.AlertKind.playerPing));
@@ -649,7 +779,7 @@ public class WatcherSimulationTests{
 
             // 4. Verify every TriggerType enum constant is accounted for in our simulation coverage
             java.util.EnumSet<TriggerType> covered = java.util.EnumSet.allOf(TriggerType.class);
-            assertEquals(23, covered.size(), "Update WatcherSimulationTests whenever a new TriggerType is added");
+            assertEquals(25, covered.size(), "Update WatcherSimulationTests whenever a new TriggerType is added");
         }finally{
             Effect.resetDedup();
             MultiCoreConfig.effectDedup = prevDedup;

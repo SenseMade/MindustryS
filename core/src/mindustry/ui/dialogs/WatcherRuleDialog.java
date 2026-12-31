@@ -49,15 +49,19 @@ public class WatcherRuleDialog extends BaseDialog{
             this.defaultType = defaultType;
         }
 
+        String localizedLabel(){
+            return Core.bundle != null ? Core.bundle.get("watcher.dialog.group." + name(), label) : label;
+        }
+
         static TriggerGroup of(TriggerType tt){
             return switch(tt){
                 case coreItemAmount, coreItemRate -> coreItem;
                 case powerBatteryPct, powerNetRate, powerSatisfactionPct -> power;
                 case unitCount -> units;
                 case waveReached, waveTimer -> wave;
-                case reactorDanger, turretNoAmmo -> danger;
+                case reactorDanger, explosiveHazard, blockLowHp -> danger;
                 case chatKeyword -> chat;
-                case mpMassDeconstruct, mpDangerousReactor, mpWatchedPlayer, mpSuspiciousTamper -> mpGuard;
+                case mpMassDeconstruct, mpDangerousReactor, mpMaliciousProcessor, mpWatchedPlayer, mpSuspiciousTamper -> mpGuard;
                 default -> coreItem;
             };
         }
@@ -241,8 +245,12 @@ public class WatcherRuleDialog extends BaseDialog{
         this(store, null, existing, onChanged);
     }
 
+    private static String tr(String key, String fallback){
+        return Core.bundle != null ? Core.bundle.get(key, fallback) : fallback;
+    }
+
     public WatcherRuleDialog(WatcherRules store, @Nullable SidebarAlerts alerts, @Nullable WatcherRule existing, @Nullable Runnable onChanged){
-        super(existing == null ? "New Watcher" : (existing.builtIn ? "Edit Built-in Watcher" : "Edit Watcher"));
+        super(existing == null ? "@watcher.dialog.new" : (existing.builtIn ? "@watcher.dialog.editbuiltin" : "@watcher.dialog.edit"));
         this.store = store;
         this.alerts = alerts;
         this.isNew = existing == null;
@@ -271,7 +279,7 @@ public class WatcherRuleDialog extends BaseDialog{
             return;
         }
         if(ui != null){
-            ui.showConfirm("Unsaved Changes", "Discard unsaved changes to this watcher?", this::hide);
+            ui.showConfirm(tr("watcher.dialog.unsaved.title", "Unsaved Changes"), tr("watcher.dialog.unsaved.msg", "Discard unsaved changes to this watcher?"), this::hide);
         }else{
             hide();
         }
@@ -294,39 +302,39 @@ public class WatcherRuleDialog extends BaseDialog{
 
         // Card 0: Quick Presets (new custom watchers only)
         if(isNew){
-            Table presetCard = createSectionCard("Quick Presets", w);
+            Table presetCard = createSectionCard("@watcher.dialog.presets", w);
             if(w < 740f){
                 Table pRow1 = new Table();
                 pRow1.left();
-                addPresetBtn(pRow1, "Thorium Meltdown", "reactor", Pal.remove);
-                addPresetBtn(pRow1, "Low Silicon", "silicon", Pal.accent);
-                addPresetBtn(pRow1, "Pre-Wave Snapshot", "wave", Color.sky);
+                addPresetBtn(pRow1, tr("watcher.preset.reactor", "Thorium Meltdown"), "reactor", Pal.remove);
+                addPresetBtn(pRow1, tr("watcher.preset.silicon", "Low Silicon"), "silicon", Pal.accent);
+                addPresetBtn(pRow1, tr("watcher.preset.wave", "Pre-Wave Snapshot"), "wave", Color.sky);
                 Table pRow2 = new Table();
                 pRow2.left();
-                addPresetBtn(pRow2, "Chat Mention", "mention", new Color(0.65f, 0.85f, 1f, 1f));
-                addPresetBtn(pRow2, "Griefer Watch", "griefer", Pal.remove);
+                addPresetBtn(pRow2, tr("watcher.preset.mention", "Chat Mention"), "mention", new Color(0.65f, 0.85f, 1f, 1f));
+                addPresetBtn(pRow2, tr("watcher.preset.griefer", "Griefer Watch"), "griefer", Pal.remove);
                 presetCard.add(pRow1).left().padBottom(5f).row();
                 presetCard.add(pRow2).left();
             }else{
                 Table pRow = new Table();
                 pRow.left();
-                addPresetBtn(pRow, "Thorium Meltdown", "reactor", Pal.remove);
-                addPresetBtn(pRow, "Low Silicon", "silicon", Pal.accent);
-                addPresetBtn(pRow, "Pre-Wave Snapshot", "wave", Color.sky);
-                addPresetBtn(pRow, "Chat Mention", "mention", new Color(0.65f, 0.85f, 1f, 1f));
-                addPresetBtn(pRow, "Griefer Watch", "griefer", Pal.remove);
+                addPresetBtn(pRow, tr("watcher.preset.reactor", "Thorium Meltdown"), "reactor", Pal.remove);
+                addPresetBtn(pRow, tr("watcher.preset.silicon", "Low Silicon"), "silicon", Pal.accent);
+                addPresetBtn(pRow, tr("watcher.preset.wave", "Pre-Wave Snapshot"), "wave", Color.sky);
+                addPresetBtn(pRow, tr("watcher.preset.mention", "Chat Mention"), "mention", new Color(0.65f, 0.85f, 1f, 1f));
+                addPresetBtn(pRow, tr("watcher.preset.griefer", "Griefer Watch"), "griefer", Pal.remove);
                 presetCard.add(pRow).left();
             }
             body.add(presetCard).width(w).left().padBottom(10f).row();
         }
 
         // Card 1: General (no duplicate Enabled checkbox — controlled via ON/OFF in sidebar)
-        Table generalCard = createSectionCard("General", w);
+        Table generalCard = createSectionCard("@watcher.dialog.general", w);
         Table nameRow = new Table();
         nameRow.left();
-        nameRow.add("Name", Styles.smallLabel).color(Color.lightGray).width(62f).left();
-        nameField = new TextField(editing.name);
-        nameField.setMessageText("Watcher name...");
+        nameRow.add("@watcher.dialog.name", Styles.smallLabel).color(Color.lightGray).width(62f).left();
+        nameField = new TextField(editing.localizedDisplayName());
+        nameField.setMessageText(tr("watcher.dialog.namehint", "Watcher name..."));
         nameField.changed(() -> {
             editing.name = nameField.getText();
             userEditedName = true;
@@ -337,7 +345,7 @@ public class WatcherRuleDialog extends BaseDialog{
 
         Table scaleRow = new Table();
         scaleRow.left();
-        scaleRow.add("Scale", Styles.smallLabel).color(Color.lightGray).width(62f).left();
+        scaleRow.add("@watcher.dialog.scale", Styles.smallLabel).color(Color.lightGray).width(62f).left();
         int[] scaleChoices = {80, 90, 100, 115, 130, 140};
         for(int pct : scaleChoices){
             final int v = pct;
@@ -348,22 +356,22 @@ public class WatcherRuleDialog extends BaseDialog{
 
         Table defRow = new Table();
         defRow.left();
-        defRow.add("Default", Styles.smallLabel).color(Color.lightGray).width(62f).left();
+        defRow.add("@watcher.dialog.default", Styles.smallLabel).color(Color.lightGray).width(62f).left();
         Color onGreen = new Color(0.42f, 0.84f, 0.56f, 1f);
-        Table defOnBtn = createChamferButton("ON", onGreen, () -> editing.defaultEnabled, () -> editing.defaultEnabled = true);
-        Table defOffBtn = createChamferButton("OFF", Color.lightGray, () -> !editing.defaultEnabled, () -> editing.defaultEnabled = false);
-        defOnBtn.addListener(new Tooltip(t -> t.label(() -> "Start every match ON (card ON/OFF only overrides current match)").style(Styles.outlineLabel)));
-        defOffBtn.addListener(new Tooltip(t -> t.label(() -> "Start every match OFF (card ON/OFF only overrides current match)").style(Styles.outlineLabel)));
+        Table defOnBtn = createChamferButton(tr("sidebar.watchers.on", "ON"), onGreen, () -> editing.defaultEnabled, () -> editing.defaultEnabled = true);
+        Table defOffBtn = createChamferButton(tr("sidebar.watchers.off", "OFF"), Color.lightGray, () -> !editing.defaultEnabled, () -> editing.defaultEnabled = false);
+        defOnBtn.addListener(new Tooltip(t -> t.label(() -> tr("watcher.dialog.default.on.tip", "Start every match ON (card ON/OFF only overrides current match)")).style(Styles.outlineLabel)));
+        defOffBtn.addListener(new Tooltip(t -> t.label(() -> tr("watcher.dialog.default.off.tip", "Start every match OFF (card ON/OFF only overrides current match)")).style(Styles.outlineLabel)));
         defRow.add(defOnBtn).height(25f).minWidth(52f).padRight(5f);
         defRow.add(defOffBtn).height(25f).minWidth(52f).padRight(10f);
-        defRow.add("[lightgray](applies to new matches)[]", Styles.smallLabel).left();
+        defRow.add("[lightgray]" + tr("watcher.dialog.default.note", "(applies to new matches)") + "[]", Styles.smallLabel).left();
         generalCard.add(defRow).left().padBottom(editing.builtIn ? 2f : 8f).row();
 
         if(!editing.builtIn){
             store.ensureLoaded();
             Table groupRow = new Table();
             groupRow.left();
-            groupRow.add("Group", Styles.smallLabel).color(Color.lightGray).width(62f).left();
+            groupRow.add("@watcher.dialog.group", Styles.smallLabel).color(Color.lightGray).width(62f).left();
             Table groupChips = new Table();
             groupChips.left();
             int chipCol = 0;
@@ -372,7 +380,7 @@ public class WatcherRuleDialog extends BaseDialog{
                 if(g == null) continue;
                 if(WatcherGroup.ID_BUILTIN.equals(g.id) || WatcherGroup.ID_SYSTEM.equals(g.id)) continue;
                 final String gid = g.id;
-                groupChips.add(createChamferButton(g.name, Pal.accent, () -> gid.equals(editing.resolveGroupId()), () -> {
+                groupChips.add(createChamferButton(g.localizedName(), Pal.accent, () -> gid.equals(editing.resolveGroupId()), () -> {
                     editing.groupId = gid;
                 })).height(25f).padRight(5f).padBottom(3f);
                 if(++chipCol >= 5){
@@ -380,9 +388,9 @@ public class WatcherRuleDialog extends BaseDialog{
                     chipCol = 0;
                 }
             }
-            groupChips.add(createChamferButton("+ New", Color.lightGray, null, () -> {
+            groupChips.add(createChamferButton(tr("watcher.dialog.group.newbtn", "+ New"), Color.lightGray, null, () -> {
                 if(ui == null) return;
-                ui.showTextInput("New Watcher Group", "Group name:", 24, "", false, text -> {
+                ui.showTextInput(tr("sidebar.watchers.group.new", "New Watcher Group"), tr("sidebar.watchers.group.nameprompt", "Group name:"), 24, "", false, text -> {
                     String trimmed = text != null ? text.trim() : "";
                     if(trimmed.isEmpty()) return;
                     WatcherGroup created = store.createCustomGroup(trimmed);
@@ -395,17 +403,17 @@ public class WatcherRuleDialog extends BaseDialog{
 
             Table flagsRow = new Table();
             flagsRow.left();
-            CheckBox sessCb = flagsRow.check("Session Only", editing.sessionOnly, b -> editing.sessionOnly = b).left().padRight(24f).get();
-            sessCb.addListener(new Tooltip(t -> t.label(() -> "Removed automatically on world exit").style(Styles.outlineLabel)));
-            CheckBox oneCb = flagsRow.check("One-Shot", editing.oneShot, b -> editing.oneShot = b).left().get();
-            oneCb.addListener(new Tooltip(t -> t.label(() -> "Disables itself after firing once").style(Styles.outlineLabel)));
+            CheckBox sessCb = flagsRow.check("@watcher.dialog.sessiononly", editing.sessionOnly, b -> editing.sessionOnly = b).left().padRight(24f).get();
+            sessCb.addListener(new Tooltip(t -> t.label(() -> tr("watcher.dialog.sessiononly.tip", "Removed automatically on world exit")).style(Styles.outlineLabel)));
+            CheckBox oneCb = flagsRow.check("@watcher.dialog.oneshot", editing.oneShot, b -> editing.oneShot = b).left().get();
+            oneCb.addListener(new Tooltip(t -> t.label(() -> tr("watcher.dialog.oneshot.tip", "Disables itself after firing once")).style(Styles.outlineLabel)));
             generalCard.add(flagsRow).left();
         }
         body.add(generalCard).width(w).left().padBottom(10f).row();
 
         // Card 2: Trigger (IF) — omitted for built-ins without configurable threshold
-        if(!editing.builtIn || editing.triggerType == TriggerType.builtinPowerDeficit){
-            Table triggerCard = createSectionCard("Trigger  [lightgray](IF)[]", w);
+        if(!editing.builtIn || editing.triggerType == TriggerType.builtinPowerDeficit || editing.triggerType == TriggerType.builtinBlocksDestroyed){
+            Table triggerCard = createSectionCard(tr("watcher.dialog.trigger", "Trigger  [lightgray](IF)[]"), w);
 
             if(!editing.builtIn){
                 Table groupRow1 = new Table();
@@ -417,7 +425,7 @@ public class WatcherRuleDialog extends BaseDialog{
                     TriggerGroup g = groups[i];
                     Table targetRow = i < 4 ? groupRow1 : groupRow2;
                     Color acc = g == TriggerGroup.mpGuard || g == TriggerGroup.danger ? Pal.remove : Pal.accent;
-                    targetRow.add(createChamferButton(g.label, acc, () -> TriggerGroup.of(editing.triggerType) == g, () -> {
+                    targetRow.add(createChamferButton(g.localizedLabel(), acc, () -> TriggerGroup.of(editing.triggerType) == g, () -> {
                         if(TriggerGroup.of(editing.triggerType) == g) return;
                         editing.triggerType = g.defaultType;
                         userEditedRelief = false;
@@ -440,7 +448,7 @@ public class WatcherRuleDialog extends BaseDialog{
         }
 
         // Card 3: Actions (THEN) — chip bar + progressive sub-panels
-        actionsCardHost = createSectionCard("Actions  [lightgray](THEN)[]", w);
+        actionsCardHost = createSectionCard(tr("watcher.dialog.actions", "Actions  [lightgray](THEN)[]"), w);
         rebuildActionsCard(innerW);
         body.add(actionsCardHost).width(w).left().row();
 
@@ -465,7 +473,7 @@ public class WatcherRuleDialog extends BaseDialog{
 
         buttons.button("@cancel", Icon.cancel, this::attemptClose).size(160f, 52f);
         if(editing.builtIn){
-            buttons.button("Reset", Icon.refresh, () -> {
+            buttons.button("@iconstudio.reset", Icon.refresh, () -> {
                 WatcherRule def = WatcherRules.createBuiltInDefault(editing.triggerType);
                 if(def != null){
                     editing = def;
@@ -476,21 +484,21 @@ public class WatcherRuleDialog extends BaseDialog{
                 }
             }).size(150f, 52f);
         }else if(!isNew){
-            buttons.button("Delete", Icon.trash, () -> {
+            buttons.button("@watcher.dialog.delete", Icon.trash, () -> {
                 store.removeRule(editing.id, alerts);
                 if(onChanged != null) onChanged.run();
                 hide();
             }).size(150f, 52f);
         }
-        buttons.button("Test", Icon.play, () -> {
+        buttons.button("@watcher.dialog.test", Icon.play, () -> {
             syncFieldsToRule();
             store.testFireRule(editing, alerts);
             if(testFeedbackLabel != null){
-                testFeedbackLabel.setText("\u2713 Test notification fired");
+                testFeedbackLabel.setText(tr("watcher.dialog.testfired", "\u2713 Test notification fired"));
                 testFeedbackTimer = 2.0f;
             }
         }).size(140f, 52f);
-        buttons.button("Save", Icon.ok, () -> {
+        buttons.button("@save", Icon.ok, () -> {
             syncFieldsToRule();
             store.upsertRule(editing, alerts);
             if(onChanged != null) onChanged.run();
@@ -520,7 +528,7 @@ public class WatcherRuleDialog extends BaseDialog{
         if(isTracker){
             Table trackInfo = new Table();
             trackInfo.left();
-            trackInfo.add("[#6ee7b7]Live Tracker[]  [lightgray](always shown in live strip, no alarm actions)[]", Styles.smallLabel).left().padBottom(8f).row();
+            trackInfo.add(tr("watcher.dialog.livetracker", "[#6ee7b7]Live Tracker[]  [lightgray](always shown in live strip, no alarm actions)[]"), Styles.smallLabel).left().padBottom(8f).row();
             addNotifColorRow(trackInfo, 68f);
             actionsCardHost.add(trackInfo).left().padBottom(4f).row();
             return;
@@ -530,33 +538,33 @@ public class WatcherRuleDialog extends BaseDialog{
 
         Table chipRow = new Table();
         chipRow.left();
-        chipRow.add(createChamferButton("Notify", Pal.accent, () -> editing.actionNotify, () -> {
+        chipRow.add(createChamferButton(tr("watcher.action.notify", "Notify"), Pal.accent, () -> editing.actionNotify, () -> {
             editing.actionNotify = !editing.actionNotify;
             rebuildNotifySub(innerW);
         })).height(28f).padRight(6f);
-        chipRow.add(createChamferButton("Sound", Color.sky, () -> editing.actionSound, () -> {
+        chipRow.add(createChamferButton(tr("watcher.action.sound", "Sound"), Color.sky, () -> editing.actionSound, () -> {
             editing.actionSound = !editing.actionSound;
             rebuildSoundSub();
         })).height(28f).padRight(6f);
-        chipRow.add(createChamferButton("Flash", Color.lightGray, () -> editing.actionFlashTaskbar, () -> {
+        chipRow.add(createChamferButton(tr("watcher.action.flash", "Flash"), Color.lightGray, () -> editing.actionFlashTaskbar, () -> {
             editing.actionFlashTaskbar = !editing.actionFlashTaskbar;
         })).height(28f).padRight(6f);
         if(canLoc){
-            chipRow.add(createChamferButton("Auto-Pan", new Color(0.42f, 0.84f, 0.56f, 1f), () -> editing.actionAutoPan, () -> {
+            chipRow.add(createChamferButton(tr("watcher.action.autopan", "Auto-Pan"), new Color(0.42f, 0.84f, 0.56f, 1f), () -> editing.actionAutoPan, () -> {
                 editing.actionAutoPan = !editing.actionAutoPan;
             })).height(28f).padRight(6f);
         }
-        Table pauseBtn = createChamferButton("Pause", Pal.accent, () -> editing.actionAutoPause, () -> {
+        Table pauseBtn = createChamferButton(tr("watcher.action.pause", "Pause"), Pal.accent, () -> editing.actionAutoPause, () -> {
             editing.actionAutoPause = !editing.actionAutoPause;
         });
-        pauseBtn.addListener(new Tooltip(t -> t.label(() -> "Singleplayer / Host only (inactive as multiplayer guest)").style(Styles.outlineLabel)));
+        pauseBtn.addListener(new Tooltip(t -> t.label(() -> tr("watcher.action.sphost.tip", "Singleplayer / Host only (inactive as multiplayer guest)")).style(Styles.outlineLabel)));
         chipRow.add(pauseBtn).height(28f).padRight(6f);
-        Table snapBtn = createChamferButton("Snapshot", new Color(0.78f, 0.71f, 1f, 1f), () -> editing.actionSnapshot, () -> {
+        Table snapBtn = createChamferButton(tr("watcher.action.snapshot", "Snapshot"), new Color(0.78f, 0.71f, 1f, 1f), () -> editing.actionSnapshot, () -> {
             editing.actionSnapshot = !editing.actionSnapshot;
         });
-        snapBtn.addListener(new Tooltip(t -> t.label(() -> "Singleplayer / Host only (inactive as multiplayer guest)").style(Styles.outlineLabel)));
+        snapBtn.addListener(new Tooltip(t -> t.label(() -> tr("watcher.action.sphost.tip", "Singleplayer / Host only (inactive as multiplayer guest)")).style(Styles.outlineLabel)));
         chipRow.add(snapBtn).height(28f).padRight(6f);
-        chipRow.add(createChamferButton("Send Chat", Color.white, () -> editing.actionSendChat, () -> {
+        chipRow.add(createChamferButton(tr("watcher.action.sendchat", "Send Chat"), Color.white, () -> editing.actionSendChat, () -> {
             editing.actionSendChat = !editing.actionSendChat;
             if(editing.actionSendChat && (editing.chatMessage == null || editing.chatMessage.trim().isEmpty())){
                 editing.chatMessage = WatcherRule.DEFAULT_CHAT_TEMPLATE;
@@ -590,11 +598,11 @@ public class WatcherRuleDialog extends BaseDialog{
     private void addNotifColorRow(Table parent, float labelW){
         Table row = new Table();
         row.left();
-        row.add("Color", Styles.smallLabel).color(Color.lightGray).width(labelW).left();
+        row.add("@color", Styles.smallLabel).color(Color.lightGray).width(labelW).left();
 
         for(int i = 0; i < mindustry.ui.sidebar.SidebarTheme.NOTIF_PRESET_HEXES.length; i++){
             final String hex = mindustry.ui.sidebar.SidebarTheme.NOTIF_PRESET_HEXES[i];
-            final String name = mindustry.ui.sidebar.SidebarTheme.NOTIF_PRESET_NAMES[i];
+            final String name = mindustry.ui.sidebar.SidebarTheme.localizedPresetName(i);
             final Color swatch = Color.valueOf(hex);
             final boolean[] hov = {false};
             Table tile = new Table(){
@@ -665,7 +673,7 @@ public class WatcherRuleDialog extends BaseDialog{
         };
         swatchDot.touchable = Touchable.disabled;
         customBtn.add(swatchDot).size(12f).padRight(5f);
-        Label customLbl = customBtn.add("Custom", Styles.smallLabel).color(Color.white).get();
+        Label customLbl = customBtn.add("@watcher.dialog.customcolor", Styles.smallLabel).color(Color.white).get();
         customLbl.touchable = Touchable.disabled;
         customBtn.addListener(new InputListener(){
             @Override
@@ -688,7 +696,7 @@ public class WatcherRuleDialog extends BaseDialog{
                 });
             }
         });
-        customBtn.addListener(new Tooltip(t -> t.label(() -> "Pick any custom notification color").style(Styles.outlineLabel)));
+        customBtn.addListener(new Tooltip(t -> t.label(() -> tr("watcher.dialog.customcolor.tip", "Pick any custom notification color")).style(Styles.outlineLabel)));
         row.add(customBtn).height(26f).padLeft(3f);
 
         parent.add(row).left().padBottom(6f).row();
@@ -708,9 +716,9 @@ public class WatcherRuleDialog extends BaseDialog{
         if(editing.triggerType.supportsCombine()){
             Table combRow = new Table();
             combRow.left();
-            combRow.add("Combine", Styles.smallLabel).color(Color.lightGray).width(80f).left();
+            combRow.add("@watcher.dialog.combine", Styles.smallLabel).color(Color.lightGray).width(80f).left();
             for(CombineMode cm : CombineMode.values()){
-                combRow.add(createChamferButton(cm.label, Pal.accent, () -> editing.combineMode == cm, () -> {
+                combRow.add(createChamferButton(cm.localizedLabel(), Pal.accent, () -> editing.combineMode == cm, () -> {
                     editing.combineMode = cm;
                     if(cm == CombineMode.nearby && editing.combineParam <= 0f) editing.combineParam = 14f;
                     if(cm == CombineMode.withinTime && editing.combineParam <= 0f) editing.combineParam = 60f;
@@ -722,13 +730,15 @@ public class WatcherRuleDialog extends BaseDialog{
             if(editing.combineMode == CombineMode.nearby || editing.combineMode == CombineMode.withinTime){
                 Table paramRow = new Table();
                 paramRow.left().marginLeft(80f);
-                String label = editing.combineMode == CombineMode.nearby ? "Cluster radius (tiles):" : "Combine window (s):";
+                String label = editing.combineMode == CombineMode.nearby
+                    ? tr("watcher.dialog.combine.radius", "Cluster radius (tiles):")
+                    : tr("watcher.dialog.combine.window", "Combine window (s):");
                 paramRow.add(label, Styles.smallLabel).color(Color.lightGray).padRight(8f);
                 addNumField(paramRow, editing.combineParam, v -> editing.combineParam = Math.max(1f, v));
                 inner.add(paramRow).left().padBottom(4f).row();
             }
         }else{
-            inner.add("[lightgray]Updates one live alert row while active.[]", Styles.smallLabel).left().padBottom(2f).row();
+            inner.add("[lightgray]" + tr("watcher.dialog.combine.live", "Updates one live alert row while active.") + "[]", Styles.smallLabel).left().padBottom(2f).row();
         }
 
         notifySubBox.add(inner).left().padBottom(4f);
@@ -742,9 +752,9 @@ public class WatcherRuleDialog extends BaseDialog{
 
         Table sndRow = new Table();
         sndRow.left().marginTop(4f);
-        sndRow.add("Sound", Styles.smallLabel).color(Color.lightGray).width(80f).left();
+        sndRow.add("@watcher.action.sound", Styles.smallLabel).color(Color.lightGray).width(80f).left();
         for(SoundCue sc : SoundCue.values()){
-            sndRow.add(createChamferButton(sc.label, Color.sky, () -> editing.soundCue == sc, () -> {
+            sndRow.add(createChamferButton(sc.localizedLabel(), Color.sky, () -> editing.soundCue == sc, () -> {
                 editing.soundCue = sc;
                 var snd = sc.resolve();
                 if(snd != null) snd.play();
@@ -757,6 +767,7 @@ public class WatcherRuleDialog extends BaseDialog{
     private void rebuildChatSub(float innerW){
         if(chatSubBox == null) return;
         chatSubBox.clearChildren();
+        chatMsgField = null;
         if(!editing.actionSendChat) return;
 
         addHairline(chatSubBox, innerW);
@@ -765,7 +776,7 @@ public class WatcherRuleDialog extends BaseDialog{
 
         Table head = new Table();
         head.left();
-        head.check("Team Chat Only (/t)", editing.chatTeamOnly, b -> editing.chatTeamOnly = b).left().padRight(18f);
+        head.check("@watcher.dialog.teamchat", editing.chatTeamOnly, b -> editing.chatTeamOnly = b).left().padRight(18f);
         String[] tokens = {"{name}", "{detail}", "{player}", "{x},{y}"};
         for(String tok : tokens){
             head.add(createChamferButton(tok, Color.lightGray, null, () -> {
@@ -797,19 +808,24 @@ public class WatcherRuleDialog extends BaseDialog{
         addHairline(hostActionHost, innerW);
         Table hostRow = new Table();
         hostRow.left();
-        hostRow.add("[scarlet]Host Action[]", Styles.smallLabel).width(92f).left();
+        hostRow.add("[scarlet]" + tr("watcher.dialog.hostaction", "Host Action") + "[]", Styles.smallLabel).width(92f).left();
         for(HostPlayerAction ha : HostPlayerAction.values()){
             String shortLbl = switch(ha){
-                case none -> "None";
-                case kick -> "Kick";
-                case ban -> "Ban";
-                case team0 -> "Team 0";
+                case none -> tr("watcher.hostaction.short.none", "None");
+                case kick -> tr("watcher.hostaction.short.kick", "Kick");
+                case ban -> tr("watcher.hostaction.short.ban", "Ban");
+                case team0 -> tr("watcher.hostaction.short.team0", "Team 0");
             };
             Color c = ha == HostPlayerAction.none ? Color.lightGray : Pal.remove;
             hostRow.add(createChamferButton(shortLbl, c, () -> editing.hostPlayerAction == ha, () -> editing.hostPlayerAction = ha))
                 .height(27f).padRight(6f);
         }
-        hostActionHost.add(hostRow).left().padBottom(4f);
+        hostActionHost.add(hostRow).left().padBottom(editing.triggerType == TriggerType.mpMaliciousProcessor ? 6f : 4f).row();
+        if(editing.triggerType == TriggerType.mpMaliciousProcessor){
+            CheckBox clearCb = hostActionHost.check("@watcher.dialog.hostclearproc", editing.hostClearBlock, b -> editing.hostClearBlock = b).left().get();
+            clearCb.addListener(new Tooltip(t -> t.label(() -> tr("watcher.dialog.hostclearproc.tip", "Host only: immediately wipe code and disable the offending processor")).style(Styles.outlineLabel)));
+            hostActionHost.row();
+        }
         cont.invalidateHierarchy();
     }
 
@@ -826,10 +842,12 @@ public class WatcherRuleDialog extends BaseDialog{
             case waveReached -> editing.flagA ? "Every N Waves" : "Wave Reached";
             case waveTimer -> editing.isAlwaysTracker() ? "Wave Timer" : "Pre-Wave Warning";
             case reactorDanger -> "Reactor Danger";
-            case turretNoAmmo -> "Turret Out of Ammo";
+            case explosiveHazard -> "Explosive Hazard";
+            case blockLowHp -> "Block Low HP";
             case chatKeyword -> "Chat Mention";
             case mpMassDeconstruct -> "Mass Deconstruct";
-            case mpDangerousReactor -> "Dangerous Reactor";
+            case mpDangerousReactor -> "Dangerous Build";
+            case mpMaliciousProcessor -> "Malicious Processor";
             case mpWatchedPlayer -> editing.targetName.isEmpty() ? "Watched Player" : ("Watch " + editing.targetName);
             case mpSuspiciousTamper -> "Tamper / Overwrite";
             default -> editing.triggerType.label;
@@ -839,19 +857,21 @@ public class WatcherRuleDialog extends BaseDialog{
 
     private void applyDefaultParamsForType(TriggerType tt){
         switch(tt){
-            case coreItemAmount -> { editing.compareOp = CompareOp.lt; editing.triggerValue = 500f; editing.reliefValue = 575f; if(editing.targetName.isEmpty()) editing.targetName = "silicon"; }
-            case coreItemRate -> { editing.compareOp = CompareOp.lt; editing.triggerValue = 0f; editing.reliefValue = 5f; if(editing.targetName.isEmpty()) editing.targetName = "silicon"; }
+            case coreItemAmount -> { editing.compareOp = CompareOp.lt; editing.triggerValue = 500f; editing.reliefValue = 575f; editing.matchAll = false; if(editing.targetName.isEmpty()) editing.targetName = "silicon"; }
+            case coreItemRate -> { editing.compareOp = CompareOp.lt; editing.triggerValue = 0f; editing.reliefValue = 5f; editing.matchAll = false; if(editing.targetName.isEmpty()) editing.targetName = "silicon"; }
             case powerBatteryPct -> { editing.compareOp = CompareOp.lt; editing.triggerValue = 25f; editing.reliefValue = 35f; }
             case powerNetRate -> { editing.compareOp = CompareOp.lt; editing.triggerValue = -100f; editing.reliefValue = 0f; }
             case powerSatisfactionPct -> { editing.compareOp = CompareOp.lt; editing.triggerValue = 80f; editing.reliefValue = 90f; }
-            case unitCount -> { editing.compareOp = CompareOp.gt; editing.triggerValue = 5f; editing.reliefValue = 3f; editing.flagA = true; editing.targetName = ""; }
+            case unitCount -> { editing.compareOp = CompareOp.gt; editing.triggerValue = 5f; editing.reliefValue = 3f; editing.flagA = true; editing.matchAll = false; editing.targetName = ""; }
             case waveReached -> { editing.triggerValue = 10f; editing.flagA = false; }
             case waveTimer -> { editing.compareOp = CompareOp.lte; editing.triggerValue = 15f; editing.reliefValue = 25f; }
-            case reactorDanger -> { editing.triggerValue = 20f; editing.reliefValue = 30f; editing.secondaryValue = 40f; editing.secondaryRelief = 30f; }
-            case turretNoAmmo -> { editing.triggerValue = 1f; editing.reliefValue = 0f; editing.targetName = ""; }
+            case reactorDanger -> { editing.triggerValue = 20f; editing.reliefValue = 30f; editing.secondaryValue = 40f; editing.secondaryRelief = 30f; editing.matchAll = false; }
+            case explosiveHazard -> { editing.flagA = true; editing.flagB = true; }
+            case blockLowHp -> { editing.targetName = WatcherRules.defaultVolatileBlockNames(); editing.triggerValue = 50f; editing.reliefValue = 65f; }
             case chatKeyword -> { editing.targetName = ""; editing.flagA = true; }
             case mpMassDeconstruct -> { editing.triggerValue = 6f; editing.secondaryValue = 10f; editing.combineMode = CombineMode.sameSource; }
-            case mpDangerousReactor -> { editing.triggerValue = 16f; editing.flagA = true; editing.combineMode = CombineMode.nearby; editing.combineParam = 14f; }
+            case mpDangerousReactor -> { editing.triggerValue = 16f; editing.flagA = true; editing.flagB = true; editing.flagC = true; editing.combineMode = CombineMode.nearby; editing.combineParam = 14f; }
+            case mpMaliciousProcessor -> { editing.flagA = true; editing.flagB = true; editing.flagC = false; editing.hostClearBlock = true; editing.combineMode = CombineMode.sameSource; }
             case mpWatchedPlayer -> { editing.targetName = ""; editing.combineMode = CombineMode.sameSource; }
             case mpSuspiciousTamper -> { editing.triggerValue = 5f; editing.secondaryValue = 10f; editing.flagA = true; editing.flagB = true; editing.combineMode = CombineMode.sameSource; }
             default -> {}
@@ -861,13 +881,26 @@ public class WatcherRuleDialog extends BaseDialog{
     private void rebuildTriggerParams(float w){
         if(triggerParamsTable == null) return;
         triggerParamsTable.clearChildren();
+        triggerValField = null;
+        reliefValField = null;
+        secondaryValField = null;
+        secondaryReliefField = null;
+        targetField = null;
         TriggerType tt = editing.triggerType;
 
         if(tt == TriggerType.builtinPowerDeficit){
             Table r = new Table();
             r.left();
-            r.add("Warn time before blackout (s, 0 = Down Only):", Styles.smallLabel).padRight(10f);
+            r.add(tr("watcher.dialog.powerdeficit.warn", "Warn time before blackout (s, 0 = Down Only):"), Styles.smallLabel).padRight(10f);
             triggerValField = addNumField(r, editing.triggerValue, v -> editing.triggerValue = v);
+            triggerParamsTable.add(r).left();
+            return;
+        }
+        if(tt == TriggerType.builtinBlocksDestroyed){
+            Table r = new Table();
+            r.left();
+            r.add(tr("watcher.dialog.blocksdestroyed.gt", "Blocks destroyed > (0 = any):"), Styles.smallLabel).padRight(10f);
+            triggerValField = addNumField(r, editing.triggerValue, v -> editing.triggerValue = Math.max(0f, v));
             triggerParamsTable.add(r).left();
             return;
         }
@@ -876,42 +909,42 @@ public class WatcherRuleDialog extends BaseDialog{
         switch(TriggerGroup.of(tt)){
             case coreItem -> {
                 addSubModeRow(
-                    new String[]{"Amount", "Rate/s"},
+                    new String[]{tr("watcher.mode.amount", "Amount"), tr("watcher.mode.rate", "Rate/s")},
                     new TriggerType[]{TriggerType.coreItemAmount, TriggerType.coreItemRate},
                     w
                 );
                 addItemPickerRow(w);
-                addCompareRow(tt == TriggerType.coreItemAmount ? "Amount" : "Rate/s", w);
+                addCompareRow(tt == TriggerType.coreItemAmount ? tr("watcher.mode.amount", "Amount") : tr("watcher.mode.rate", "Rate/s"), w);
             }
             case power -> {
                 addSubModeRow(
-                    new String[]{"Battery %", "Net/s", "Satisfaction %"},
+                    new String[]{tr("watcher.mode.battery", "Battery %"), tr("watcher.mode.net", "Net/s"), tr("watcher.mode.satisfaction", "Satisfaction %")},
                     new TriggerType[]{TriggerType.powerBatteryPct, TriggerType.powerNetRate, TriggerType.powerSatisfactionPct},
                     w
                 );
-                addCompareRow(tt == TriggerType.powerNetRate ? "Net/s" : "%", w);
+                addCompareRow(tt == TriggerType.powerNetRate ? tr("watcher.mode.net", "Net/s") : "%", w);
             }
             case units -> {
                 Table teamRow = new Table();
                 teamRow.left();
-                teamRow.add("Team", Styles.smallLabel).color(Color.lightGray).width(68f).left();
-                teamRow.add(createChamferButton("Enemy", Pal.remove, () -> editing.flagA, () -> {
+                teamRow.add("@watcher.dialog.team", Styles.smallLabel).color(Color.lightGray).width(68f).left();
+                teamRow.add(createChamferButton(tr("watcher.dialog.enemy", "Enemy"), Pal.remove, () -> editing.flagA, () -> {
                     editing.flagA = true;
                     maybeUpdateAutoName();
                 })).height(26f).padRight(6f);
-                teamRow.add(createChamferButton("Ally", new Color(0.42f, 0.84f, 0.56f, 1f), () -> !editing.flagA, () -> {
+                teamRow.add(createChamferButton(tr("watcher.dialog.ally", "Ally"), new Color(0.42f, 0.84f, 0.56f, 1f), () -> !editing.flagA, () -> {
                     editing.flagA = false;
                     maybeUpdateAutoName();
                 })).height(26f);
                 triggerParamsTable.add(teamRow).left().padBottom(8f).row();
                 addUnitPickerRow(w);
-                addCompareRow("Count", w);
+                addCompareRow(tr("watcher.dialog.count", "Count"), w);
             }
             case wave -> {
                 Table modeRow = new Table();
                 modeRow.left();
-                modeRow.add("Mode", Styles.smallLabel).color(Color.lightGray).width(68f).left();
-                modeRow.add(createChamferButton("Countdown <= s", Pal.accent, () -> editing.triggerType == TriggerType.waveTimer, () -> {
+                modeRow.add("@watcher.dialog.mode", Styles.smallLabel).color(Color.lightGray).width(68f).left();
+                modeRow.add(createChamferButton(tr("watcher.mode.countdown", "Countdown <= s"), Pal.accent, () -> editing.triggerType == TriggerType.waveTimer, () -> {
                     editing.triggerType = TriggerType.waveTimer;
                     userEditedRelief = false;
                     applyDefaultParamsForType(TriggerType.waveTimer);
@@ -919,14 +952,14 @@ public class WatcherRuleDialog extends BaseDialog{
                     rebuildTriggerParams(w);
                     rebuildActionsCard(w);
                 })).height(26f).padRight(6f);
-                modeRow.add(createChamferButton("At Wave", Pal.accent, () -> editing.triggerType == TriggerType.waveReached && !editing.flagA, () -> {
+                modeRow.add(createChamferButton(tr("watcher.mode.atwave", "At Wave"), Pal.accent, () -> editing.triggerType == TriggerType.waveReached && !editing.flagA, () -> {
                     editing.triggerType = TriggerType.waveReached;
                     editing.flagA = false;
                     maybeUpdateAutoName();
                     rebuildTriggerParams(w);
                     rebuildActionsCard(w);
                 })).height(26f).padRight(6f);
-                modeRow.add(createChamferButton("Every N Waves", Pal.accent, () -> editing.triggerType == TriggerType.waveReached && editing.flagA, () -> {
+                modeRow.add(createChamferButton(tr("watcher.mode.everyn", "Every N Waves"), Pal.accent, () -> editing.triggerType == TriggerType.waveReached && editing.flagA, () -> {
                     editing.triggerType = TriggerType.waveReached;
                     editing.flagA = true;
                     maybeUpdateAutoName();
@@ -938,14 +971,14 @@ public class WatcherRuleDialog extends BaseDialog{
                 if(editing.triggerType == TriggerType.waveTimer){
                     Table r = new Table();
                     r.left();
-                    r.add("Condition", Styles.smallLabel).color(Color.lightGray).width(68f).left();
+                    r.add("@watcher.dialog.condition", Styles.smallLabel).color(Color.lightGray).width(68f).left();
                     r.add(createChamferButton("<=", Pal.accent, () -> editing.compareOp != CompareOp.always, () -> {
                         editing.compareOp = CompareOp.lte;
                         maybeUpdateAutoName();
                         rebuildTriggerParams(w);
                         rebuildActionsCard(w);
                     })).height(26f).padRight(5f);
-                    r.add(createChamferButton("Always", Color.valueOf("6ee7b7"), () -> editing.compareOp == CompareOp.always, () -> {
+                    r.add(createChamferButton(CompareOp.always.localizedSymbol(), Color.valueOf("6ee7b7"), () -> editing.compareOp == CompareOp.always, () -> {
                         editing.compareOp = CompareOp.always;
                         editing.actionNotify = true;
                         editing.notifySeverity = Severity.info;
@@ -954,11 +987,11 @@ public class WatcherRuleDialog extends BaseDialog{
                         rebuildActionsCard(w);
                     })).height(26f).padRight(10f);
                     if(editing.compareOp != CompareOp.always){
-                        r.add("Seconds:", Styles.smallLabel).color(Color.lightGray).padRight(6f);
+                        r.add("@watcher.dialog.seconds", Styles.smallLabel).color(Color.lightGray).padRight(6f);
                         triggerValField = addNumField(r, editing.triggerValue, v -> {
                             editing.triggerValue = v;
                             if(!userEditedRelief){
-                                editing.reliefValue = WatcherRules.suggestReliefValue(CompareOp.lte, v);
+                                editing.reliefValue = WatcherRules.suggestReliefValue(editing.triggerType, CompareOp.lte, v);
                             }
                         });
                     }
@@ -969,45 +1002,60 @@ public class WatcherRuleDialog extends BaseDialog{
                 }else{
                     Table r = new Table();
                     r.left();
-                    r.add(editing.flagA ? "Every N waves:" : "Wave >= :", Styles.smallLabel).padRight(8f);
+                    r.add(editing.flagA ? "@watcher.dialog.everyn" : "@watcher.dialog.wavegte", Styles.smallLabel).padRight(8f);
                     triggerValField = addNumField(r, editing.triggerValue, v -> editing.triggerValue = Math.max(1f, v));
                     triggerParamsTable.add(r).left();
                 }
             }
             case danger -> {
                 addSubModeRow(
-                    new String[]{"Reactor Danger", "Turret No Ammo"},
-                    new TriggerType[]{TriggerType.reactorDanger, TriggerType.turretNoAmmo},
+                    new String[]{
+                        tr("watcher.trigger.reactorDanger", "Reactor Danger"),
+                        tr("watcher.trigger.explosiveHazard", "Explosive Hazard"),
+                        tr("watcher.trigger.blockLowHp", "Block Low HP")
+                    },
+                    new TriggerType[]{TriggerType.reactorDanger, TriggerType.explosiveHazard, TriggerType.blockLowHp},
                     w
                 );
                 if(tt == TriggerType.reactorDanger){
                     Table r = new Table();
                     r.left();
-                    r.add("Cryo < %:", Styles.smallLabel).padRight(6f);
+                    r.add("@watcher.dialog.cryolt", Styles.smallLabel).padRight(6f);
                     triggerValField = addNumField(r, editing.triggerValue, v -> {
-                        editing.triggerValue = v;
+                        editing.triggerValue = Math.max(0f, v);
                         if(!userEditedRelief){
-                            editing.reliefValue = Math.min(100f, v + 10f);
+                            editing.reliefValue = Math.min(100f, editing.triggerValue + 10f);
+                            if(reliefValField != null) reliefValField.setText(Strings.autoFixed(editing.reliefValue, 1));
                         }
                     });
-                    r.add("Heat > %:", Styles.smallLabel).padLeft(18f).padRight(6f);
+                    r.add(createChamferButton(tr("watcher.dialog.logic.or", "OR"), Pal.accent, () -> !editing.matchAll, () -> editing.matchAll = false))
+                        .height(25f).padLeft(10f).padRight(3f);
+                    r.add(createChamferButton(tr("watcher.dialog.logic.and", "AND"), Pal.accent, () -> editing.matchAll, () -> editing.matchAll = true))
+                        .height(25f).padRight(10f);
+                    r.add("@watcher.dialog.heatgt", Styles.smallLabel).padRight(6f);
                     secondaryValField = addNumField(r, editing.secondaryValue, v -> {
-                        editing.secondaryValue = v;
+                        editing.secondaryValue = Math.max(0f, v);
                         if(!userEditedRelief){
-                            editing.secondaryRelief = Math.max(0f, v - 10f);
+                            editing.secondaryRelief = Math.max(0f, editing.secondaryValue - 10f);
+                            if(secondaryReliefField != null) secondaryReliefField.setText(Strings.autoFixed(editing.secondaryRelief, 1));
                         }
                     });
+                    r.add(" [lightgray](" + tr("watcher.dialog.zerooff", "0 = off") + ")[]", Styles.smallLabel).padLeft(8f);
                     triggerParamsTable.add(r).left().padBottom(6f).row();
                     addAdvancedReliefSection(w, true);
+                }else if(tt == TriggerType.explosiveHazard){
+                    triggerParamsTable.check("@watcher.dialog.hazard.blastgen", editing.flagA, b -> editing.flagA = b).left().padBottom(4f).row();
+                    triggerParamsTable.check("@watcher.dialog.hazard.liquidclash", editing.flagB, b -> editing.flagB = b).left();
                 }else{
-                    addTurretPickerRow(w);
+                    addBlockPickerRow(w);
                     Table r = new Table();
                     r.left();
-                    r.add("Dry >= :", Styles.smallLabel).padRight(6f);
+                    r.add("@watcher.dialog.hplt", Styles.smallLabel).padRight(6f);
                     triggerValField = addNumField(r, editing.triggerValue, v -> {
-                        editing.triggerValue = Math.max(1f, v);
+                        editing.triggerValue = Mathf.clamp(v, 1f, 99f);
                         if(!userEditedRelief){
-                            editing.reliefValue = Math.max(0f, v - 1f);
+                            editing.reliefValue = Math.min(100f, editing.triggerValue + 15f);
+                            if(reliefValField != null) reliefValField.setText(Strings.autoFixed(editing.reliefValue, 1));
                         }
                     });
                     triggerParamsTable.add(r).left().padBottom(6f).row();
@@ -1015,47 +1063,61 @@ public class WatcherRuleDialog extends BaseDialog{
                 }
             }
             case chat -> {
-                addTargetRow("Keyword (blank = my name only):", "help");
-                triggerParamsTable.check("Also match my player name", editing.flagA, b -> editing.flagA = b).left();
+                addTargetRow(tr("watcher.dialog.keyword", "Keyword (blank = my name only):"), "help");
+                triggerParamsTable.check("@watcher.dialog.matchmyname", editing.flagA, b -> editing.flagA = b).left();
             }
             case mpGuard -> {
                 addSubModeRow(
-                    new String[]{"Mass Break", "Tamper / Overwrite", "Risky Reactor", "Watch Player"},
-                    new TriggerType[]{TriggerType.mpMassDeconstruct, TriggerType.mpSuspiciousTamper, TriggerType.mpDangerousReactor, TriggerType.mpWatchedPlayer},
+                    new String[]{
+                        tr("watcher.mode.massbreak", "Mass Break"),
+                        tr("watcher.mode.tamper", "Tamper / Overwrite"),
+                        tr("watcher.mode.riskyreactor", "Dangerous Build"),
+                        tr("watcher.mode.maliciousproc", "Malicious Processor"),
+                        tr("watcher.mode.watchplayer", "Watch Player")
+                    },
+                    new TriggerType[]{TriggerType.mpMassDeconstruct, TriggerType.mpSuspiciousTamper, TriggerType.mpDangerousReactor, TriggerType.mpMaliciousProcessor, TriggerType.mpWatchedPlayer},
                     w
                 );
                 switch(tt){
                     case mpMassDeconstruct -> {
                         Table r = new Table();
                         r.left();
-                        r.add("Blocks broken >= :", Styles.smallLabel).padRight(6f);
+                        r.add("@watcher.dialog.blocksbroken", Styles.smallLabel).padRight(6f);
                         triggerValField = addNumField(r, editing.triggerValue, v -> editing.triggerValue = v);
-                        r.add("Within (s):", Styles.smallLabel).padLeft(16f).padRight(6f);
+                        r.add("@watcher.dialog.within", Styles.smallLabel).padLeft(16f).padRight(6f);
                         secondaryValField = addNumField(r, editing.secondaryValue, v -> editing.secondaryValue = v);
                         triggerParamsTable.add(r).left();
                     }
                     case mpDangerousReactor -> {
                         Table r = new Table();
                         r.left();
-                        r.add("Core radius (tiles):", Styles.smallLabel).padRight(6f);
-                        triggerValField = addNumField(r, editing.triggerValue, v -> editing.triggerValue = v);
+                        r.add("@watcher.dialog.coreradius", Styles.smallLabel).padRight(6f);
+                        triggerValField = addNumField(r, editing.triggerValue, v -> editing.triggerValue = Math.max(0f, v));
+                        r.add(" [lightgray](" + tr("watcher.dialog.zerooff", "0 = off") + ")[]", Styles.smallLabel).padLeft(8f);
                         triggerParamsTable.add(r).left().padBottom(8f).row();
-                        triggerParamsTable.check("Also flag missing cryo nearby", editing.flagA, b -> editing.flagA = b).left();
+                        triggerParamsTable.check("@watcher.dialog.flagmissingcryo", editing.flagA, b -> editing.flagA = b).left().padBottom(4f).row();
+                        triggerParamsTable.check("@watcher.dialog.flagvolatilenearcore", editing.flagB, b -> editing.flagB = b).left().padBottom(4f).row();
+                        triggerParamsTable.check("@watcher.dialog.flagblastgen", editing.flagC, b -> editing.flagC = b).left();
+                    }
+                    case mpMaliciousProcessor -> {
+                        triggerParamsTable.check("@watcher.dialog.proc.selfrep", editing.flagA, b -> editing.flagA = b).left().padBottom(4f).row();
+                        triggerParamsTable.check("@watcher.dialog.proc.reactor", editing.flagB, b -> editing.flagB = b).left().padBottom(4f).row();
+                        triggerParamsTable.check("@watcher.dialog.proc.deconstruct", editing.flagC, b -> editing.flagC = b).left();
                     }
                     case mpWatchedPlayer -> {
                         addOnlinePlayerChips(w);
-                        addTargetRow("Player name (contains, blank = any):", "Player");
+                        addTargetRow(tr("watcher.dialog.playername", "Player name (contains, blank = any):"), "Player");
                     }
                     case mpSuspiciousTamper -> {
                         Table r = new Table();
                         r.left();
-                        r.add("Actions >= :", Styles.smallLabel).padRight(6f);
+                        r.add("@watcher.dialog.actionsgte", Styles.smallLabel).padRight(6f);
                         triggerValField = addNumField(r, editing.triggerValue, v -> editing.triggerValue = v);
-                        r.add("Within (s):", Styles.smallLabel).padLeft(16f).padRight(6f);
+                        r.add("@watcher.dialog.within", Styles.smallLabel).padLeft(16f).padRight(6f);
                         secondaryValField = addNumField(r, editing.secondaryValue, v -> editing.secondaryValue = v);
                         triggerParamsTable.add(r).left().padBottom(8f).row();
-                        triggerParamsTable.check("Detect mass block overwriting (skips exact upgrades)", editing.flagA, b -> editing.flagA = b).left().padBottom(4f).row();
-                        triggerParamsTable.check("Detect rapid config & direction tampering", editing.flagB, b -> editing.flagB = b).left();
+                        triggerParamsTable.check("@watcher.dialog.detectoverwrite", editing.flagA, b -> editing.flagA = b).left().padBottom(4f).row();
+                        triggerParamsTable.check("@watcher.dialog.detecttamper", editing.flagB, b -> editing.flagB = b).left();
                     }
                     default -> {}
                 }
@@ -1064,12 +1126,15 @@ public class WatcherRuleDialog extends BaseDialog{
     }
 
     private void addSubModeRow(String[] labels, TriggerType[] types, float w){
-        Table row = new Table();
-        row.left();
-        row.add("Mode", Styles.smallLabel).color(Color.lightGray).width(68f).left();
+        Table wrap = new Table();
+        wrap.left();
+        wrap.add("@watcher.dialog.mode", Styles.smallLabel).color(Color.lightGray).width(68f).top().padTop(4f).left();
+        Table chips = new Table();
+        chips.left();
+        int perRow = w < 720f ? 3 : 5;
         for(int i = 0; i < labels.length; i++){
             final TriggerType t = types[i];
-            row.add(createChamferButton(labels[i], Pal.accent, () -> editing.triggerType == t, () -> {
+            chips.add(createChamferButton(labels[i], Pal.accent, () -> editing.triggerType == t, () -> {
                 if(editing.triggerType == t) return;
                 editing.triggerType = t;
                 userEditedRelief = false;
@@ -1078,9 +1143,13 @@ public class WatcherRuleDialog extends BaseDialog{
                 maybeUpdateAutoName();
                 rebuildTriggerParams(w);
                 rebuildActionsCard(w);
-            })).height(26f).padRight(6f);
+            })).height(26f).padRight(6f).padBottom(3f);
+            if((i + 1) % perRow == 0 && i + 1 < labels.length){
+                chips.row();
+            }
         }
-        triggerParamsTable.add(row).left().padBottom(8f).row();
+        wrap.add(chips).left();
+        triggerParamsTable.add(wrap).left().padBottom(6f).row();
     }
 
     private Table createSelectableIconTile(TextureRegion icon, String tooltipText, Boolp selectedProv, Runnable onClick){
@@ -1133,7 +1202,7 @@ public class WatcherRuleDialog extends BaseDialog{
         Seq<Item> selected = WatcherRules.findItems(editing.targetName);
         Table row = new Table();
         row.left();
-        row.add("Items", Styles.smallLabel).color(Color.lightGray).width(68f).left();
+        row.add("@watcher.dialog.items", Styles.smallLabel).color(Color.lightGray).width(68f).left();
         int shown = Math.min(5, selected.size);
         for(int i = 0; i < shown; i++){
             Item si = selected.get(i);
@@ -1142,22 +1211,43 @@ public class WatcherRuleDialog extends BaseDialog{
             }
         }
         if(shown > 0) row.add("").width(3f);
-        String label = selected.isEmpty() ? "Choose items..." : WatcherRule.displayItemNames(editing.targetName);
+        String label = selected.isEmpty() ? tr("watcher.dialog.chooseitems", "Choose items...") : WatcherRule.displayItemNames(editing.targetName);
         row.add(createChamferButton(label + (pickerOpen ? " \u25B4" : " \u25BE"), Pal.accent, () -> pickerOpen, () -> {
             pickerOpen = !pickerOpen;
             rebuildTriggerParams(w);
         })).height(28f).padRight(6f);
-        if(selected.size > 1){
-            row.add(createChamferButton("Clear", Color.lightGray, null, () -> {
-                editing.targetName = selected.first().name;
-                maybeUpdateAutoName();
-                rebuildTriggerParams(w);
-            })).height(26f);
+        if(selected.size > 1 && editing.compareOp != CompareOp.always){
+            addMatchModeButtons(row);
         }
         triggerParamsTable.add(row).left().padBottom(6f).row();
 
         if(pickerOpen && content != null){
-            Table grid = createPickerTray();
+            Table tray = createPickerTray();
+            Table bar = new Table();
+            bar.left();
+            bar.add(createChamferButton(tr("watcher.dialog.selectall", "Select All"), Color.sky, null, () -> {
+                StringBuilder sb = new StringBuilder();
+                Seq<Item> items = content.items();
+                for(int i = 0; i < items.size; i++){
+                    Item it = items.get(i);
+                    if(it == null || it.uiIcon == null || !it.uiIcon.found()) continue;
+                    if(sb.length() > 0) sb.append(',');
+                    sb.append(it.name);
+                }
+                editing.targetName = sb.toString();
+                maybeUpdateAutoName();
+                rebuildTriggerParams(w);
+            })).height(24f).padRight(6f);
+            bar.add(createChamferButton(tr("watcher.dialog.clear", "Clear"), Color.lightGray, null, () -> {
+                Seq<Item> cur = WatcherRules.findItems(editing.targetName);
+                editing.targetName = !cur.isEmpty() ? cur.first().name : "silicon";
+                maybeUpdateAutoName();
+                rebuildTriggerParams(w);
+            })).height(24f);
+            tray.add(bar).left().padBottom(6f).row();
+
+            Table grid = new Table();
+            grid.left();
             Seq<Item> items = content.items();
             int perRow = 10;
             int col = 0;
@@ -1188,15 +1278,23 @@ public class WatcherRuleDialog extends BaseDialog{
                     col = 0;
                 }
             }
-            triggerParamsTable.add(grid).left().padBottom(8f).row();
+            tray.add(grid).left();
+            triggerParamsTable.add(tray).left().padBottom(8f).row();
         }
+    }
+
+    private void addMatchModeButtons(Table row){
+        row.add(createChamferButton(tr("watcher.dialog.match.any", "Any (OR)"), Pal.accent, () -> !editing.matchAll, () -> editing.matchAll = false))
+            .height(25f).padRight(4f);
+        row.add(createChamferButton(tr("watcher.dialog.match.all", "All (AND)"), Pal.accent, () -> editing.matchAll, () -> editing.matchAll = true))
+            .height(25f).padRight(4f);
     }
 
     private void addUnitPickerRow(float w){
         Seq<UnitType> selected = WatcherRules.findUnitTypes(editing.targetName);
         Table row = new Table();
         row.left();
-        row.add("Units", Styles.smallLabel).color(Color.lightGray).width(68f).left();
+        row.add("@watcher.dialog.units", Styles.smallLabel).color(Color.lightGray).width(68f).left();
         int shown = Math.min(5, selected.size);
         for(int i = 0; i < shown; i++){
             UnitType su = selected.get(i);
@@ -1205,21 +1303,21 @@ public class WatcherRuleDialog extends BaseDialog{
             }
         }
         if(shown > 0) row.add("").width(3f);
-        String label = selected.isEmpty() ? "Any Unit" : WatcherRule.displayUnitNames(editing.targetName);
+        String label = selected.isEmpty() ? tr("watcher.dialog.anyunit", "Any Unit") : WatcherRule.displayUnitNames(editing.targetName);
         row.add(createChamferButton(label + (pickerOpen ? " \u25B4" : " \u25BE"), Pal.accent, () -> pickerOpen, () -> {
             pickerOpen = !pickerOpen;
             rebuildTriggerParams(w);
         })).height(28f).padRight(6f);
-        if(!selected.isEmpty()){
-            row.add(createChamferButton("Any", Color.lightGray, null, () -> {
-                editing.targetName = "";
-                pickerOpen = false;
-                maybeUpdateAutoName();
-                rebuildTriggerParams(w);
-            })).height(26f).padRight(5f);
+        if(selected.size > 1 && editing.compareOp != CompareOp.always){
+            addMatchModeButtons(row);
         }
-        if(content != null){
-            Table allBtn = createChamferButton("All", Color.sky, null, () -> {
+        triggerParamsTable.add(row).left().padBottom(6f).row();
+
+        if(pickerOpen && content != null){
+            Table tray = createPickerTray();
+            Table bar = new Table();
+            bar.left();
+            bar.add(createChamferButton(tr("watcher.dialog.selectall", "Select All"), Color.sky, null, () -> {
                 StringBuilder sb = new StringBuilder();
                 Seq<UnitType> units = content.units();
                 for(int i = 0; i < units.size; i++){
@@ -1229,17 +1327,18 @@ public class WatcherRuleDialog extends BaseDialog{
                     sb.append(u.name);
                 }
                 editing.targetName = sb.toString();
-                pickerOpen = true;
                 maybeUpdateAutoName();
                 rebuildTriggerParams(w);
-            });
-            allBtn.addListener(new Tooltip(t -> t.label(() -> "Select all units so you can uncheck specific ones to exclude").style(Styles.outlineLabel)));
-            row.add(allBtn).height(26f);
-        }
-        triggerParamsTable.add(row).left().padBottom(6f).row();
+            })).height(24f).padRight(6f);
+            bar.add(createChamferButton(tr("watcher.dialog.clear", "Clear"), Color.lightGray, null, () -> {
+                editing.targetName = "";
+                maybeUpdateAutoName();
+                rebuildTriggerParams(w);
+            })).height(24f);
+            tray.add(bar).left().padBottom(6f).row();
 
-        if(pickerOpen && content != null){
-            Table grid = createPickerTray();
+            Table grid = new Table();
+            grid.left();
             Seq<UnitType> units = content.units();
             int perRow = 10;
             int col = 0;
@@ -1270,46 +1369,88 @@ public class WatcherRuleDialog extends BaseDialog{
                     col = 0;
                 }
             }
-            triggerParamsTable.add(grid).left().padBottom(8f).row();
+            tray.add(grid).left();
+            triggerParamsTable.add(tray).left().padBottom(8f).row();
         }
     }
 
-    private void addTurretPickerRow(float w){
-        Block cur = editing.targetName.isEmpty() ? null : WatcherRules.findBlock(editing.targetName);
+    private void addBlockPickerRow(float w){
+        Seq<Block> selected = WatcherRules.findBlocks(editing.targetName);
         Table row = new Table();
         row.left();
-        row.add("Turret", Styles.smallLabel).color(Color.lightGray).width(68f).left();
-        if(cur != null && cur.uiIcon != null && cur.uiIcon.found()){
-            row.image(cur.uiIcon).scaling(Scaling.fit).size(22f).padRight(6f);
+        row.add("@watcher.dialog.blocks", Styles.smallLabel).color(Color.lightGray).width(68f).left();
+        int shown = Math.min(5, selected.size);
+        for(int i = 0; i < shown; i++){
+            Block sb = selected.get(i);
+            if(sb.uiIcon != null && sb.uiIcon.found()){
+                row.image(sb.uiIcon).scaling(Scaling.fit).size(20f).padRight(3f);
+            }
         }
-        String label = cur != null ? cur.localizedName : (editing.targetName.isEmpty() ? "Any Turret" : editing.targetName);
+        if(shown > 0) row.add("").width(3f);
+        String label = selected.isEmpty() ? tr("watcher.dialog.anyblock", "Any Block") : WatcherRule.displayBlockNames(editing.targetName);
         row.add(createChamferButton(label + (pickerOpen ? " \u25B4" : " \u25BE"), Pal.accent, () -> pickerOpen, () -> {
             pickerOpen = !pickerOpen;
             rebuildTriggerParams(w);
         })).height(28f).padRight(6f);
-        if(!editing.targetName.isEmpty()){
-            row.add(createChamferButton("Any", Color.lightGray, null, () -> {
-                editing.targetName = "";
-                pickerOpen = false;
-                maybeUpdateAutoName();
-                rebuildTriggerParams(w);
-            })).height(26f);
-        }
         triggerParamsTable.add(row).left().padBottom(6f).row();
 
         if(pickerOpen && content != null){
-            Table grid = createPickerTray();
+            Table tray = createPickerTray();
+            Table bar = new Table();
+            bar.left();
+            bar.add(createChamferButton(tr("watcher.dialog.blocks.volatile", "Volatile"), Pal.remove, null, () -> {
+                editing.targetName = WatcherRules.defaultVolatileBlockNames();
+                maybeUpdateAutoName();
+                rebuildTriggerParams(w);
+            })).height(24f).padRight(5f);
+            bar.add(createChamferButton(tr("watcher.dialog.blocks.critical", "Critical"), Pal.accent, null, () -> {
+                editing.targetName = WatcherRules.defaultCriticalBlockNames();
+                maybeUpdateAutoName();
+                rebuildTriggerParams(w);
+            })).height(24f).padRight(5f);
+            bar.add(createChamferButton(tr("watcher.dialog.selectall", "Select All"), Color.sky, null, () -> {
+                StringBuilder sb = new StringBuilder();
+                Seq<Block> blocks = content.blocks();
+                for(int i = 0; i < blocks.size; i++){
+                    Block b = blocks.get(i);
+                    if(!isSelectableBlockForLowHp(b)) continue;
+                    if(sb.length() > 0) sb.append(',');
+                    sb.append(b.name);
+                }
+                editing.targetName = sb.toString();
+                maybeUpdateAutoName();
+                rebuildTriggerParams(w);
+            })).height(24f).padRight(5f);
+            bar.add(createChamferButton(tr("watcher.dialog.clear", "Clear"), Color.lightGray, null, () -> {
+                editing.targetName = "";
+                maybeUpdateAutoName();
+                rebuildTriggerParams(w);
+            })).height(24f);
+            tray.add(bar).left().padBottom(6f).row();
+
+            Table grid = new Table();
+            grid.left();
             Seq<Block> blocks = content.blocks();
             int perRow = 10;
             int col = 0;
             for(int i = 0; i < blocks.size; i++){
                 Block b = blocks.get(i);
-                if(!(b instanceof Turret) || b.uiIcon == null || !b.uiIcon.found()) continue;
+                if(!isSelectableBlockForLowHp(b)) continue;
                 Table tile = createSelectableIconTile(b.uiIcon, b.localizedName,
-                    () -> cur == b,
+                    () -> WatcherRules.findBlocks(editing.targetName).contains(b, true),
                     () -> {
-                        editing.targetName = b.name;
-                        pickerOpen = false;
+                        Seq<Block> cur = WatcherRules.findBlocks(editing.targetName);
+                        if(cur.contains(b, true)){
+                            cur.remove(b, true);
+                        }else{
+                            cur.add(b);
+                        }
+                        StringBuilder sb = new StringBuilder();
+                        for(int k = 0; k < cur.size; k++){
+                            if(k > 0) sb.append(',');
+                            sb.append(cur.get(k).name);
+                        }
+                        editing.targetName = sb.toString();
                         maybeUpdateAutoName();
                         rebuildTriggerParams(w);
                     });
@@ -1319,8 +1460,20 @@ public class WatcherRuleDialog extends BaseDialog{
                     col = 0;
                 }
             }
-            triggerParamsTable.add(grid).left().padBottom(8f).row();
+            ScrollPane blockScroll = new ScrollPane(grid, Styles.noBarPane);
+            blockScroll.setScrollingDisabled(true, false);
+            blockScroll.setFadeScrollBars(false);
+            tray.add(blockScroll).maxHeight(210f).left();
+            triggerParamsTable.add(tray).left().padBottom(8f).row();
         }
+    }
+
+    private static boolean isSelectableBlockForLowHp(@Nullable Block b){
+        if(b == null || !b.hasBuilding() || b.uiIcon == null || !b.uiIcon.found()) return false;
+        if(b.buildVisibility == mindustry.world.meta.BuildVisibility.hidden
+            || b.buildVisibility == mindustry.world.meta.BuildVisibility.sandboxOnly
+            || b.buildVisibility == mindustry.world.meta.BuildVisibility.editorOnly) return false;
+        return b.isPlaceable() || b instanceof mindustry.world.blocks.storage.CoreBlock;
     }
 
     private Table createPickerTray(){
@@ -1343,7 +1496,7 @@ public class WatcherRuleDialog extends BaseDialog{
         if(Groups.player == null || Groups.player.isEmpty()) return;
         Table chips = new Table();
         chips.left();
-        chips.add("Online", Styles.smallLabel).color(Color.lightGray).width(68f).left();
+        chips.add("@watcher.dialog.online", Styles.smallLabel).color(Color.lightGray).width(68f).left();
         int shown = 0;
         for(Player p : Groups.player){
             if(p == null || p.name == null) continue;
@@ -1378,19 +1531,19 @@ public class WatcherRuleDialog extends BaseDialog{
     private void addCompareRow(String unitLabel, float w){
         Table condRow = new Table();
         condRow.left();
-        condRow.add("Condition", Styles.smallLabel).color(Color.lightGray).width(68f).left();
+        condRow.add("@watcher.dialog.condition", Styles.smallLabel).color(Color.lightGray).width(68f).left();
         boolean allowAlways = editing.triggerType.supportsAlways();
         for(CompareOp op : CompareOp.values()){
             if(op == CompareOp.always && !allowAlways) continue;
             Color accent = op == CompareOp.always ? Color.valueOf("6ee7b7") : Pal.accent;
-            condRow.add(createChamferButton(op.symbol, accent, () -> editing.compareOp == op, () -> {
+            condRow.add(createChamferButton(op.localizedSymbol(), accent, () -> editing.compareOp == op, () -> {
                 if(editing.compareOp == op) return;
                 editing.compareOp = op;
                 if(op == CompareOp.always){
                     editing.actionNotify = true;
                     editing.notifySeverity = Severity.info;
                 }else if(!userEditedRelief){
-                    editing.reliefValue = WatcherRules.suggestReliefValue(op, editing.triggerValue);
+                    editing.reliefValue = WatcherRules.suggestReliefValue(editing.triggerType, op, editing.triggerValue);
                     if(reliefValField != null) reliefValField.setText(Strings.autoFixed(editing.reliefValue, 1));
                 }
                 rebuildTriggerParams(w);
@@ -1402,7 +1555,7 @@ public class WatcherRuleDialog extends BaseDialog{
             triggerValField = addNumField(condRow, editing.triggerValue, v -> {
                 editing.triggerValue = v;
                 if(!userEditedRelief){
-                    editing.reliefValue = WatcherRules.suggestReliefValue(editing.compareOp, v);
+                    editing.reliefValue = WatcherRules.suggestReliefValue(editing.triggerType, editing.compareOp, v);
                     if(reliefValField != null) reliefValField.setText(Strings.autoFixed(editing.reliefValue, 1));
                 }
             });
@@ -1417,14 +1570,14 @@ public class WatcherRuleDialog extends BaseDialog{
         Table bar = new Table();
         bar.left();
         String arrow = advancedOpen ? "\u25BE" : "\u25B8";
-        bar.add(createChamferButton(arrow + " Advanced", Color.lightGray, () -> advancedOpen, () -> {
+        bar.add(createChamferButton(arrow + " " + tr("watcher.dialog.advanced", "Advanced"), Color.lightGray, () -> advancedOpen, () -> {
             advancedOpen = !advancedOpen;
             rebuildTriggerParams(w);
         })).height(24f).padRight(10f);
 
         String autoNote = isReactor
-            ? "Auto-resets at Cryo >= " + Strings.autoFixed(editing.reliefValue, 0) + "% & Heat <= " + Strings.autoFixed(editing.secondaryRelief, 0) + "%"
-            : "Auto-resets at " + Strings.autoFixed(editing.reliefValue, 1);
+            ? Core.bundle.format("watcher.dialog.autoreset.reactor", Strings.autoFixed(editing.reliefValue, 0), Strings.autoFixed(editing.secondaryRelief, 0))
+            : Core.bundle.format("watcher.dialog.autoreset", Strings.autoFixed(editing.reliefValue, 1));
         bar.add("[lightgray]" + autoNote + "[]", Styles.smallLabel).left();
         triggerParamsTable.add(bar).left().padBottom(advancedOpen ? 6f : 2f).row();
 
@@ -1432,31 +1585,35 @@ public class WatcherRuleDialog extends BaseDialog{
             Table adv = new Table();
             adv.left().marginLeft(12f);
             if(isReactor){
-                adv.add("Cryo relief >= %:", Styles.smallLabel).color(Color.lightGray).padRight(6f);
+                adv.add("@watcher.dialog.cryorelief", Styles.smallLabel).color(Color.lightGray).padRight(6f);
                 reliefValField = addNumField(adv, editing.reliefValue, v -> {
                     editing.reliefValue = v;
                     userEditedRelief = true;
                 });
-                adv.add("Heat relief <= %:", Styles.smallLabel).padLeft(14f).padRight(6f);
+                adv.add("@watcher.dialog.heatrelief", Styles.smallLabel).padLeft(14f).padRight(6f);
                 secondaryReliefField = addNumField(adv, editing.secondaryRelief, v -> {
                     editing.secondaryRelief = v;
                     userEditedRelief = true;
                 });
-                adv.add(createChamferButton("Auto", Color.lightGray, null, () -> {
+                adv.add(createChamferButton(tr("watcher.dialog.auto", "Auto"), Color.lightGray, null, () -> {
                     userEditedRelief = false;
                     editing.reliefValue = Math.min(100f, editing.triggerValue + 10f);
                     editing.secondaryRelief = Math.max(0f, editing.secondaryValue - 10f);
                     rebuildTriggerParams(w);
                 })).height(25f).padLeft(8f);
             }else{
-                adv.add("Relief threshold:", Styles.smallLabel).color(Color.lightGray).padRight(6f);
+                adv.add("@watcher.dialog.relief", Styles.smallLabel).color(Color.lightGray).padRight(6f);
                 reliefValField = addNumField(adv, editing.reliefValue, v -> {
                     editing.reliefValue = v;
                     userEditedRelief = true;
                 });
-                adv.add(createChamferButton("Auto", Color.lightGray, null, () -> {
+                adv.add(createChamferButton(tr("watcher.dialog.auto", "Auto"), Color.lightGray, null, () -> {
                     userEditedRelief = false;
-                    editing.reliefValue = WatcherRules.suggestReliefValue(editing.compareOp, editing.triggerValue);
+                    if(editing.triggerType == TriggerType.blockLowHp){
+                        editing.reliefValue = Math.min(100f, editing.triggerValue + 15f);
+                    }else{
+                        editing.reliefValue = WatcherRules.suggestReliefValue(editing.triggerType, editing.compareOp, editing.triggerValue);
+                    }
                     rebuildTriggerParams(w);
                 })).height(25f).padLeft(8f);
             }
@@ -1471,13 +1628,20 @@ public class WatcherRuleDialog extends BaseDialog{
         return f;
     }
 
+    private static float syncNumField(@Nullable TextField field, float current){
+        if(field == null) return current;
+        String text = field.getText();
+        if(text == null || text.equals(Strings.autoFixed(current, 1))) return current;
+        return Strings.parseFloat(text, current);
+    }
+
     private void syncFieldsToRule(){
-        if(nameField != null) editing.name = nameField.getText().trim();
+        if(nameField != null && userEditedName) editing.name = nameField.getText().trim();
         if(chatMsgField != null) editing.chatMessage = chatMsgField.getText().trim();
         if(targetField != null) editing.targetName = targetField.getText().trim();
-        if(triggerValField != null) editing.triggerValue = Strings.parseFloat(triggerValField.getText(), editing.triggerValue);
-        if(reliefValField != null) editing.reliefValue = Strings.parseFloat(reliefValField.getText(), editing.reliefValue);
-        if(secondaryValField != null) editing.secondaryValue = Strings.parseFloat(secondaryValField.getText(), editing.secondaryValue);
-        if(secondaryReliefField != null) editing.secondaryRelief = Strings.parseFloat(secondaryReliefField.getText(), editing.secondaryRelief);
+        editing.triggerValue = syncNumField(triggerValField, editing.triggerValue);
+        editing.reliefValue = syncNumField(reliefValField, editing.reliefValue);
+        editing.secondaryValue = syncNumField(secondaryValField, editing.secondaryValue);
+        editing.secondaryRelief = syncNumField(secondaryReliefField, editing.secondaryRelief);
     }
 }

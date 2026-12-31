@@ -4,6 +4,7 @@ import arc.*;
 import arc.func.*;
 import arc.graphics.*;
 import arc.graphics.g2d.*;
+import arc.graphics.gl.*;
 import arc.math.*;
 import arc.math.geom.*;
 import arc.struct.*;
@@ -39,7 +40,7 @@ public final class RangeViewerOverlay{
     public static final float DEFAULT_RADIUS_TILES = 6f;
     public static final float MIN_RADIUS_TILES = 0f;
     public static final float MAX_RADIUS_TILES = 40f;
-    public static final float SPIN_DEG_PER_SEC = 16f;
+    public static final float SPIN_DEG_PER_SEC = 40f;
 
     /**
      * Pure stateful controller for hold/tap/scroll-resize behavior and dashed-ring spin angle.
@@ -125,6 +126,7 @@ public final class RangeViewerOverlay{
 
     private static final class ThreatHit{
         float x, y, range, minRange, bodyRadius;
+        Team team = Team.sharded;
         Color color = Color.white;
         String name = "";
         boolean isUnit;
@@ -136,9 +138,41 @@ public final class RangeViewerOverlay{
         String cachedTag = "";
     }
 
+    /** Analytical circular arc belonging to the combined outer union boundary of a team's ranges. */
+    public static final class UnionArc{
+        public float cx, cy, radius, startRad, endRad;
+
+        public UnionArc(){
+        }
+
+        public UnionArc(float cx, float cy, float radius, float startRad, float endRad){
+            this.cx = cx;
+            this.cy = cy;
+            this.radius = radius;
+            this.startRad = startRad;
+            this.endRad = endRad;
+        }
+
+        public boolean isFullCircle(){
+            return (endRad - startRad) >= Mathf.PI2 - 1e-3f;
+        }
+    }
+
     private static final Controller controller = new Controller();
     private static final Seq<ThreatHit> hitPool = new Seq<>(32);
     private static int hitCount = 0;
+
+    // Reusable zero-allocation scratch buffers for per-team union boundary computation
+    private static final Seq<Team> teamOrder = new Seq<>(8);
+    private static final IntSeq teamHitIndices = new IntSeq(32);
+    private static final FloatSeq circleScratch = new FloatSeq(96);
+    private static final FloatSeq blockedScratch = new FloatSeq(64);
+    private static final FloatSeq mergedScratch = new FloatSeq(64);
+    private static final Seq<UnionArc> unionArcPool = new Seq<>(64);
+    private static int unionArcCount = 0;
+
+    private static final float ZONE_TINT_ALPHA = 0.095f;
+    private static final float UNION_EPS = 1e-4f;
 
     private static final Rect camBounds = new Rect();
     private static final Vec2 clipOut = new Vec2();
@@ -162,6 +196,7 @@ public final class RangeViewerOverlay{
         recordHit(
             tb.x, tb.y, range, minRange,
             tb.block.size * Vars.tilesize * 0.5f,
+            tb.team,
             tb.team.color,
             tb.block.localizedName,
             false
@@ -176,6 +211,7 @@ public final class RangeViewerOverlay{
         recordHit(
             u.x, u.y, range, 0f,
             Math.max(4f, u.hitSize * 0.55f),
+            u.team,
             u.team.color,
             u.type != null ? u.type.localizedName : "Unit",
             true
@@ -325,7 +361,7 @@ public final class RangeViewerOverlay{
         return out.set(x1 + dx * t, y1 + dy * t);
     }
 
-    private static void recordHit(float x, float y, float range, float minRange, float bodyRadius, Color color, String name, boolean isUnit){
+    private static void recordHit(float x, float y, float range, float minRange, float bodyRadius, @Nullable Team team, Color color, String name, boolean isUnit){
         ThreatHit hit;
         if(hitCount < hitPool.size){
             hit = hitPool.get(hitCount);
@@ -338,10 +374,178 @@ public final class RangeViewerOverlay{
         hit.range = range;
         hit.minRange = minRange;
         hit.bodyRadius = bodyRadius;
+        hit.team = team != null ? team : Team.derelict;
         hit.color = color != null ? color : Color.white;
         hit.name = name != null ? name : "";
         hit.isUnit = isUnit;
         hitCount++;
+    }
+
+    /**
+     * Pure analytical circle-union boundary solver.
+     * Given packed circles {@code [cx0, cy0, r0, cx1, cy1, r1, ...]}, returns the exact outer boundary
+     * {@link UnionArc}s (handling containment, identical stacked circles, and 0/2pi seam wrapping).
+     */
+    public static Seq<UnionArc> computeUnionArcs(float[] packedCircles, int circleCount){
+        Seq<UnionArc> out = new Seq<>(Math.max(1, circleCount));
+        if(packedCircles == null || circleCount <= 0) return out;
+        circleScratch.clear();
+        int len = Math.min(packedCircles.length, circleCount * 3);
+        for(int i = 0; i < len; i++){
+            circleScratch.add(packedCircles[i]);
+        }
+        int count = computeUnionArcsIntoPool(circleScratch);
+        for(int i = 0; i < count; i++){
+            UnionArc a = unionArcPool.get(i);
+            out.add(new UnionArc(a.cx, a.cy, a.radius, a.startRad, a.endRad));
+        }
+        return out;
+    }
+
+    private static void addPoolArc(float cx, float cy, float radius, float startRad, float endRad){
+        UnionArc a;
+        if(unionArcCount < unionArcPool.size){
+            a = unionArcPool.get(unionArcCount);
+        }else{
+            a = new UnionArc();
+            unionArcPool.add(a);
+        }
+        a.cx = cx;
+        a.cy = cy;
+        a.radius = radius;
+        a.startRad = startRad;
+        a.endRad = endRad;
+        unionArcCount++;
+    }
+
+    /** Zero-allocation circle-union outer boundary computation writing directly into {@link #unionArcPool}. */
+    private static int computeUnionArcsIntoPool(FloatSeq packed){
+        unionArcCount = 0;
+        int n = packed.size / 3;
+        if(n <= 0) return 0;
+
+        float[] items = packed.items;
+        for(int i = 0; i < n; i++){
+            float cx = items[i * 3];
+            float cy = items[i * 3 + 1];
+            float ri = items[i * 3 + 2];
+            if(ri <= UNION_EPS) continue;
+
+            blockedScratch.clear();
+            boolean fullyCovered = false;
+
+            for(int j = 0; j < n; j++){
+                if(i == j) continue;
+                float ox = items[j * 3];
+                float oy = items[j * 3 + 1];
+                float rj = items[j * 3 + 2];
+                if(rj <= UNION_EPS) continue;
+
+                float dx = ox - cx;
+                float dy = oy - cy;
+                float d2 = dx * dx + dy * dy;
+                float sumR = ri + rj;
+                if(d2 >= (sumR - UNION_EPS) * (sumR - UNION_EPS)) continue;
+
+                float d = (float)Math.sqrt(d2);
+                if(d + ri <= rj + UNION_EPS){
+                    // Identical stacked circle tie-breaker: keep lower index so boundary is still drawn once
+                    if(d <= UNION_EPS && Math.abs(ri - rj) <= UNION_EPS && j > i){
+                        continue;
+                    }
+                    fullyCovered = true;
+                    break;
+                }
+                if(d + rj <= ri + UNION_EPS) continue;
+
+                float base = (float)Math.atan2(dy, dx);
+                float cosA = Mathf.clamp((ri * ri + d2 - rj * rj) / (2f * ri * d), -1f, 1f);
+                float half = (float)Math.acos(cosA);
+
+                float a0 = wrapAngleRad(base - half);
+                float a1 = wrapAngleRad(base + half);
+                if(a0 < a1){
+                    blockedScratch.add(a0, a1);
+                }else{
+                    blockedScratch.add(a0, Mathf.PI2);
+                    blockedScratch.add(0f, a1);
+                }
+            }
+
+            if(fullyCovered) continue;
+
+            if(blockedScratch.size == 0){
+                addPoolArc(cx, cy, ri, 0f, Mathf.PI2);
+                continue;
+            }
+
+            // Insertion-sort blocked interval pairs [start, end] by start angle (small K, zero allocation)
+            int pairCount = blockedScratch.size / 2;
+            float[] b = blockedScratch.items;
+            for(int k = 1; k < pairCount; k++){
+                float ks = b[k * 2];
+                float ke = b[k * 2 + 1];
+                int p = k - 1;
+                while(p >= 0 && b[p * 2] > ks){
+                    b[(p + 1) * 2] = b[p * 2];
+                    b[(p + 1) * 2 + 1] = b[p * 2 + 1];
+                    p--;
+                }
+                b[(p + 1) * 2] = ks;
+                b[(p + 1) * 2 + 1] = ke;
+            }
+
+            // Merge overlapping blocked intervals
+            mergedScratch.clear();
+            float curS = b[0];
+            float curE = b[1];
+            for(int k = 1; k < pairCount; k++){
+                float ns = b[k * 2];
+                float ne = b[k * 2 + 1];
+                if(ns <= curE + UNION_EPS){
+                    if(ne > curE) curE = ne;
+                }else{
+                    mergedScratch.add(curS, curE);
+                    curS = ns;
+                    curE = ne;
+                }
+            }
+            mergedScratch.add(curS, curE);
+
+            // Complement intervals -> visible outer boundary arcs
+            int firstArcIdx = unionArcCount;
+            float cursor = 0f;
+            float[] m = mergedScratch.items;
+            int mPairs = mergedScratch.size / 2;
+            for(int k = 0; k < mPairs; k++){
+                float bs = m[k * 2];
+                float be = m[k * 2 + 1];
+                if(bs > cursor + UNION_EPS){
+                    addPoolArc(cx, cy, ri, cursor, bs);
+                }
+                if(be > cursor) cursor = be;
+            }
+            if(cursor < Mathf.PI2 - UNION_EPS){
+                addPoolArc(cx, cy, ri, cursor, Mathf.PI2);
+            }
+
+            // Stitch seam if visible arc wraps across angle 0 / 2pi
+            if(unionArcCount - firstArcIdx >= 2){
+                UnionArc first = unionArcPool.get(firstArcIdx);
+                UnionArc last = unionArcPool.get(unionArcCount - 1);
+                if(first.startRad <= UNION_EPS && last.endRad >= Mathf.PI2 - UNION_EPS){
+                    first.startRad = last.startRad;
+                    first.endRad = Mathf.PI2 + first.endRad;
+                    unionArcCount--;
+                }
+            }
+        }
+        return unionArcCount;
+    }
+
+    private static float wrapAngleRad(float a){
+        float r = a % Mathf.PI2;
+        return r < 0f ? r + Mathf.PI2 : r;
     }
 
     public static float maxKnownTurretRange(){
@@ -463,27 +667,8 @@ public final class RangeViewerOverlay{
         // 1. Gather all combat turrets & weaponed units able to hit the probe circle
         queryThreats(mx, my, probeR, playerTeam, useFog);
 
-        // 2. Pass 1: Range rings ONLY for threatening turrets/units (vanilla Drawf.dashCircle weight, colored by team)
-        for(int i = 0; i < hitCount; i++){
-            ThreatHit h = hitPool.get(i);
-            Lines.stroke(3.0f * lineScale);
-            Draw.color(Pal.gray, 0.42f * opacity);
-            Lines.dashCircle(h.x, h.y, h.range);
-
-            Lines.stroke(1.1f * lineScale);
-            Draw.color(h.color, 0.78f * opacity);
-            Lines.dashCircle(h.x, h.y, h.range);
-
-            if(h.minRange > 0f){
-                Lines.stroke(2.4f * lineScale);
-                Draw.color(Pal.gray, 0.28f * opacity);
-                Lines.dashCircle(h.x, h.y, h.minRange);
-
-                Lines.stroke(1.0f * lineScale);
-                Draw.color(h.color, 0.48f * opacity);
-                Lines.dashCircle(h.x, h.y, h.minRange);
-            }
-        }
+        // 2. Pass 1: Per-team combined range zones (flat non-stacking tint + crisp solid outer union edge, no minRange rings)
+        drawCombinedTeamRanges(opacity, lineScale);
 
         // 3. Pass 2: Batched threat highlights (split by blend/texture state to avoid ~4xN SpriteBatch flushes)
         float dashLen = 12f * lineScale;
@@ -650,7 +835,7 @@ public final class RangeViewerOverlay{
 
             if(holdingNow){
                 String radText = controller.probeRadiusTiles() <= 0.05f
-                    ? "0t (Point)"
+                    ? (Core.bundle != null ? Core.bundle.get("rangeviewer.point", "0t (Point)") : "0t (Point)")
                     : (Mathf.round(controller.probeRadiusTiles()) + "t");
                 data.setScale(0.26f * lineScale);
                 font.setColor(Pal.accent);
@@ -663,6 +848,96 @@ public final class RangeViewerOverlay{
         }
 
         Draw.reset();
+    }
+
+    private static void drawCombinedTeamRanges(float opacity, float lineScale){
+        if(hitCount <= 0) return;
+
+        teamOrder.clear();
+        for(int i = 0; i < hitCount; i++){
+            Team tm = hitPool.get(i).team;
+            if(!teamOrder.contains(tm, true)){
+                teamOrder.add(tm);
+            }
+        }
+
+        FrameBuffer fbo = Vars.renderer != null ? Vars.renderer.effectBuffer : null;
+        boolean canUseFbo = fbo != null && Core.graphics != null && Core.graphics.getWidth() > 0 && Core.graphics.getHeight() > 0;
+
+        for(int ti = 0; ti < teamOrder.size; ti++){
+            Team tm = teamOrder.get(ti);
+            teamHitIndices.clear();
+            circleScratch.clear();
+            Color teamColor = tm.color != null ? tm.color : Color.white;
+
+            for(int i = 0; i < hitCount; i++){
+                ThreatHit h = hitPool.get(i);
+                if(h.team == tm){
+                    teamHitIndices.add(i);
+                    circleScratch.add(h.x, h.y, h.range);
+                    teamColor = h.color;
+                }
+            }
+            if(teamHitIndices.size == 0) continue;
+
+            // 1a. Subtle flat non-stacking interior zone tint
+            float tintAlpha = ZONE_TINT_ALPHA * opacity;
+            if(teamHitIndices.size == 1){
+                ThreatHit single = hitPool.get(teamHitIndices.get(0));
+                Draw.color(teamColor, tintAlpha);
+                Fill.circle(single.x, single.y, single.range);
+            }else if(canUseFbo){
+                int gw = Core.graphics.getWidth();
+                int gh = Core.graphics.getHeight();
+                if(fbo.getWidth() != gw || fbo.getHeight() != gh){
+                    fbo.resize(gw, gh);
+                }
+                Draw.flush();
+                fbo.begin(Color.clear);
+                try{
+                    Draw.color(Color.white, 1f);
+                    for(int k = 0; k < teamHitIndices.size; k++){
+                        ThreatHit h = hitPool.get(teamHitIndices.get(k));
+                        Fill.circle(h.x, h.y, h.range);
+                    }
+                    Draw.flush();
+                }finally{
+                    fbo.end();
+                }
+                Draw.color(teamColor, tintAlpha);
+                Draw.rect(Draw.wrap(fbo.getTexture()), Core.camera.position.x, Core.camera.position.y, Core.camera.width, -Core.camera.height);
+                Draw.flush();
+            }
+
+            // 1b. Exact analytical solid outer union edge (gray shadow + bright team stroke)
+            int arcCount = computeUnionArcsIntoPool(circleScratch);
+            if(arcCount > 0){
+                drawSolidUnionArcs(arcCount, 3.4f * lineScale, Pal.gray, 0.50f * opacity, lineScale);
+                drawSolidUnionArcs(arcCount, 1.5f * lineScale, teamColor, 0.90f * opacity, lineScale);
+            }
+        }
+    }
+
+    private static void drawSolidUnionArcs(int arcCount, float stroke, Color color, float alpha, float lineScale){
+        Lines.stroke(stroke);
+        Draw.color(color, alpha);
+        float maxStepPx = Math.max(4f, 10f * lineScale);
+
+        for(int i = 0; i < arcCount; i++){
+            UnionArc a = unionArcPool.get(i);
+            float span = a.endRad - a.startRad;
+            if(span <= UNION_EPS || a.radius <= UNION_EPS) continue;
+
+            boolean full = a.isFullCircle();
+            int segs = Mathf.clamp(Mathf.ceil((span * a.radius) / maxStepPx), full ? 24 : 2, 128);
+            Lines.beginLine();
+            int limit = full ? segs : segs + 1;
+            for(int s = 0; s < limit; s++){
+                float ang = a.startRad + span * ((float)s / segs);
+                Lines.linePoint(a.cx + Mathf.cos(ang) * a.radius, a.cy + Mathf.sin(ang) * a.radius);
+            }
+            Lines.endLine(full);
+        }
     }
 
     private static void drawOutwardHalo(float x0, float y0, float x1, float y1, float spread, Color color, float innerAlpha){

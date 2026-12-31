@@ -60,6 +60,7 @@ public final class ForkQoL{
     public static boolean hideDecorativeBlocks = false;
     public static boolean placeItemRanges = true;
     public static boolean multiWaveSkip = true;
+    public static boolean pressReleaseConfig = true;
     public static boolean leftSidebar = true;
     public static boolean blockServerOverlays = false;
     public static final int POWER_ALERT_ALWAYS = 310;
@@ -313,9 +314,19 @@ public final class ForkQoL{
         if(tag == null || delta == 0) return false;
         Seq<String> tags = getSidebarSchematicTags();
         int idx = tags.indexOf(tag);
-        int target = idx + delta;
-        if(idx < 0 || target < 0 || target >= tags.size) return false;
-        tags.swap(idx, target);
+        return idx >= 0 && reorderSidebarSchematicTag(tag, idx + delta);
+    }
+
+    /** Moves a pinned schematic tag directly to {@code targetIndex} (used by drag-to-reorder). */
+    public static boolean reorderSidebarSchematicTag(String tag, int targetIndex){
+        if(tag == null) return false;
+        Seq<String> tags = getSidebarSchematicTags();
+        int idx = tags.indexOf(tag);
+        if(idx < 0) return false;
+        int clamped = Mathf.clamp(targetIndex, 0, tags.size - 1);
+        if(clamped == idx) return false;
+        String moved = tags.remove(idx);
+        tags.insert(clamped, moved);
         saveSidebarSchematicTags(tags);
         return true;
     }
@@ -455,6 +466,7 @@ public final class ForkQoL{
         hideDecorativeBlocks = Core.settings.getBool("hidedecorativeblocks", false);
         placeItemRanges = Core.settings.getBool("qol.placeitemranges", true);
         multiWaveSkip = Core.settings.getBool("qol.multiwaveskip", true);
+        pressReleaseConfig = Core.settings.getBool("qol.pressreleaseconfig", true);
         leftSidebar = Core.settings.getBool("qol.leftsidebar", true);
         blockServerOverlays = Core.settings.getBool("qol.blockserveroverlays", false);
         powerAlertWarnSec = Mathf.clamp(Core.settings.getInt("qol.poweralertwarnsec", 60), 0, POWER_ALERT_ALWAYS);
@@ -519,6 +531,7 @@ public final class ForkQoL{
         hideDecorativeBlocks = false;
         placeItemRanges = false;
         multiWaveSkip = false;
+        pressReleaseConfig = false;
         leftSidebar = false;
         blockServerOverlays = false;
         powerAlertWarnSec = 60;
@@ -567,6 +580,7 @@ public final class ForkQoL{
             Core.settings.put("hidedecorativeblocks", false);
             Core.settings.put("qol.placeitemranges", false);
             Core.settings.put("qol.multiwaveskip", false);
+            Core.settings.put("qol.pressreleaseconfig", false);
             Core.settings.put("qol.leftsidebar", false);
             Core.settings.put("qol.blockserveroverlays", false);
             Core.settings.put("qol.poweralertwarnsec", 60);
@@ -1003,7 +1017,8 @@ public final class ForkQoL{
     public static String formatLowTierRow(@Nullable WaveLowTierSummary low){
         if(low == null || low.isEmpty()) return "";
         String counts = formatWaveUnitCounts(low.activeCount, low.nextCount);
-        return "[accent]" + low.tierRangeLabel() + "[] " + counts + (low.hasBoss ? " [scarlet]BOSS[]" : "");
+        String bossLabel = Core.bundle != null ? Core.bundle.get("hud.wave.boss", "BOSS") : "BOSS";
+        return "[accent]" + low.tierRangeLabel() + "[] " + counts + (low.hasBoss ? " [scarlet]" + bossLabel + "[]" : "");
     }
 
     public static final class WaveTierGroup{
@@ -1036,6 +1051,10 @@ public final class ForkQoL{
 
         public WaveDomainRow(String name){
             this.name = name;
+        }
+
+        public String localizedName(){
+            return Core.bundle != null ? Core.bundle.get("hud.wave.domain." + name.toLowerCase(java.util.Locale.ROOT), name) : name;
         }
 
         public boolean isEmpty(){

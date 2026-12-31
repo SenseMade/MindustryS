@@ -6,6 +6,7 @@ import mindustry.gen.*;
 import mindustry.type.*;
 import mindustry.world.*;
 import mindustry.world.meta.*;
+import mindustry.world.modules.*;
 
 import static mindustry.Vars.*;
 
@@ -44,6 +45,13 @@ public class Junction extends Block{
 
     public class JunctionBuild extends Building{
         public DirectionalItemBuffer buffer = new DirectionalItemBuffer(capacity);
+        private @Nullable ItemModule flowItems;
+
+        @Override
+        public ItemModule flowItems(){
+            if(flowItems == null) flowItems = new ItemModule();
+            return flowItems;
+        }
 
         @Override
         public int acceptStack(Item item, int amount, Teamc source){
@@ -80,6 +88,7 @@ public class Junction extends Block{
         @Override
         public void handleItem(Building source, Item item){
             int relative = source.relativeTo(tile);
+            if(flowItems != null) flowItems.handleFlow(item, 1);
             buffer.accept(relative, item);
         }
 

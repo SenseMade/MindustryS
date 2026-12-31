@@ -499,6 +499,70 @@ public class Drawf{
         Draw.color();
     }
 
+    /** Draws a crisp directional chevron pointing along angleDeg with Pal.gray backing. */
+    public static void chevron(float x, float y, float angleDeg, float size, Color color){
+        float cos = Mathf.cosDeg(angleDeg), sin = Mathf.sinDeg(angleDeg);
+        float tipX = x + cos * (size * 0.45f), tipY = y + sin * (size * 0.45f);
+        float backX = x - cos * (size * 0.65f), backY = y - sin * (size * 0.65f);
+        float perpX = -sin * (size * 0.72f), perpY = cos * (size * 0.72f);
+
+        float ax = backX + perpX, ay = backY + perpY;
+        float bx = backX - perpX, by = backY - perpY;
+
+        Lines.stroke(3f, Pal.gray.write(Tmp.c3).a(color.a));
+        Lines.line(ax, ay, tipX, tipY);
+        Lines.line(bx, by, tipX, tipY);
+
+        Lines.stroke(1.1f, color);
+        Lines.line(ax, ay, tipX, tipY);
+        Lines.line(bx, by, tipX, tipY);
+        Draw.reset();
+    }
+
+    /**
+     * Draws an animated dashed line flowing from (x1, y1) toward (x2, y2) on real-time (keeps moving while paused),
+     * with an optional midpoint directional chevron (set chevronSize <= 0 for pure dashes).
+     */
+    public static void flowingDashLine(Color color, float x1, float y1, float x2, float y2,
+                                       float padStart, float padEnd, float dashLen, float gapLen,
+                                       float unitsPerSec, float chevronSize){
+        float dx = x2 - x1, dy = y2 - y1;
+        float fullLen = Mathf.len(dx, dy);
+        if(fullLen < 0.01f) return;
+
+        float ux = dx / fullLen, uy = dy / fullLen;
+        float angle = Angles.angle(dx, dy);
+        float span = fullLen - padStart - padEnd;
+
+        if(span > 0.5f){
+            float sx = x1 + ux * padStart, sy = y1 + uy * padStart;
+            float period = Math.max(0.5f, dashLen + gapLen);
+            float offset = Mathf.mod((Time.globalTime / 60f) * unitsPerSec, period);
+
+            for(int pass = 0; pass < 2; pass++){
+                float ext = pass == 0 ? 0.55f : 0f;
+                if(pass == 0){
+                    Lines.stroke(2.4f, Pal.gray.write(Tmp.c3).a(color.a));
+                }else{
+                    Lines.stroke(1.1f, color);
+                }
+                for(float d = offset - period; d < span; d += period){
+                    float a = Math.max(0f, d - ext);
+                    float b = Math.min(span, d + dashLen + ext);
+                    if(b > a + 0.15f){
+                        Lines.line(sx + ux * a, sy + uy * a, sx + ux * b, sy + uy * b, false);
+                    }
+                }
+            }
+            if(chevronSize > 0f){
+                chevron(sx + ux * (span * 0.5f), sy + uy * (span * 0.5f), angle, chevronSize, color);
+            }
+        }else if(chevronSize > 0f){
+            chevron((x1 + x2) * 0.5f, (y1 + y2) * 0.5f, angle, chevronSize, color);
+        }
+        Draw.reset();
+    }
+
     public static void laser(TextureRegion line, TextureRegion edge, float x, float y, float x2, float y2){
         laser(line, edge, edge, x, y, x2, y2, 1f);
     }

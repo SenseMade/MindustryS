@@ -21,6 +21,7 @@ import mindustry.annotations.Annotations.*;
 import mindustry.async.*;
 import mindustry.content.*;
 import mindustry.core.*;
+import mindustry.ctype.*;
 import mindustry.entities.*;
 import mindustry.entities.units.*;
 import mindustry.game.EventType.*;
@@ -56,7 +57,7 @@ public abstract class InputHandler implements InputProcessor, GestureListener{
     final static float unitSelectRadScl = 1f;
     final static Seq<UnitStance> stancesOut = new Seq<>();
     final static IntSeq removed = new IntSeq();
-    final static IntSet intSet = new IntSet(), removedPlans = new IntSet();
+    final static IntSet intSet = new IntSet(), removedPlans = new IntSet(), rebuildOccupiedTiles = new IntSet();
     /** Maximum line length. */
     final static int maxLength = 100;
     final static Rect r1 = new Rect(), r2 = new Rect();
@@ -86,6 +87,7 @@ public abstract class InputHandler implements InputProcessor, GestureListener{
     public Seq<Boolp> inputLocks = Seq.with(() -> renderer.isCutscene(), () -> logicCutscene);
     public Interval controlInterval = new Interval();
     public @Nullable Block block;
+    private @Nullable Block lastSelectedBlock;
     public boolean overrideLineRotation;
     public int rotation = 1;
     public boolean droppingItem;
@@ -144,7 +146,11 @@ public abstract class InputHandler implements InputProcessor, GestureListener{
             }
         });
 
-        Events.on(WorldLoadEvent.class, e -> initQuadtrees());
+        Events.on(WorldLoadEvent.class, e -> {
+            initQuadtrees();
+            ItemBridge.resetAutoLinkState();
+            lastSelectedBlock = null;
+        });
 
         Events.on(ResetEvent.class, e -> reset());
     }
@@ -964,6 +970,8 @@ public abstract class InputHandler implements InputProcessor, GestureListener{
         itemDepositCooldown = 0f;
         Arrays.fill(controlGroups, null);
         lastUnit = null;
+        lastSelectedBlock = null;
+        ItemBridge.resetAutoLinkState();
         lastPlans.clear();
         player.shooting = false;
         player.pingTime = 0f;
@@ -1033,6 +1041,11 @@ public abstract class InputHandler implements InputProcessor, GestureListener{
         //you don't want selected blocks while locked, looks weird
         if(locked()){
             block = null;
+        }
+
+        if(block != lastSelectedBlock){
+            ItemBridge.clearAllLastBuilds();
+            lastSelectedBlock = block;
         }
 
         player.selectedBlock = block;
@@ -1769,11 +1782,13 @@ public abstract class InputHandler implements InputProcessor, GestureListener{
         NormalizeDrawResult result = Placement.normalizeDrawArea(Blocks.air, x1, y1, x2, y2, false, 0, 1f);
 
         Tmp.r1.set(result.x, result.y, result.x2 - result.x, result.y2 - result.y);
+        rebuildOccupiedTiles.clear();
 
         for(BlockPlan plan : player.team().data().plans){
             Block block = plan.block;
             if(block.bounds(plan.x, plan.y, Tmp.r2).overlaps(Tmp.r1)){
                 drawSelected(plan.x, plan.y, plan.block, Pal.sapBullet);
+                markFootprintOccupied(plan.x, plan.y, block, rebuildOccupiedTiles);
             }
         }
 
@@ -1787,9 +1802,14 @@ public abstract class InputHandler implements InputProcessor, GestureListener{
 
                 if(tile != null && intSet.add(tile.pos()) && canRepairDerelict(tile)){
                     drawSelected(tile.x, tile.y, tile.block(), Pal.sapBullet);
+                    markFootprintOccupied(tile.build.tileX(), tile.build.tileY(), tile.block(), rebuildOccupiedTiles);
                 }
             }
         }
+
+        forEachAssistableOtherPlan(Tmp.r1, rebuildOccupiedTiles, plan -> {
+            drawSelected(plan.x, plan.y, plan.block, Pal.sapBullet);
+        }, null);
     }
 
     protected void drawBreakSelection(int x1, int y1, int x2, int y2){
@@ -1849,13 +1869,29 @@ public abstract class InputHandler implements InputProcessor, GestureListener{
         }
     }
 
+    protected void recordBridgeAutoLinkPlan(BuildPlan plan, boolean suppressAutoLink){
+        if(plan != null && plan.block instanceof ItemBridge){
+            int pos = Point2.pack(plan.x, plan.y);
+            if(suppressAutoLink){
+                ItemBridge.suppressAutoLink(pos);
+            }else{
+                ItemBridge.allowAutoLink(pos);
+            }
+        }
+    }
+
     protected void flushPlansReverse(Seq<BuildPlan> plans){
+        boolean suppressBridgeAutoLink = plans == selectPlans || plans.size > 1;
+        if(suppressBridgeAutoLink){
+            ItemBridge.clearAllLastBuilds();
+        }
         //reversed iteration.
         for(int i = plans.size - 1; i >= 0; i--){
             var plan = plans.get(i);
             if(plan.block != null && validPlace(plan.x, plan.y, plan.block, plan.rotation, null, true)){
                 BuildPlan copy = plan.copy();
                 plan.block.onNewPlan(copy);
+                recordBridgeAutoLinkPlan(copy, suppressBridgeAutoLink);
                 player.unit().addBuild(copy, false);
                 playerPlanTree.insert(copy);
             }
@@ -1863,10 +1899,15 @@ public abstract class InputHandler implements InputProcessor, GestureListener{
     }
 
     protected void flushPlans(Seq<BuildPlan> plans){
+        boolean suppressBridgeAutoLink = plans == selectPlans || plans.size > 1;
+        if(suppressBridgeAutoLink){
+            ItemBridge.clearAllLastBuilds();
+        }
         for(var plan : plans){
             if(plan.block != null && validPlace(plan.x, plan.y, plan.block, plan.rotation, null, true)){
                 BuildPlan copy = plan.copy();
                 plan.block.onNewPlan(copy);
+                recordBridgeAutoLinkPlan(copy, suppressBridgeAutoLink);
                 player.unit().addBuild(copy);
                 playerPlanTree.insert(copy);
             }
@@ -2116,6 +2157,10 @@ public abstract class InputHandler implements InputProcessor, GestureListener{
 
     boolean tryRepairDerelict(Tile selected){
         if(canRepairDerelict(selected)){
+            if(selected.block() instanceof ItemBridge){
+                ItemBridge.clearAllLastBuilds();
+                ItemBridge.suppressAutoLink(Point2.pack(selected.build.tileX(), selected.build.tileY()));
+            }
             player.unit().addBuild(new BuildPlan(selected.build.tileX(), selected.build.tileY(), selected.build.rotation, selected.block(), selected.build.config()));
             return true;
         }
@@ -2296,12 +2341,14 @@ public abstract class InputHandler implements InputProcessor, GestureListener{
             }
 
             uiGroup = new WidgetGroup();
+            uiGroup.name = "__input_uigroup__";
             uiGroup.touchable = Touchable.childrenOnly;
             uiGroup.setFillParent(true);
             ui.hudGroup.addChild(uiGroup);
             uiGroup.toBack();
             buildUI(uiGroup);
 
+            group.name = "__input_group__";
             group.setFillParent(true);
             Vars.ui.hudGroup.addChildBefore(Core.scene.find("overlaymarker"), group);
 
@@ -2362,16 +2409,134 @@ public abstract class InputHandler implements InputProcessor, GestureListener{
         return itemDepositCooldown <= 0;
     }
 
+    /**
+     * Returns true if {@code block} accepts configuration types that vanilla multiplayer strips from
+     * other players' preview plans (such as logic code, messages, canvas art, or link targets).
+     * Assisting such a ghost plan would build an empty/unlinked block and wipe the owner's config.
+     */
+    public static boolean hasUnsyncedPreviewConfig(@Nullable Block block){
+        if(block == null) return false;
+        for(Class<?> key : block.configurations.keys()){
+            if(key == void.class) continue;
+            if(Number.class.isAssignableFrom(key) || key == Boolean.class || Content.class.isAssignableFrom(key)) continue;
+            return true;
+        }
+        return false;
+    }
+
+    /** Returns true if a teammate's ghost preview plan can be safely queued by the local player's builder unit. */
+    public boolean canAssistOtherBuildPlan(@Nullable BuildPlan plan){
+        if(plan == null || plan.block == null || plan.breaking) return false;
+        if(player == null || !player.isBuilder()) return false;
+        if(hasUnsyncedPreviewConfig(plan.block)) return false;
+        if(plan.isDone()) return false;
+
+        Tile tile = world.tile(plan.x, plan.y);
+        if(tile == null) return false;
+
+        boolean validTarget;
+        if(tile.build instanceof ConstructBuild cb){
+            validTarget = cb.current == plan.block
+                && cb.tile.x == plan.x && cb.tile.y == plan.y
+                && (cb.team == player.team() || cb.team == Team.derelict)
+                && (!plan.block.rotate || cb.rotation == plan.rotation);
+        }else{
+            validTarget = Build.validPlaceIgnoreUnits(plan.block, player.team(), plan.x, plan.y, plan.rotation, true, true);
+        }
+        if(!validTarget) return false;
+
+        return !overlapsLocalBuildPlans(plan);
+    }
+
+    private boolean overlapsLocalBuildPlans(BuildPlan candidate){
+        if(player == null || !player.isBuilder() || player.unit().plans.isEmpty()) return false;
+        int cMinX = candidate.x + candidate.block.sizeOffset;
+        int cMinY = candidate.y + candidate.block.sizeOffset;
+        int cMaxX = cMinX + candidate.block.size - 1;
+        int cMaxY = cMinY + candidate.block.size - 1;
+
+        for(BuildPlan existing : player.unit().plans){
+            if(existing == null) continue;
+            if(existing.x == candidate.x && existing.y == candidate.y) return true;
+            Block eb = existing.block;
+            if(eb == null) continue;
+            int eMinX = existing.x + eb.sizeOffset;
+            int eMinY = existing.y + eb.sizeOffset;
+            int eMaxX = eMinX + eb.size - 1;
+            int eMaxY = eMinY + eb.size - 1;
+            if(cMinX <= eMaxX && cMaxX >= eMinX && cMinY <= eMaxY && cMaxY >= eMinY){
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean footprintOverlapsOccupied(int bx, int by, Block block, IntSet occupied){
+        int minX = bx + block.sizeOffset;
+        int minY = by + block.sizeOffset;
+        for(int dx = 0; dx < block.size; dx++){
+            for(int dy = 0; dy < block.size; dy++){
+                if(occupied.contains(Point2.pack(minX + dx, minY + dy))){
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static void markFootprintOccupied(int bx, int by, Block block, IntSet occupied){
+        int minX = bx + block.sizeOffset;
+        int minY = by + block.sizeOffset;
+        for(int dx = 0; dx < block.size; dx++){
+            for(int dy = 0; dy < block.size; dy++){
+                occupied.add(Point2.pack(minX + dx, minY + dy));
+            }
+        }
+    }
+
+    private void forEachAssistableOtherPlan(Rect area, IntSet occupiedTiles, Cons<BuildPlan> cons, @Nullable int[] skippedUnsafeOut){
+        if(player == null || !player.isBuilder()) return;
+        if(renderer != null && !renderer.showOtherBuildPlans) return;
+
+        Groups.player.each(other -> {
+            if(other == null || other == player || other.team() != player.team()) return;
+            Seq<BuildPlan> plans = other.getPreviewPlans();
+            for(int i = 0; i < plans.size; i++){
+                BuildPlan plan = plans.get(i);
+                if(plan == null || plan.block == null || plan.breaking || plan.isDone()) continue;
+                if(!plan.block.bounds(plan.x, plan.y, Tmp.r2).overlaps(area)) continue;
+
+                if(hasUnsyncedPreviewConfig(plan.block)){
+                    if(skippedUnsafeOut != null) skippedUnsafeOut[0]++;
+                    continue;
+                }
+                if(footprintOverlapsOccupied(plan.x, plan.y, plan.block, occupiedTiles)) continue;
+                if(!canAssistOtherBuildPlan(plan)) continue;
+
+                markFootprintOccupied(plan.x, plan.y, plan.block, occupiedTiles);
+                cons.get(plan);
+            }
+        });
+    }
+
     public void rebuildArea(int x1, int y1, int x2, int y2){
+        ItemBridge.clearAllLastBuilds();
         NormalizeResult result = Placement.normalizeArea(x1, y1, x2, y2, rotation, false, 999999999);
         Tmp.r1.set(result.x * tilesize, result.y * tilesize, (result.x2 - result.x) * tilesize, (result.y2 - result.y) * tilesize);
+        rebuildOccupiedTiles.clear();
+        int queuedStandard = 0;
 
         Iterator<BlockPlan> broken = player.team().data().plans.iterator();
         while(broken.hasNext()){
             BlockPlan plan = broken.next();
             Block block = plan.block;
             if(block.bounds(plan.x, plan.y, Tmp.r2).overlaps(Tmp.r1)){
+                if(plan.block instanceof ItemBridge){
+                    ItemBridge.suppressAutoLink(Point2.pack(plan.x, plan.y));
+                }
                 player.unit().addBuild(new BuildPlan(plan.x, plan.y, plan.rotation, plan.block, plan.config));
+                markFootprintOccupied(plan.x, plan.y, block, rebuildOccupiedTiles);
+                queuedStandard++;
             }
         }
 
@@ -2382,9 +2547,25 @@ public abstract class InputHandler implements InputProcessor, GestureListener{
                 Tile tile = world.tileBuilding(x, y);
 
                 if(tile != null && tile.build != null && intSet.add(tile.pos())){
-                    tryRepairDerelict(tile);
+                    if(tryRepairDerelict(tile)){
+                        markFootprintOccupied(tile.build.tileX(), tile.build.tileY(), tile.block(), rebuildOccupiedTiles);
+                        queuedStandard++;
+                    }
                 }
             }
+        }
+
+        final int[] queuedPreview = {0};
+        final int[] skippedUnsafe = {0};
+        forEachAssistableOtherPlan(Tmp.r1, rebuildOccupiedTiles, plan -> {
+            player.unit().addBuild(new BuildPlan(plan.x, plan.y, plan.rotation, plan.block, plan.config));
+            queuedPreview[0]++;
+        }, skippedUnsafe);
+
+        if(queuedStandard == 0 && queuedPreview[0] == 0 && skippedUnsafe[0] > 0 && ui != null){
+            ui.showInfoFade(Core.bundle != null
+                ? Core.bundle.get("rebuild.assist.skippedunsafe", "Skipped teammate plans with unsynced links or code.")
+                : "Skipped teammate plans with unsynced links or code.");
         }
     }
 

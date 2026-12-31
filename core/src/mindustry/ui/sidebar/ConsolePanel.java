@@ -25,6 +25,7 @@ public final class ConsolePanel{
         Table createScrollBottomOverlay(ScrollPane pane, Boolp pausedAutoScroll, Intp pendingCount, Runnable onJump);
         boolean isAtBottom(@Nullable ScrollPane pane);
         void scrollToBottom(@Nullable ScrollPane pane);
+        void scrollToBottomInstant(@Nullable ScrollPane pane);
     }
 
     private final Host host;
@@ -36,6 +37,8 @@ public final class ConsolePanel{
     private int pendingBelow = 0;
     private boolean autoScroll = true;
     private boolean scrollPendingLayout = false;
+    private int scrollTaskSeq = 0;
+    private boolean lastTabVisible = false;
     private int consoleVersion = 1;
     private int lastRenderedVersion = -1;
 
@@ -78,7 +81,7 @@ public final class ConsolePanel{
         inputField.getStyle().background = null;
         inputField.getStyle().fontColor = Color.white;
         inputField.setStyle(inputField.getStyle());
-        inputField.setMessageText("JS expression or 'clear'...");
+        inputField.setMessageText(Core.bundle.get("sidebar.console.placeholder", "JS expression or 'clear'..."));
         inputBar.add(inputField).growX().height(26f);
 
         page.add(inputBar).width(SidebarTheme.DRAWER_WIDTH).height(30f).left();
@@ -89,11 +92,34 @@ public final class ConsolePanel{
     public boolean autoScroll(){ return autoScroll; }
     public int pendingBelow(){ return pendingBelow; }
 
+    public void snapScrollBottom(){
+        scrollTaskSeq++;
+        scrollPendingLayout = false;
+        host.scrollToBottomInstant(scroll);
+    }
+
+    public void snapVisualScroll(){
+        scrollTaskSeq++;
+        scrollPendingLayout = false;
+        scroll.layout();
+        if(autoScroll){
+            host.scrollToBottomInstant(scroll);
+        }else{
+            scroll.updateVisualScroll();
+        }
+    }
+
     public void scheduleScrollBottom(){
         scrollPendingLayout = true;
+        int seq = ++scrollTaskSeq;
         Time.runTask(0f, () -> {
+            if(seq != scrollTaskSeq) return;
             scrollPendingLayout = false;
-            host.scrollToBottom(scroll);
+            if(lastTabVisible){
+                host.scrollToBottom(scroll);
+            }else{
+                host.scrollToBottomInstant(scroll);
+            }
         });
     }
 
@@ -108,7 +134,11 @@ public final class ConsolePanel{
         }
     }
 
-    public void sync(){
+    public void sync(boolean consoleTabVisible){
+        lastTabVisible = consoleTabVisible;
+        if(!consoleTabVisible && !scrollPendingLayout && Math.abs(scroll.getVisualScrollY() - scroll.getScrollY()) > 0.5f){
+            scroll.updateVisualScroll();
+        }
         if(lastRenderedVersion == consoleVersion || ui == null || ui.consolefrag == null) return;
         lastRenderedVersion = consoleVersion;
 
@@ -118,8 +148,11 @@ public final class ConsolePanel{
         messagesList.clearChildren();
         Seq<String> msgs = ui.consolefrag.getMessages();
         if(msgs.isEmpty()){
-            messagesList.add("[lightgray]JS Console ready. Type an expression below.[]", Styles.smallLabel)
+            messagesList.add("[lightgray]" + Core.bundle.get("sidebar.console.ready", "JS Console ready. Type an expression below.") + "[]", Styles.smallLabel)
                 .wrap().width(SidebarTheme.DRAWER_WIDTH - 24f).left();
+            if(!consoleTabVisible){
+                snapScrollBottom();
+            }
             return;
         }
 
@@ -130,13 +163,25 @@ public final class ConsolePanel{
         }
         if(follow){
             pendingBelow = 0;
-            scheduleScrollBottom();
+            if(consoleTabVisible){
+                scheduleScrollBottom();
+            }else{
+                snapScrollBottom();
+            }
         }else{
-            Time.runTask(0f, () -> {
-                scroll.layout();
-                scroll.setScrollY(prevScrollY);
-                scroll.updateVisualScroll();
-            });
+            scrollTaskSeq++;
+            scroll.layout();
+            scroll.setScrollY(prevScrollY);
+            scroll.updateVisualScroll();
+            if(scroll.getHeight() <= 1f){
+                int seq = scrollTaskSeq;
+                Time.runTask(0f, () -> {
+                    if(seq != scrollTaskSeq) return;
+                    scroll.layout();
+                    scroll.setScrollY(prevScrollY);
+                    scroll.updateVisualScroll();
+                });
+            }
         }
     }
 

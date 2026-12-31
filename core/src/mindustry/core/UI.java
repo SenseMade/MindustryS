@@ -151,7 +151,10 @@ public class UI implements ApplicationListener, Loadable{
         Dialog.setHideAction(() -> sequence(fadeOut(0.1f)));
 
         Tooltips.getInstance().animations = false;
-        Tooltips.getInstance().textProvider = text -> new Tooltip(t -> t.background(Styles.black8).margin(4f).add(text));
+        Tooltips.getInstance().textProvider = text -> new Tooltip(t -> {
+            t.name = "__tooltip__";
+            t.background(Styles.black8).margin(4f).add(text);
+        });
         if(mobile){
             Tooltips.getInstance().offsetY += Scl.scl(60f);
         }
@@ -270,6 +273,7 @@ public class UI implements ApplicationListener, Loadable{
         loadfrag.build(group);
         perffrag.build(group);
         new FadeInFragment().build(group);
+        mindustry.ui.sidebar.ModHudMerger.snapshotBuiltIns(group, hudGroup);
     }
 
     /** Updates scene margins based on safe insets and custom edge padding setting. */
@@ -408,7 +412,10 @@ public class UI implements ApplicationListener, Loadable{
     public void addDescTooltip(Element elem, String description){
         if(description == null) return;
 
-        elem.addListener(new Tooltip(t -> t.background(Styles.black8).margin(4f).add(description).color(Color.lightGray)){
+        elem.addListener(new Tooltip(t -> {
+            t.name = "__tooltip__";
+            t.background(Styles.black8).margin(4f).add(description).color(Color.lightGray);
+        }){
             {
                 allowMobile = true;
             }
@@ -438,6 +445,10 @@ public class UI implements ApplicationListener, Loadable{
         table.top().table(Styles.black3, t -> t.margin(4).add(info).style(Styles.outlineLabel)).padTop(10);
         Core.scene.add(table);
         lastAnnouncement = table;
+    }
+
+    public boolean isBuiltInScenePopup(@Nullable Element element){
+        return element != null && (element == lastAnnouncement || (element instanceof Table tbl && activeInfoPopups.contains(tbl, true)));
     }
 
     public void clearServerOverlays(){

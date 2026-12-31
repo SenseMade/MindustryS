@@ -378,6 +378,7 @@ public class SidebarAlerts{
     private final Seq<AlertEntry> existingPowerEntries = new Seq<>();
     private final int[] recentDestroyedBuildIds = new int[32];
     private int recentDestroyedIdx = 0;
+    private final Seq<AlertEntry> pendingDestroyedClusters = new Seq<>();
 
     public SidebarAlerts(){
         java.util.Arrays.fill(recentDestroyedBuildIds, -1);
@@ -499,6 +500,14 @@ public class SidebarAlerts{
             if(placed != null && placed.instantBuild){
                 rules.onPlayerBlockAction(this, actor, e.team, e.tile, placed, 0, false);
             }
+            if(e.tile.build instanceof mindustry.world.blocks.logic.LogicBlock.LogicBuild lb){
+                rules.onPlayerProcessorAction(this, actor, e.team, lb);
+            }
+        });
+
+        Events.on(DepositEvent.class, e -> {
+            if(!ForkQoL.isLeftSidebarActive() || state == null || !state.isGame() || player == null || e.tile == null) return;
+            rules.onPlayerDepositAction(this, e.player, e.tile, e.item);
         });
 
         Events.on(BuildRotateEvent.class, e -> {
@@ -554,6 +563,7 @@ public class SidebarAlerts{
         pollTimer = 0f;
         java.util.Arrays.fill(recentDestroyedBuildIds, -1);
         recentDestroyedIdx = 0;
+        pendingDestroyedClusters.clear();
         rules.onWorldReset();
         bumpTimelineAndLive();
     }
@@ -967,28 +977,100 @@ public class SidebarAlerts{
         String defaultTitle = block != null ? block.localizedName : "Block";
         String title = resolveBuiltInTitle(AlertKind.blocksDestroyed, "Blocks Destroyed", defaultTitle);
         TextureRegion icon = block != null ? block.uiIcon : null;
-        if(rule != null && !rule.actionNotify){
-            fireBuiltInExtraActions(AlertKind.blocksDestroyed, title, "Destroyed", icon, true, x, y);
-            return;
-        }
         WatcherRules.CombineMode mode = rule != null ? rule.combineMode : WatcherRules.CombineMode.nearby;
         float param = rule != null ? rule.combineParam : 14f;
+        int gtThreshold = rule != null ? Math.max(0, Math.round(rule.triggerValue)) : 10;
         long now = clock.simNowMs();
-        AlertEntry cluster = findCombinableAlert(AlertKind.blocksDestroyed, null, mode, param, null, true, x, y, now);
-        if(cluster != null){
-            cluster.count++;
-            cluster.severity = sev;
-            cluster.worldX = (cluster.worldX * (cluster.count - 1) + x) / cluster.count;
-            cluster.worldY = (cluster.worldY * (cluster.count - 1) + y) / cluster.count;
-            cluster.addClusterPoint(x, y);
-            if(score >= cluster.bestBlockScore){
-                cluster.bestBlockScore = score;
-                cluster.icon = icon != null ? icon : cluster.icon;
-                cluster.title = resolveBuiltInTitle(AlertKind.blocksDestroyed, "Blocks Destroyed", block != null ? block.localizedName : "Blocks");
+
+        if(rule == null || rule.actionNotify){
+            AlertEntry cluster = findCombinableAlert(AlertKind.blocksDestroyed, null, mode, param, null, true, x, y, now);
+            if(cluster != null){
+                cluster.count++;
+                cluster.severity = sev;
+                cluster.worldX = (cluster.worldX * (cluster.count - 1) + x) / cluster.count;
+                cluster.worldY = (cluster.worldY * (cluster.count - 1) + y) / cluster.count;
+                cluster.addClusterPoint(x, y);
+                if(score >= cluster.bestBlockScore){
+                    cluster.bestBlockScore = score;
+                    cluster.icon = icon != null ? icon : cluster.icon;
+                    cluster.title = resolveBuiltInTitle(AlertKind.blocksDestroyed, "Blocks Destroyed", block != null ? block.localizedName : "Blocks");
+                }
+                cluster.detail = cluster.count + " destroyed";
+                refreshEventEntryToBottom(cluster, now);
+                bumpTimelineAndLive();
+                return;
             }
-            cluster.detail = cluster.count + " destroyed";
-            refreshEventEntryToBottom(cluster, now);
-            bumpTimelineAndLive();
+        }
+
+        // Accumulate destroyed blocks in a pending cluster until count > gtThreshold
+        AlertEntry promoted = null;
+        if(gtThreshold > 0){
+            long expireMs = mode == WatcherRules.CombineMode.withinTime
+                ? (long)(Math.max(1f, param) * 1000f)
+                : NEARBY_COMBINE_WINDOW_MS;
+            float radPx = (param > 0f ? param : 14f) * Vars.tilesize;
+            float radSq = radPx * radPx;
+
+            AlertEntry pending = null;
+            for(int i = pendingDestroyedClusters.size - 1; i >= 0; i--){
+                AlertEntry p = pendingDestroyedClusters.get(i);
+                if(now - p.updatedMillis > expireMs){
+                    pendingDestroyedClusters.remove(i);
+                    continue;
+                }
+                boolean matches = switch(mode){
+                    case always -> true;
+                    case withinTime -> true;
+                    case nearby -> p.isWithinClusterRadius(x, y, radPx, radSq);
+                    case sameSource -> true;
+                    case never -> true;
+                };
+                if(matches){
+                    pending = p;
+                    break;
+                }
+            }
+
+            if(pending == null){
+                pending = new AlertEntry(0, AlertKind.blocksDestroyed, sev, false, now);
+                pending.hasLocation = true;
+                pending.worldX = x;
+                pending.worldY = y;
+                pending.addClusterPoint(x, y);
+                pending.count = 1;
+                pending.bestBlockScore = score;
+                pending.icon = icon;
+                pending.title = title;
+                pendingDestroyedClusters.add(pending);
+            }else{
+                pending.count++;
+                pending.updatedMillis = now;
+                pending.worldX = (pending.worldX * (pending.count - 1) + x) / pending.count;
+                pending.worldY = (pending.worldY * (pending.count - 1) + y) / pending.count;
+                pending.addClusterPoint(x, y);
+                if(score >= pending.bestBlockScore){
+                    pending.bestBlockScore = score;
+                    pending.icon = icon != null ? icon : pending.icon;
+                    pending.title = resolveBuiltInTitle(AlertKind.blocksDestroyed, "Blocks Destroyed", block != null ? block.localizedName : "Blocks");
+                }
+            }
+
+            if(pending.count <= gtThreshold){
+                return;
+            }
+            pendingDestroyedClusters.remove(pending, true);
+            promoted = pending;
+        }
+
+        int finalCount = promoted != null ? promoted.count : 1;
+        String finalTitle = promoted != null ? promoted.title : title;
+        TextureRegion finalIcon = promoted != null ? promoted.icon : icon;
+        float finalX = promoted != null ? promoted.worldX : x;
+        float finalY = promoted != null ? promoted.worldY : y;
+        String finalDetail = finalCount > 1 ? (finalCount + " destroyed") : "Destroyed";
+
+        if(rule != null && !rule.actionNotify){
+            fireBuiltInExtraActions(AlertKind.blocksDestroyed, finalTitle, finalDetail, finalIcon, true, finalX, finalY);
             return;
         }
 
@@ -997,17 +1079,23 @@ public class SidebarAlerts{
         e.ruleId = builtInRuleId(AlertKind.blocksDestroyed);
         e.scale = rule != null ? rule.scale() : 1.0f;
         e.hasLocation = true;
-        e.worldX = x;
-        e.worldY = y;
-        e.addClusterPoint(x, y);
-        e.count = 1;
-        e.bestBlockScore = score;
-        e.icon = icon;
-        e.title = title;
-        e.detail = "Destroyed";
+        e.worldX = finalX;
+        e.worldY = finalY;
+        if(promoted != null && !promoted.clusterPoints.isEmpty()){
+            for(int i = 0; i < promoted.clusterPoints.size; i += 2){
+                e.addClusterPoint(promoted.clusterPoints.get(i), promoted.clusterPoints.get(i + 1));
+            }
+        }else{
+            e.addClusterPoint(x, y);
+        }
+        e.count = finalCount;
+        e.bestBlockScore = promoted != null ? promoted.bestBlockScore : score;
+        e.icon = finalIcon;
+        e.title = finalTitle;
+        e.detail = finalDetail;
         entries.add(e);
         bumpTimelineAndLive();
-        fireBuiltInExtraActions(AlertKind.blocksDestroyed, e.title, e.detail, e.icon, true, x, y);
+        fireBuiltInExtraActions(AlertKind.blocksDestroyed, e.title, e.detail, e.icon, true, finalX, finalY);
     }
 
     public void recordReactorExplosion(@Nullable Block block, float x, float y, boolean allied){

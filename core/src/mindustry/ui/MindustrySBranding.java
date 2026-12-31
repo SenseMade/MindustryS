@@ -239,16 +239,40 @@ public final class MindustrySBranding{
         return isRolling() ? ROLLING_ICON_MATERIAL : materialId;
     }
 
+    private static String loc(String key, String fallback){
+        return Core.bundle != null ? Core.bundle.get(key, fallback) : fallback;
+    }
+
+    public static String localizedMaterialName(String id, String fallback){
+        return loc("iconstudio.mat." + id, fallback);
+    }
+
+    public static String localizedPresetName(Preset pr){
+        return loc("iconstudio.preset." + pr.id, pr.name);
+    }
+
+    public static String localizedRecipeName(String id, String fallback){
+        return loc("iconstudio.recipe." + id, fallback);
+    }
+
+    public static String localizedWireModeName(String id, String fallback){
+        return loc("iconstudio.wire." + id, fallback);
+    }
+
+    public static String localizedWireFinishName(String id, String fallback){
+        return loc("iconstudio.finish." + id, fallback);
+    }
+
     /** Returns the currently displayed material name on the title screen. */
     public static String currentDisplayedMaterialName(){
         if(isRolling()){
             int idx = rollTransitioning ? (rollIndex + 1) % RENDER_MATERIAL_NAMES.length : rollIndex;
-            return RENDER_MATERIAL_NAMES[idx];
+            return localizedMaterialName(RENDER_MATERIAL_IDS[idx], RENDER_MATERIAL_NAMES[idx]);
         }
         for(int i = 0; i < RENDER_MATERIAL_IDS.length; i++){
-            if(RENDER_MATERIAL_IDS[i].equals(materialId)) return RENDER_MATERIAL_NAMES[i];
+            if(RENDER_MATERIAL_IDS[i].equals(materialId)) return localizedMaterialName(RENDER_MATERIAL_IDS[i], RENDER_MATERIAL_NAMES[i]);
         }
-        return RENDER_MATERIAL_NAMES[0];
+        return localizedMaterialName(RENDER_MATERIAL_IDS[0], RENDER_MATERIAL_NAMES[0]);
     }
 
     public static Palette currentPalette(){
@@ -1242,7 +1266,7 @@ public final class MindustrySBranding{
                 grid.left().defaults().height(38f).width(214f).pad(2f);
                 for(int i = 0; i < MATERIAL_IDS.length; i++){
                     final String mId = MATERIAL_IDS[i];
-                    addToggleBtn(grid, MATERIAL_NAMES[i], () -> mId.equals(materialId), () -> {
+                    addToggleBtn(grid, localizedMaterialName(mId, MATERIAL_NAMES[i]), () -> mId.equals(materialId), () -> {
                         materialId = mId;
                         markChanged();
                     });
@@ -1277,7 +1301,7 @@ public final class MindustrySBranding{
                     btn.clearChildren();
                     btn.left().margin(0f, 10f, 0f, 10f);
                     btn.image().color(rgbColor(pr.face)).size(16f).padRight(8f);
-                    Label lbl = btn.add(pr.name).fontScale(0.92f).left().growX().get();
+                    Label lbl = btn.add(localizedPresetName(pr)).fontScale(0.92f).left().growX().get();
                     lbl.setWrap(false);
                     btn.update(() -> btn.setChecked(pr.id.equals(presetId)));
                     if(i % 2 == 1) pGrid.row();
@@ -1300,12 +1324,12 @@ public final class MindustrySBranding{
                 Label pickLbl = pickBtn.add("@iconstudio.pickmain").fontScale(0.92f).left().get();
                 pickLbl.setWrap(false);
 
-                addToggleBtn(genRow, RECIPE_NAMES[0], () -> RECIPE_IDS[0].equals(recipeId), () -> generateFromMain(mainColorRgb, RECIPE_IDS[0])).width(220f);
-                addToggleBtn(genRow, RECIPE_NAMES[1], () -> RECIPE_IDS[1].equals(recipeId), () -> generateFromMain(mainColorRgb, RECIPE_IDS[1])).width(220f);
+                addToggleBtn(genRow, localizedRecipeName(RECIPE_IDS[0], RECIPE_NAMES[0]), () -> RECIPE_IDS[0].equals(recipeId), () -> generateFromMain(mainColorRgb, RECIPE_IDS[0])).width(220f);
+                addToggleBtn(genRow, localizedRecipeName(RECIPE_IDS[1], RECIPE_NAMES[1]), () -> RECIPE_IDS[1].equals(recipeId), () -> generateFromMain(mainColorRgb, RECIPE_IDS[1])).width(220f);
                 genRow.row();
                 genRow.add();
-                addToggleBtn(genRow, RECIPE_NAMES[2], () -> RECIPE_IDS[2].equals(recipeId), () -> generateFromMain(mainColorRgb, RECIPE_IDS[2])).width(220f);
-                addToggleBtn(genRow, RECIPE_NAMES[3], () -> RECIPE_IDS[3].equals(recipeId), () -> generateFromMain(mainColorRgb, RECIPE_IDS[3])).width(220f);
+                addToggleBtn(genRow, localizedRecipeName(RECIPE_IDS[2], RECIPE_NAMES[2]), () -> RECIPE_IDS[2].equals(recipeId), () -> generateFromMain(mainColorRgb, RECIPE_IDS[2])).width(220f);
+                addToggleBtn(genRow, localizedRecipeName(RECIPE_IDS[3], RECIPE_NAMES[3]), () -> RECIPE_IDS[3].equals(recipeId), () -> generateFromMain(mainColorRgb, RECIPE_IDS[3])).width(220f);
             }).row();
 
             // 5. Wires & Finish (3 dot-free modes + 3 finishes)
@@ -1314,7 +1338,7 @@ public final class MindustrySBranding{
                 wGrid.left().defaults().height(36f).width(214f).pad(2f);
                 for(int i = 0; i < WIRE_MODES.length; i++){
                     final String wm = WIRE_MODES[i];
-                    addToggleBtn(wGrid, WIRE_MODE_NAMES[i], () -> wm.equals(wireMode), () -> {
+                    addToggleBtn(wGrid, localizedWireModeName(wm, WIRE_MODE_NAMES[i]), () -> wm.equals(wireMode), () -> {
                         wireMode = wm;
                         markChanged();
                     });
@@ -1326,7 +1350,7 @@ public final class MindustrySBranding{
                 fRow.add("@iconstudio.finish").color(Color.lightGray).padRight(8f);
                 for(int i = 0; i < WIRE_FINISHES.length; i++){
                     final String wf = WIRE_FINISHES[i];
-                    addToggleBtn(fRow, WIRE_FINISH_NAMES[i], () -> wf.equals(wireFinish), () -> {
+                    addToggleBtn(fRow, localizedWireFinishName(wf, WIRE_FINISH_NAMES[i]), () -> wf.equals(wireFinish), () -> {
                         wireFinish = wf;
                         markChanged();
                     }).width(164f);

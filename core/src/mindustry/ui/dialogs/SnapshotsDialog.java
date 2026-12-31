@@ -45,7 +45,7 @@ public class SnapshotsDialog extends BaseDialog{
         shouldPause = true;
 
         addCloseButton();
-        buttons.button("Take Snapshot", Icon.save, () -> {
+        buttons.button("@sidebar.snapshots.take", Icon.save, () -> {
             if(control != null && control.snapshots != null && control.snapshots.takeSnapshot(true)){
                 rebuild();
             }
@@ -94,10 +94,10 @@ public class SnapshotsDialog extends BaseDialog{
             hdr.left();
             hdr.label(() -> {
                 if(control == null || control.snapshots == null) return "";
-                if(!ForkQoL.autoSnapshots) return "[lightgray]Auto-Save Snapshots disabled in MindustryS settings.[]";
-                if(state.gameOver) return "[scarlet]Game Over — choose a snapshot to rewind.[]";
-                if(state.isPaused()) return "[lightgray]Paused — next auto-snapshot in " + formatCountdown(control.snapshots.secondsUntilNextAuto()) + "[]";
-                return "[lightgray]Next auto-snapshot in [accent]" + formatCountdown(control.snapshots.secondsUntilNextAuto()) + "[]";
+                if(!ForkQoL.autoSnapshots) return "[lightgray]" + Core.bundle.get("snapshots.disabled", "Auto-Save Snapshots disabled in MindustryS settings.") + "[]";
+                if(state.gameOver) return "[scarlet]" + Core.bundle.get("snapshots.gameover", "Game Over — choose a snapshot to rewind.") + "[]";
+                if(state.isPaused()) return "[lightgray]" + Core.bundle.format("snapshots.pausednext", formatCountdown(control.snapshots.secondsUntilNextAuto())) + "[]";
+                return "[lightgray]" + Core.bundle.format("snapshots.next", formatCountdown(control.snapshots.secondsUntilNextAuto())) + "[]";
             }).left().growX();
         }).width(Math.min(720f, Core.graphics.getWidth() / Scl.scl(1f) * 0.9f)).padBottom(6f).row();
 
@@ -115,7 +115,7 @@ public class SnapshotsDialog extends BaseDialog{
         listTable.clear();
 
         if(control == null || control.snapshots == null){
-            listTable.add("[lightgray]Snapshot manager unavailable.[]").pad(20f);
+            listTable.add("[lightgray]" + Core.bundle.get("snapshots.unavailable", "Snapshot manager unavailable.") + "[]").pad(20f);
             return;
         }
         lastVersion = control.snapshots.version();
@@ -156,7 +156,7 @@ public class SnapshotsDialog extends BaseDialog{
         }
 
         if(entries.isEmpty()){
-            listTable.add("[lightgray]No saved snapshots yet. Use \"Take Snapshot\" or wait for the auto-snapshot interval.[]")
+            listTable.add("[lightgray]" + Core.bundle.get("snapshots.empty", "No saved snapshots yet. Use \"Take Snapshot\" or wait for the auto-snapshot interval.") + "[]")
                 .labelAlign(Align.center).pad(16f).row();
         }
 
@@ -603,14 +603,14 @@ public class SnapshotsDialog extends BaseDialog{
                 row2.left();
                 row2.table(badges -> {
                     badges.left();
-                    badges.add(entry.manual ? "[accent]MANUAL[]" : "[lightgray]AUTO[]", textStyle).padRight(compact ? 6f : 8f);
+                    badges.add(entry.manual ? "[accent]" + Core.bundle.get("snapshots.manual", "MANUAL") + "[]" : "[lightgray]" + Core.bundle.get("snapshots.auto", "AUTO") + "[]", textStyle).padRight(compact ? 6f : 8f);
                     if(pendingReplace){
                         badges.label(() -> {
-                            if(control == null || control.snapshots == null) return "[orange]WILL REPLACE[]";
+                            if(control == null || control.snapshots == null) return "[orange]" + Core.bundle.get("snapshots.willreplace", "WILL REPLACE") + "[]";
                             if(state != null && state.isPaused()){
-                                return compact ? "[orange]WILL REPLACE[]" : "[orange]WILL REPLACE (PAUSED)[]";
+                                return "[orange]" + Core.bundle.get(compact ? "snapshots.willreplace" : "snapshots.willreplace.paused", compact ? "WILL REPLACE" : "WILL REPLACE (PAUSED)") + "[]";
                             }
-                            return (compact ? "[orange]REPLACE " : "[orange]REPLACING IN ") + formatCountdown(control.snapshots.secondsUntilNextAuto()) + "[]";
+                            return "[orange]" + Core.bundle.format(compact ? "snapshots.replacein.short" : "snapshots.replacein", formatCountdown(control.snapshots.secondsUntilNextAuto())) + "[]";
                         }).style(textStyle);
                     }
                 }).growX().left();
@@ -641,7 +641,7 @@ public class SnapshotsDialog extends BaseDialog{
                     () -> Pal.accent,
                     () -> false,
                     () -> false,
-                    () -> "Rewind to this snapshot",
+                    () -> Core.bundle.get("snapshots.rewind.tip", "Rewind to this snapshot"),
                     () -> confirmRewind(entry)
                 )).size(btnSize).padBottom(bGap).row();
 
@@ -652,7 +652,7 @@ public class SnapshotsDialog extends BaseDialog{
                     () -> entry.pinned ? Pal.accent : Color.white,
                     () -> entry.pinned,
                     () -> false,
-                    () -> entry.pinned ? "Unfavorite snapshot" : "Favorite (prevent auto-cleanup)",
+                    () -> entry.pinned ? Core.bundle.get("snapshots.unfavorite.tip", "Unfavorite snapshot") : Core.bundle.get("snapshots.favorite.tip", "Favorite (prevent auto-cleanup)"),
                     () -> {
                         if(control != null && control.snapshots != null){
                             control.snapshots.togglePin(entry);
@@ -670,7 +670,7 @@ public class SnapshotsDialog extends BaseDialog{
                     () -> Color.white,
                     () -> false,
                     () -> false,
-                    () -> "Export Save",
+                    () -> Core.bundle.get("snapshots.export", "Export Save"),
                     () -> promptSaveAsSlot(entry)
                 )).size(btnSize).padBottom(bGap).row();
 
@@ -681,8 +681,8 @@ public class SnapshotsDialog extends BaseDialog{
                     () -> Pal.remove,
                     () -> false,
                     () -> false,
-                    () -> "Delete snapshot",
-                    () -> ui.showConfirm("@confirm", "Delete this snapshot (Wave " + entry.wave + ")?", () -> {
+                    () -> Core.bundle.get("snapshots.delete.tip", "Delete snapshot"),
+                    () -> ui.showConfirm("@confirm", Core.bundle.format("snapshots.delete.confirm", entry.wave), () -> {
                         if(onAfterDelete != null) onAfterDelete.run();
                         if(control != null && control.snapshots != null){
                             control.snapshots.deleteSnapshot(entry);
@@ -702,8 +702,8 @@ public class SnapshotsDialog extends BaseDialog{
                         () -> Color.white,
                         () -> Pal.accent,
                         () -> false,
-                        () -> "Rewind",
-                        () -> "Rewind to this snapshot",
+                        () -> Core.bundle.get("sidebar.tab.snapshots", "Rewind"),
+                        () -> Core.bundle.get("snapshots.rewind.tip", "Rewind to this snapshot"),
                         () -> confirmRewind(entry)
                     )).padRight(8f);
                     g1.add(createSnapshotLabeledButton(
@@ -712,8 +712,8 @@ public class SnapshotsDialog extends BaseDialog{
                         () -> entry.pinned ? Pal.accent : Color.lightGray,
                         () -> entry.pinned ? Pal.accent : Color.white,
                         () -> entry.pinned,
-                        () -> entry.pinned ? "[gold]Favorited[]" : "Favorite",
-                        () -> entry.pinned ? "Unfavorite snapshot" : "Favorite (prevent auto-cleanup)",
+                        () -> entry.pinned ? "[gold]" + Core.bundle.get("snapshots.favorited", "Favorited") + "[]" : Core.bundle.get("snapshots.favorite", "Favorite"),
+                        () -> entry.pinned ? Core.bundle.get("snapshots.unfavorite.tip", "Unfavorite snapshot") : Core.bundle.get("snapshots.favorite.tip", "Favorite (prevent auto-cleanup)"),
                         () -> {
                             if(control != null && control.snapshots != null){
                                 control.snapshots.togglePin(entry);
@@ -735,8 +735,8 @@ public class SnapshotsDialog extends BaseDialog{
                         () -> Color.white,
                         () -> Color.white,
                         () -> false,
-                        () -> "Export Save",
-                        () -> "Export Save",
+                        () -> Core.bundle.get("snapshots.export", "Export Save"),
+                        () -> Core.bundle.get("snapshots.export", "Export Save"),
                         () -> promptSaveAsSlot(entry)
                     )).padRight(8f);
                     g2.add(createSnapshotLabeledButton(
@@ -745,9 +745,9 @@ public class SnapshotsDialog extends BaseDialog{
                         () -> Pal.remove,
                         () -> Pal.remove,
                         () -> false,
-                        () -> "Delete",
-                        () -> "Delete snapshot",
-                        () -> ui.showConfirm("@confirm", "Delete this snapshot (Wave " + entry.wave + ")?", () -> {
+                        () -> Core.bundle.get("watcher.dialog.delete", "Delete"),
+                        () -> Core.bundle.get("snapshots.delete.tip", "Delete snapshot"),
+                        () -> ui.showConfirm("@confirm", Core.bundle.format("snapshots.delete.confirm", entry.wave), () -> {
                             if(onAfterDelete != null) onAfterDelete.run();
                             if(control != null && control.snapshots != null){
                                 control.snapshots.deleteSnapshot(entry);
@@ -1137,12 +1137,11 @@ public class SnapshotsDialog extends BaseDialog{
     public static void confirmRewind(SnapshotEntry entry){
         if(entry == null || control == null || control.snapshots == null) return;
         StringBuilder msg = new StringBuilder();
-        msg.append("Rewind to [accent]Wave ").append(entry.wave)
-            .append("[] (").append(Strings.formatMillis(entry.playtimeMs)).append(")?");
+        msg.append(Core.bundle.format("snapshots.rewind.confirm", entry.wave, Strings.formatMillis(entry.playtimeMs)));
         if(entry.isSector){
-            msg.append("\n\n[lightgray]Note: Global Tech Tree unlocks and other sectors are not changed.[]");
+            msg.append("\n\n[lightgray]").append(Core.bundle.get("snapshots.rewind.sectornote", "Note: Global Tech Tree unlocks and other sectors are not changed.")).append("[]");
         }else if(net != null && net.server()){
-            msg.append("\n\n[lightgray]All connected players will be resynced to this snapshot.[]");
+            msg.append("\n\n[lightgray]").append(Core.bundle.get("snapshots.rewind.mpnote", "All connected players will be resynced to this snapshot.")).append("[]");
         }
         ui.showConfirm("@confirm", msg.toString(), () -> control.snapshots.rewind(entry));
     }
@@ -1155,7 +1154,7 @@ public class SnapshotsDialog extends BaseDialog{
         ui.showTextInput("@save", "@save.newslot", 30, defName, text -> {
             try{
                 control.snapshots.promoteToSaveSlot(entry, text);
-                ui.showInfoFade("Saved to Load Game slots.");
+                ui.showInfoFade("@snapshots.exported");
             }catch(Throwable t){
                 Log.err(t);
                 ui.showException("[accent]" + Core.bundle.get("savefail"), t);

@@ -784,6 +784,8 @@ public class Control implements ApplicationListener, Loadable{
             if((input instanceof DesktopInput ? Core.input.keyTap(Binding.menu) : Core.input.keyTap(KeyCode.back)) && !ui.restart.isShown() && !ui.minimapfrag.shown()){
                 if(ui.chatfrag.shown()){
                     ui.chatfrag.hide();
+                }else if(ui.consolefrag != null && !mindustry.ui.sidebar.SidebarTools.isConsoleHostedInSidebar() && ui.consolefrag.shown()){
+                    ui.consolefrag.close();
                 }else if(ui.sidebarfrag != null && ui.sidebarfrag.handleEscape()){
                     // consumed by left sidebar
                 }else if(!ui.paused.isShown() && !scene.hasDialog()){

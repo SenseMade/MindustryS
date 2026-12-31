@@ -39,6 +39,9 @@ public final class ChatPanel implements CollapsedHudPanel.ChatRowHost{
         watchersOnly("Watchers");
         public final String label;
         ChatFeedFilter(String label){ this.label = label; }
+        public String localizedLabel(){
+            return Core.bundle != null ? Core.bundle.get("sidebar.chat.filter." + name(), label) : label;
+        }
     }
 
     public interface Host{
@@ -48,6 +51,7 @@ public final class ChatPanel implements CollapsedHudPanel.ChatRowHost{
         Table createScrollBottomOverlay(ScrollPane pane, Boolp pausedAutoScroll, Intp pendingCount, Runnable onJump);
         boolean isAtBottom(@Nullable ScrollPane pane);
         void scrollToBottom(@Nullable ScrollPane pane);
+        void scrollToBottomInstant(@Nullable ScrollPane pane);
         void onTranslationChanged();
     }
 
@@ -71,6 +75,8 @@ public final class ChatPanel implements CollapsedHudPanel.ChatRowHost{
     private int pendingBelow = 0;
     private boolean autoScroll = true;
     private boolean scrollPendingLayout = false;
+    private int scrollTaskSeq = 0;
+    private boolean lastTabVisible = false;
 
     private final ObjectSet<String> hiddenTranslationKeys = new ObjectSet<>();
     private final Seq<CollapsedChatEntry> logEntries = new Seq<>();
@@ -93,7 +99,7 @@ public final class ChatPanel implements CollapsedHudPanel.ChatRowHost{
         Table filterBar = new Table();
         filterBar.left();
         for(ChatFeedFilter f : ChatFeedFilter.values()){
-            Table fb = WatcherRuleDialog.createChamferButton(f.label, Pal.accent, () -> feedFilter == f, () -> {
+            Table fb = WatcherRuleDialog.createChamferButton(f.localizedLabel(), Pal.accent, () -> feedFilter == f, () -> {
                 if(feedFilter != f){
                     feedFilter = f;
                     chatVersion++;
@@ -159,7 +165,7 @@ public final class ChatPanel implements CollapsedHudPanel.ChatRowHost{
             }
         };
         popHeader.left().margin(2f, 6f, 4f, 6f);
-        popHeader.add("[accent]SEND AS[]", Styles.smallLabel).left().growX();
+        popHeader.add("[accent]" + Core.bundle.get("sidebar.chat.sendas", "SEND AS") + "[]", Styles.smallLabel).left().growX();
         popHeader.add("[lightgray]" + ChatTranslator.LANGUAGES.length + "[]", Styles.smallLabel).right();
         sendLangPopoverCard.add(popHeader).width(156f).left().row();
 
@@ -234,15 +240,17 @@ public final class ChatPanel implements CollapsedHudPanel.ChatRowHost{
         field.getStyle().background = null;
         field.getStyle().fontColor = Color.white;
         field.setStyle(field.getStyle());
-        field.setMessageText("Message or /command...");
-        final String[] lastPlaceholder = {"Message or /command..."};
+        String defaultPh = Core.bundle.get("sidebar.chat.placeholder", "Message or /command...");
+        field.setMessageText(defaultPh);
+        final String[] lastPlaceholder = {defaultPh};
         field.update(() -> {
             String nextPh;
             if(ForkQoL.chatSendTranslateLang != null && !ForkQoL.chatSendTranslateLang.isEmpty()){
                 ChatTranslator.LanguageOption opt = ChatTranslator.getLanguageOption(ForkQoL.chatSendTranslateLang);
-                nextPh = "Translate -> " + (opt != null ? opt.displayName : ForkQoL.chatSendTranslateLang) + "...";
+                String langName = opt != null ? opt.displayName : ForkQoL.chatSendTranslateLang;
+                nextPh = Core.bundle.format("sidebar.chat.translateplaceholder", langName);
             }else{
-                nextPh = "Message or /command...";
+                nextPh = Core.bundle.get("sidebar.chat.placeholder", "Message or /command...");
             }
             if(!nextPh.equals(lastPlaceholder[0])){
                 lastPlaceholder[0] = nextPh;
@@ -304,11 +312,10 @@ public final class ChatPanel implements CollapsedHudPanel.ChatRowHost{
                 String sendLang = ForkQoL.chatSendTranslateLang;
                 if(sendLang != null && !sendLang.isEmpty()){
                     ChatTranslator.LanguageOption opt = ChatTranslator.getLanguageOption(sendLang);
-                    return "[accent]Send Translate: " + (opt != null ? opt.displayName + " (" + opt.code + ")" : sendLang) + "[]"
-                        + "\n[lightgray]Left-click: Turn off \u00B7 Right-click: Switch language[]";
+                    String langDisp = opt != null ? opt.displayName + " (" + opt.code + ")" : sendLang;
+                    return Core.bundle.format("sidebar.chat.sendtranslate.on", langDisp);
                 }
-                return "[lightgray]Send Translate: OFF[]"
-                    + "\n[lightgray]Left-click: Select language[]";
+                return Core.bundle.get("sidebar.chat.sendtranslate.off", "[lightgray]Send Translate: OFF[]\n[lightgray]Left-click: Select language[]");
             }).style(Styles.smallLabel);
         }));
         inputBar.add(sendTrBtn).height(24f).padLeft(4f).right();
@@ -337,22 +344,53 @@ public final class ChatPanel implements CollapsedHudPanel.ChatRowHost{
 
     public void clearUnreadAndFollow(){
         unreadCount = 0;
+        feedReconciler.cancelAnimations();
         if(autoScroll){
-            scheduleScrollBottom();
+            snapScrollBottom();
+        }else{
+            snapVisualScroll();
         }
     }
 
     public void resetAutoScrollToBottom(){
         autoScroll = true;
         pendingBelow = 0;
-        scheduleScrollBottom();
+        if(lastTabVisible){
+            scheduleScrollBottom();
+        }else{
+            snapScrollBottom();
+        }
+    }
+
+    public void snapScrollBottom(){
+        scrollTaskSeq++;
+        scrollPendingLayout = false;
+        host.scrollToBottomInstant(scroll);
+    }
+
+    public void snapVisualScroll(){
+        scrollTaskSeq++;
+        scrollPendingLayout = false;
+        feedReconciler.cancelAnimations();
+        scroll.layout();
+        if(autoScroll){
+            host.scrollToBottomInstant(scroll);
+        }else{
+            scroll.updateVisualScroll();
+        }
     }
 
     public void scheduleScrollBottom(){
         scrollPendingLayout = true;
+        int seq = ++scrollTaskSeq;
         Time.runTask(0f, () -> {
+            if(seq != scrollTaskSeq) return;
             scrollPendingLayout = false;
-            host.scrollToBottom(scroll);
+            if(lastTabVisible){
+                host.scrollToBottom(scroll);
+            }else{
+                host.scrollToBottomInstant(scroll);
+            }
         });
     }
 
@@ -430,7 +468,7 @@ public final class ChatPanel implements CollapsedHudPanel.ChatRowHost{
         }else{
             String display = rawMsg;
             if(inFlight){
-                display = rawMsg + " [lightgray](translating...)[]";
+                display = rawMsg + " [lightgray](" + Core.bundle.get("sidebar.chat.translating", "translating...") + ")[]";
             }else if(rec != null && rec.error && !hidden){
                 display = rawMsg + " [scarlet](" + rec.displayText + ")[]";
             }
@@ -523,9 +561,13 @@ public final class ChatPanel implements CollapsedHudPanel.ChatRowHost{
     // ---- Sync ----
 
     public void sync(boolean chatTabVisible){
-        syncLiveTrackers();
+        lastTabVisible = chatTabVisible;
+        syncLiveTrackers(chatTabVisible);
         if(!chatTabVisible){
             feedReconciler.cancelAnimations();
+            if(!scrollPendingLayout && Math.abs(scroll.getVisualScrollY() - scroll.getScrollY()) > 0.5f){
+                scroll.updateVisualScroll();
+            }
         }
 
         int alertsTimelineVer = alerts.timelineVersion();
@@ -567,9 +609,9 @@ public final class ChatPanel implements CollapsedHudPanel.ChatRowHost{
         Seq<ChatFeedReconciler.RowSpec> specs = new Seq<>(Math.max(1, items.size));
         if(items.isEmpty()){
             String emptyMsg = switch(feedFilter){
-                case all -> "[lightgray]Press Enter to chat or type /commands.[]";
-                case chatOnly -> "[lightgray]No chat messages yet.[]";
-                case watchersOnly -> "[lightgray]No watcher events yet.[]";
+                case all -> "[lightgray]" + Core.bundle.get("sidebar.chat.empty.all", "Press Enter to chat or type /commands.") + "[]";
+                case chatOnly -> "[lightgray]" + Core.bundle.get("sidebar.chat.empty.chat", "No chat messages yet.") + "[]";
+                case watchersOnly -> "[lightgray]" + Core.bundle.get("sidebar.chat.empty.watchers", "No watcher events yet.") + "[]";
             };
             specs.add(new ChatFeedReconciler.RowSpec("empty:" + feedFilter.ordinal(), emptyMsg, SidebarTheme.DRAWER_WIDTH - 24f, 2f,
                 slot -> slot.add(emptyMsg, Styles.smallLabel).wrap().width(SidebarTheme.DRAWER_WIDTH - 24f).left()));
@@ -607,10 +649,8 @@ public final class ChatPanel implements CollapsedHudPanel.ChatRowHost{
         }
         if(follow){
             pendingBelow = 0;
-            if(result.fullRebuild){
-                scroll.layout();
-                scroll.setScrollPercentY(1f);
-                scroll.updateVisualScroll();
+            if(result.fullRebuild || !chatTabVisible){
+                snapScrollBottom();
             }else if(result.appended > 0 || result.updated > 0){
                 scheduleScrollBottom();
             }
@@ -622,10 +662,13 @@ public final class ChatPanel implements CollapsedHudPanel.ChatRowHost{
                 scroll.layout();
                 scroll.setScrollYForce(Math.max(0f, prevScrollY - result.movedAboveHeight));
             }
+            if(!chatTabVisible){
+                scroll.updateVisualScroll();
+            }
         }
     }
 
-    private void syncLiveTrackers(){
+    private void syncLiveTrackers(boolean chatTabVisible){
         int liveVer = alerts.liveVersion();
         if(lastLiveAlertsVersion == liveVer && lastLiveFilter == feedFilter) return;
         lastLiveAlertsVersion = liveVer;
@@ -650,14 +693,18 @@ public final class ChatPanel implements CollapsedHudPanel.ChatRowHost{
         }
         liveReconciler.reconcile(liveHost, liveSpecs);
 
-        if(!autoScroll){
-            liveHost.invalidateHierarchy();
-            float newLiveH = liveHost.getPrefHeight();
-            float deltaH = newLiveH - oldLiveH;
-            if(Math.abs(deltaH) > 0.5f){
+        liveHost.invalidateHierarchy();
+        float newLiveH = liveHost.getPrefHeight();
+        float deltaH = newLiveH - oldLiveH;
+        if(Math.abs(deltaH) > 0.5f){
+            if(!autoScroll){
                 float prevY = scroll.getScrollY();
                 scroll.layout();
                 scroll.setScrollYForce(Math.max(0f, prevY + deltaH));
+            }else if(chatTabVisible){
+                scheduleScrollBottom();
+            }else{
+                snapScrollBottom();
             }
         }
     }

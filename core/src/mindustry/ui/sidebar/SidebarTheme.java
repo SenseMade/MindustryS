@@ -49,6 +49,16 @@ public final class SidebarTheme{
         "Red", "Gold", "Mint", "Sky", "Violet", "Coral", "White"
     };
 
+    private static final String[] NOTIF_PRESET_KEYS = {
+        "sidebar.color.red", "sidebar.color.gold", "sidebar.color.mint", "sidebar.color.sky",
+        "sidebar.color.violet", "sidebar.color.coral", "sidebar.color.white"
+    };
+
+    public static String localizedPresetName(int idx){
+        if(idx < 0 || idx >= NOTIF_PRESET_NAMES.length) return "";
+        return arc.Core.bundle != null ? arc.Core.bundle.get(NOTIF_PRESET_KEYS[idx], NOTIF_PRESET_NAMES[idx]) : NOTIF_PRESET_NAMES[idx];
+    }
+
     private SidebarTheme(){}
 
     public static Color alertSeverityColor(@Nullable SidebarAlerts.Severity severity){
