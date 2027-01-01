@@ -280,7 +280,7 @@ public final class AlertRowView{
         if(hasClose){
             ImageButton.ImageButtonStyle closeStyle = new ImageButton.ImageButtonStyle();
             closeStyle.imageUp = Icon.cancelSmall;
-            closeStyle.imageUpColor = new Color(0.75f, 0.78f, 0.84f, 0.55f);
+            closeStyle.imageUpColor = new Color(0.78f, 0.78f, 0.78f, 0.55f);
             closeStyle.imageOverColor = Color.scarlet;
             closeStyle.imageDownColor = Color.white;
             ImageButton closeBtn = new ImageButton(closeStyle);

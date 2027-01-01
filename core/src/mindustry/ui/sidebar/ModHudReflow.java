@@ -494,10 +494,11 @@ public final class ModHudReflow{
         float deltaNeeded = soloFillHeight - curRootH;
         if(deltaNeeded < Scl.scl(20f) && stats.scrollHeightsExpanded == 0) return false;
 
-        // Find the tallest already-overflowing scroll cell recorded in savedTables
+        // Find the primary already-overflowing scroll cell; skip expansion if multiple independent scroll panes compete
         Table bestTable = null;
         int bestIdx = -1;
         float bestOrigH = -1f;
+        int overflowingScrollCount = 0;
 
         for(var entry : savedTables.entries()){
             Table tbl = entry.key;
@@ -509,6 +510,7 @@ public final class ModHudReflow{
                 if(!saved.origScrollOverflowed[i]) continue;
                 float origMaxH = saved.origMaxHeights[i];
                 if(!isSet(origMaxH) || origMaxH <= 0f) continue;
+                overflowingScrollCount++;
                 if(origMaxH > bestOrigH){
                     bestOrigH = origMaxH;
                     bestTable = tbl;
@@ -517,12 +519,13 @@ public final class ModHudReflow{
             }
         }
 
-        if(bestTable == null || bestIdx < 0) return false;
+        if(bestTable == null || bestIdx < 0 || overflowingScrollCount > 1) return false;
         SavedTable saved = savedTables.get(bestTable);
         Cell c = bestTable.getCells().get(bestIdx);
         float curCellH = isSet(getCellMaxHeight(c)) ? getCellMaxHeight(c) : bestOrigH;
-        float targetH = Math.max(bestOrigH, curCellH + deltaNeeded);
-        targetH = Math.min(targetH, soloFillHeight);
+        float siblingH = Math.max(0f, curRootH - curCellH);
+        float maxSafeTarget = Math.max(bestOrigH, soloFillHeight - siblingH);
+        float targetH = Math.min(maxSafeTarget, Math.max(bestOrigH, curCellH + deltaNeeded));
 
         if(targetH > bestOrigH + Scl.scl(12f)){
             float curMinH = getCellMinHeight(c);
@@ -693,7 +696,8 @@ public final class ModHudReflow{
         float prefW = lbl.getPrefWidth();
         if(prefW <= cellBudget + Scl.scl(6f)) return false;
         CharSequence txt = lbl.getText();
-        if(txt == null || txt.length() < 14) return false;
+        // Gate primarily on measured pixel overflow (CJK strings of 4-13 chars can easily overflow a 300dp drawer)
+        if(txt == null || txt.length() < 4) return false;
 
         if(!savedLabelWraps.containsKey(lbl)){
             savedLabelWraps.put(lbl, false);

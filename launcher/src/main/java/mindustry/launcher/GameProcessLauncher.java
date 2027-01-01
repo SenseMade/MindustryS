@@ -260,19 +260,14 @@ public final class GameProcessLauncher{
             && pCoreMask != null
             && !pCoreMask.trim().isEmpty();
 
-        if(useAffinity){
-            cmd.add("cmd.exe");
-            cmd.add("/c");
-            cmd.add("start");
-            cmd.add("\"\"");
-            cmd.add("/b");
-            cmd.add("/affinity");
-            cmd.add(pCoreMask);
-        }
-
+        // Launch Java directly (never via cmd.exe /c start, which mangles &, (), %, ^ in user/install paths).
+        // Pass P-core affinity via JVM property so DesktopLauncher applies it cleanly in-process.
         cmd.add(javaCmd);
         cmd.add("-XX:+ShowCodeDetailsInExceptionMessages");
         cmd.add(errorFlag);
+        if(useAffinity){
+            cmd.add("-Dmindustry.multicore.affinity=" + pCoreMask.trim());
+        }
         if(useSteam){
             cmd.add("-Dmindustry.steam=true");
         }
@@ -317,19 +312,12 @@ public final class GameProcessLauncher{
             && pCoreMask != null
             && !pCoreMask.trim().isEmpty();
 
-        if(useAffinity){
-            cmd.add("cmd.exe");
-            cmd.add("/c");
-            cmd.add("start");
-            cmd.add("\"\"");
-            cmd.add("/b");
-            cmd.add("/affinity");
-            cmd.add(pCoreMask);
-        }
-
         cmd.add(javaCmd);
         cmd.add("-XX:+ShowCodeDetailsInExceptionMessages");
         cmd.add(errorFlag);
+        if(useAffinity){
+            cmd.add("-Dmindustry.multicore.affinity=" + pCoreMask.trim());
+        }
         cmd.add("-Dmindustry.nosteam=true");
         cmd.add("-Dmindustry.data.dir=" + savesDir);
         cmd.add("-jar");

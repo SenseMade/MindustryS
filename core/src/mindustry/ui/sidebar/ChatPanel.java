@@ -146,7 +146,7 @@ public final class ChatPanel implements CollapsedHudPanel.ChatRowHost{
             @Override
             protected void drawBackground(float x, float y){
                 float cut = Scl.scl(8f);
-                Draw.color(0.082f, 0.098f, 0.133f, 0.96f * parentAlpha);
+                Draw.color(0.09f, 0.09f, 0.09f, 0.96f * parentAlpha);
                 SidebarTheme.fillOctagonRect(x, y, width, height, cut);
                 Draw.color(Pal.accent, 0.55f * parentAlpha);
                 SidebarTheme.strokeOctagonRect(x, y, width, height, cut, Scl.scl(1.2f));
@@ -267,7 +267,7 @@ public final class ChatPanel implements CollapsedHudPanel.ChatRowHost{
         Table sendTrBtn = new Table();
         sendTrBtnRef = sendTrBtn;
         sendTrBtn.touchable = Touchable.enabled;
-        final Color trIconDim = new Color(0.75f, 0.79f, 0.85f, 0.75f);
+        final Color trIconDim = new Color(0.78f, 0.78f, 0.78f, 0.75f);
         Image sendTrIcon = sendTrBtn.image(Icon.planetSmall).size(18f).get();
         sendTrIcon.setColor(trIconDim);
         Label sendTrCode = sendTrBtn.add("").style(Styles.smallLabel).color(Pal.accent).padLeft(2f).get();

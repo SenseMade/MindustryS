@@ -112,12 +112,32 @@ public class Drill extends Block{
         Draw.color();
     }
 
+    /** Formats live drill speed as {@code actual/max} when a valid max is known, else {@code actual}. */
+    public static String formatDrillSpeedRatio(float actual, float max){
+        return max > 0f ? (Strings.fixed(actual, 2) + "/" + Strings.fixed(max, 2)) : Strings.fixed(actual, 2);
+    }
+
+    /** Formats single- or two-line placement text with unboosted and (if boostable) boosted {@code actual/max} rates. */
+    public static String formatDrillPlaceText(float actual, float max, float boostMultiplier){
+        String line1 = Core.bundle.format("bar.drillspeed", formatDrillSpeedRatio(actual, max));
+        if(boostMultiplier > 1.001f){
+            return line1 + "\n" + Core.bundle.format("bar.drillspeed.boosted",
+                formatDrillSpeedRatio(actual * boostMultiplier, max * boostMultiplier));
+        }
+        return line1;
+    }
+
     @Override
     public void setBars(){
         super.setBars();
 
         addBar("drillspeed", (DrillBuild e) ->
-             new Bar(() -> Core.bundle.format("bar.drillspeed", Strings.fixed(e.lastDrillSpeed * 60 * e.timeScale(), 2)), () -> Pal.ammo, () -> e.warmup));
+             new Bar(() -> Core.bundle.format("bar.drillspeed",
+                 formatDrillSpeedRatio(e.lastDrillSpeed * 60f * e.timeScale(), e.maxDrillSpeedPerSec())),
+             () -> Pal.ammo, () -> {
+                 float max = e.maxDrillSpeedPerSec();
+                 return max > 0f ? Mathf.clamp((e.lastDrillSpeed * 60f * e.timeScale()) / max) : e.warmup;
+             }));
     }
 
     public Item getDrop(Tile tile){
@@ -148,8 +168,34 @@ public class Drill extends Block{
         countOre(tile);
 
         if(returnItem != null){
-            float width = drawPlaceText(Core.bundle.formatFloat("bar.drillspeed", 60f / getDrillTime(returnItem) * returnCount, 2), x, y, valid);
-            float dx = x * tilesize + offset - width/2f - 4f, dy = y * tilesize + offset + size * tilesize / 2f + 5, s = iconSmall / 4f;
+            // Subtle per-tile footprint highlight showing which tiles actually contribute ore
+            for(Tile other : tile.getLinkedTilesAs(this, tempTiles)){
+                if(other == null) continue;
+                if(getDrop(other) == returnItem){
+                    Draw.color(returnItem.color, 0.24f);
+                    Fill.square(other.worldx(), other.worldy(), tilesize * 0.45f);
+                    Draw.color(returnItem.color, 0.78f);
+                    Lines.stroke(0.8f);
+                    Lines.square(other.worldx(), other.worldy(), tilesize * 0.45f);
+                }else if(canMine(other)){
+                    Draw.color(Color.gray, 0.45f);
+                    Lines.stroke(0.6f);
+                    Lines.square(other.worldx(), other.worldy(), tilesize * 0.40f);
+                }
+            }
+            Draw.reset();
+
+            float perTile = 60f / getDrillTime(returnItem);
+            float actual = perTile * returnCount;
+            float max = perTile * (size * size);
+            float boost = maxBoostMultiplier();
+            boolean hasBoost = boost > 1.001f;
+
+            float width = drawPlaceText(formatDrillPlaceText(actual, max, boost), x, y, valid);
+            float lineStep = hasBoost ? (Fonts.outline.getData().lineHeight * (1f / 4f / arc.scene.ui.layout.Scl.scl(1f))) : 0f;
+            float dx = x * tilesize + offset - width/2f - 4f;
+            float dy = y * tilesize + offset + size * tilesize / 2f + 5f + lineStep;
+            float s = iconSmall / 4f;
             Draw.mixcol(Color.darkGray, 1f);
             Draw.rect(returnItem.fullIcon, dx, dy - 1, s, s);
             Draw.reset();
@@ -171,6 +217,14 @@ public class Drill extends Block{
 
     public float getDrillTime(Item item){
         return (drillTime + hardnessDrillMultiplier * item.hardness) / drillMultipliers.get(item, 1f);
+    }
+
+    /** Maximum steady-state boost speed multiplier if this drill supports a booster consumer, else 1. */
+    public float maxBoostMultiplier(){
+        if(liquidBoostIntensity > 1f && findConsumer(f -> f instanceof ConsumeLiquidBase && f.booster) != null){
+            return liquidBoostIntensity * liquidBoostIntensity;
+        }
+        return 1f;
     }
 
     @Override
@@ -244,6 +298,18 @@ public class Drill extends Block{
 
         public int dominantItems;
         public Item dominantItem;
+
+        /** Effective boost speed multiplier at this drill's current optional booster efficiency. */
+        public float currentBoostMultiplier(){
+            float s = Mathf.lerp(1f, liquidBoostIntensity, optionalEfficiency);
+            return s * s;
+        }
+
+        /** Maximum drill speed (items/s) if all footprint tiles produced {@link #dominantItem} at current boost &amp; overdrive. */
+        public float maxDrillSpeedPerSec(){
+            if(dominantItem == null) return 0f;
+            return (60f / getDrillTime(dominantItem)) * (size * size) * currentBoostMultiplier() * timeScale();
+        }
 
         @Override
         public boolean shouldConsume(){

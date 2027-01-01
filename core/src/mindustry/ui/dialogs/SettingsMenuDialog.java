@@ -501,12 +501,12 @@ public class SettingsMenuDialog extends BaseDialog{
 
         if(!mobile){
             graphics.checkPref("vsync", true, b -> Core.graphics.setVSync(b));
-            graphics.checkPref("fullscreen", false, b -> Core.graphics.setFullscreen(b));
+            graphics.checkPref("fullscreen", false, b -> platform.setFullscreen(b));
 
             Core.graphics.setVSync(Core.settings.getBool("vsync"));
 
             if(Core.settings.getBool("fullscreen")){
-                Core.app.post(() -> Core.graphics.setFullscreen(true));
+                Core.app.post(() -> platform.setFullscreen(true));
             }
         }else if(!ios){
             graphics.checkPref("landscape", false, b -> {
@@ -588,6 +588,36 @@ public class SettingsMenuDialog extends BaseDialog{
         graphics.checkPref("animatedwater", true);
 
         graphics.checkPref("bloom", true, val -> renderer.toggleBloom(val));
+        settings.defaults("qol.bloomresolution", ForkQoL.BLOOM_RES_FULL);
+        ForkQoL.bloomResolution = arc.math.Mathf.clamp(settings.getInt("qol.bloomresolution", ForkQoL.BLOOM_RES_FULL), ForkQoL.BLOOM_RES_FULL, ForkQoL.BLOOM_RES_QUARTER);
+        graphics.pref(new SettingsTable.Setting("qol.bloomresolution"){
+            final String[] keys = {"@setting.qol.bloomresolution.full", "@setting.qol.bloomresolution.half", "@setting.qol.bloomresolution.quarter"};
+
+            @Override
+            public void add(SettingsTable t){
+                ForkQoL.bloomResolution = arc.math.Mathf.clamp(settings.getInt(name, ForkQoL.BLOOM_RES_FULL), ForkQoL.BLOOM_RES_FULL, ForkQoL.BLOOM_RES_QUARTER);
+
+                Table row = new Table();
+                row.left();
+                row.add(title, Styles.outlineLabel).left().padRight(12f);
+
+                Table btns = new Table();
+                btns.left();
+                for(int i = 0; i < keys.length; i++){
+                    final int mode = i;
+                    TextButton btn = btns.button(keys[i], Styles.togglet, () -> {
+                        settings.put(name, mode);
+                        ForkQoL.bloomResolution = mode;
+                    }).height(36f).minWidth(86f).padRight(4f).get();
+                    btn.getLabel().setFontScale(0.88f);
+                    btn.update(() -> btn.setChecked(ForkQoL.bloomResolution == mode));
+                }
+
+                row.add(btns).left();
+                addDesc(t.add(row).minWidth(Math.min(500f, Core.graphics.getWidth() / 1.2f / Scl.scl(1f))).left().padTop(7f).get());
+                t.row();
+            }
+        });
 
         graphics.checkPref("pixelate", false, val -> {
             if(val){
@@ -661,6 +691,7 @@ public class SettingsMenuDialog extends BaseDialog{
             addQoLSection(table, "@setting.qol.section.performance");
             table.checkPref("multicore", true, b -> MultiCoreConfig.enabled = b);
             table.checkPref("gpuinstancing", true, b -> MultiCoreConfig.gpuInstancing = b);
+            table.checkPref("qol.zoomlod", true, b -> ForkQoL.zoomLod = b);
             table.pref(new SettingsTable.Setting("effectdedupmode"){
                 final String[] keys = {
                     "@setting.effectdedupmode.off",
@@ -694,6 +725,13 @@ public class SettingsMenuDialog extends BaseDialog{
                     addDesc(t.add(row).minWidth(Math.min(500f, Core.graphics.getWidth() / 1.2f / Scl.scl(1f))).left().padTop(7f).get());
                     t.row();
                 }
+            });
+            table.sliderPref("qol.simtickcap", SimTickPacer.SLIDER_UNCAPPED_VALUE, SimTickPacer.MIN_CAP_TPS, SimTickPacer.SLIDER_UNCAPPED_VALUE, SimTickPacer.SLIDER_STEP_TPS, s -> {
+                int cap = s > SimTickPacer.MAX_CAP_TPS ? SimTickPacer.TPS_UNCAPPED : s;
+                ForkQoL.simTickCap = cap;
+                return cap <= 0
+                    ? Core.bundle.get("setting.qol.simtickcap.none", "Uncapped")
+                    : Core.bundle.format("setting.qol.simtickcap.text", cap);
             });
 
             addQoLSection(table, "@setting.qol.section.camera");
@@ -934,6 +972,38 @@ public class SettingsMenuDialog extends BaseDialog{
                     t.row();
                     t.add("@setting.qol.chattranslate.disclaimer", Styles.smallLabel)
                         .wrap().width(Math.min(500f, Core.graphics.getWidth() / 1.2f / Scl.scl(1f))).left().padTop(4f).padBottom(4f);
+                    t.row();
+                }
+            });
+
+            addQoLSection(table, "@setting.qol.section.mpstability");
+            table.checkPref("qol.mp.motionsmoothing", true, b -> ForkQoL.mpMotionSmoothing = b);
+            table.checkPref("qol.modquarantine", true, b -> {
+                ForkQoL.modFaultQuarantine = b;
+                if(b){
+                    mindustry.mod.ModFaultQuarantine.wrapModEventListeners();
+                }
+            });
+            table.pref(new SettingsTable.Setting("qol.modquarantine.view"){
+                @Override
+                public void add(SettingsTable t){
+                    Table row = new Table();
+                    row.left();
+                    row.add(title, Styles.outlineLabel).left().padRight(12f);
+                    TextButton btn = row.button("@modquarantine.open", Icon.warningSmall, Styles.flatt, () -> new ModQuarantineDialog().show())
+                        .height(36f).padLeft(4f).padRight(8f).get();
+                    btn.update(() -> {
+                        int q = mindustry.mod.ModFaultQuarantine.quarantinedCount();
+                        int tot = mindustry.mod.ModFaultQuarantine.totalRecordCount();
+                        if(q > 0){
+                            btn.setText("[scarlet]" + Core.bundle.format("modquarantine.open.count", q) + "[]");
+                        }else if(tot > 0){
+                            btn.setText("[accent]" + Core.bundle.format("modquarantine.open.count", tot) + "[]");
+                        }else{
+                            btn.setText(Core.bundle.get("modquarantine.open", "Inspect Faults"));
+                        }
+                    });
+                    addDesc(t.add(row).minWidth(Math.min(500f, Core.graphics.getWidth() / 1.2f / Scl.scl(1f))).left().padTop(5f).get());
                     t.row();
                 }
             });

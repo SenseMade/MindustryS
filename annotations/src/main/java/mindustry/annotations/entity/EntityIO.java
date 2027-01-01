@@ -209,9 +209,8 @@ public class EntityIO{
 
         cont("if(lastUpdated != 0 && updateSpacing != 0)");
 
-        //base calculations
-        st("float timeSinceUpdate = Time.timeSinceMillis(lastUpdated)");
-        st("float alpha = Math.min(timeSinceUpdate / updateSpacing, 2f)");
+        //base calculations (adaptive jitter-smoothed alpha in MP when enabled, vanilla fallback otherwise)
+        st("float alpha = mindustry.net.NetTelemetry.computeSyncAlpha(lastUpdated, updateSpacing)");
 
         //write interpolated data, using slerp / lerp
         for(Svar field : fields){

@@ -155,15 +155,17 @@ public class Duct extends Block implements Autotiler{
             if(under) Draw.z(Layer.blockUnder + 0.2f);
 
             //draw extra ducts facing this one for tiling purposes
-            for(int i = 0; i < 4; i++){
-                if((blending & (1 << i)) != 0){
-                    int dir = r - i;
-                    float rot = i == 0 ? rotation : (dir)*90;
-                    float sx = x + Geometry.d4x(dir) * tilesize*0.75f, sy = y + Geometry.d4y(dir) * tilesize*0.75f;
-                    SliceMode slice = i != 0 ? SliceMode.bottom : SliceMode.top;
-                    if(!instanced || !renderer.instanced.addDuctTop(sliced(topRegions[0], slice), sx, sy, 1f, 1f, rot)){
-                        Draw.z(Layer.blockUnder + 0.2f);
-                        drawAt(sx, sy, 0, rot, slice, under);
+            if(under || Lod.l3){
+                for(int i = 0; i < 4; i++){
+                    if((blending & (1 << i)) != 0){
+                        int dir = r - i;
+                        float rot = i == 0 ? rotation : (dir)*90;
+                        float sx = x + Geometry.d4x(dir) * tilesize*0.75f, sy = y + Geometry.d4y(dir) * tilesize*0.75f;
+                        SliceMode slice = i != 0 ? SliceMode.bottom : SliceMode.top;
+                        if(!instanced || !renderer.instanced.addDuctTop(sliced(topRegions[0], slice), sx, sy, 1f, 1f, rot)){
+                            Draw.z(Layer.blockUnder + 0.2f);
+                            drawAt(sx, sy, 0, rot, slice, under);
+                        }
                     }
                 }
             }

@@ -153,6 +153,8 @@ public class StackConveyor extends Block implements Autotiler{
 
             Tile from = world.tile(link);
 
+            if(!mindustry.graphics.Lod.l2) return;
+
             if(glowRegion.found() && power != null && power.status > 0f){
                 Draw.z(Layer.blockAdditive);
                 Draw.color(glowColor, glowAlpha * power.status);

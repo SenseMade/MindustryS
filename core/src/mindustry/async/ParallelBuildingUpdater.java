@@ -183,7 +183,7 @@ public final class ParallelBuildingUpdater implements EntityGroup.GroupListener<
                             Building[] bItems = bucket.items;
                             int bSize = bucket.size;
                             for(int j = 0; j < bSize; j++){
-                                bItems[j].update();
+                                mindustry.mod.ModFaultQuarantine.runBuildingUpdate(bItems[j]);
                             }
                         });
                     }
@@ -209,10 +209,10 @@ public final class ParallelBuildingUpdater implements EntityGroup.GroupListener<
                         Building b = tItems[i];
                         if(b instanceof Turret.TurretBuild tb && tb.controlled()){
                             ParallelContext.defer(() -> {
-                                if(tb.isAdded()) tb.update();
+                                if(tb.isAdded()) mindustry.mod.ModFaultQuarantine.runBuildingUpdate(tb);
                             });
                         }else{
-                            b.update();
+                            mindustry.mod.ModFaultQuarantine.runBuildingUpdate(b);
                         }
                     }
                 });
@@ -274,6 +274,217 @@ public final class ParallelBuildingUpdater implements EntityGroup.GroupListener<
                 profLocalNs = profTurretNs = profTailNs = 0;
             }
         }
+    }
+
+    /** Resumable cursor for time-sliced building updates across multiple frames. */
+    public static final class SliceCursor{
+        public int stage = 0; // 0..3 = spatial colors, 4 = turrets, 5 = tail, 6 = fallback flat list, 7 = done
+        public int index = 0;
+        public final Seq<Building> flatSnap = new Seq<>(false, 256, Building.class);
+
+        public void reset(){
+            stage = 0;
+            index = 0;
+            flatSnap.size = 0;
+        }
+    }
+
+    /**
+     * Resumable time-sliced variant of {@link #update(EntityGroup)} that yields cleanly once
+     * {@code System.nanoTime() >= deadlineNs} (unless {@code finishNow} is true).
+     * @return {@code true} when all building passes for this tick are complete.
+     */
+    public boolean stepSliced(EntityGroup<Building> group, SliceCursor cursor, long deadlineNs, boolean finishNow){
+        if(finishNow && cursor.stage == 0 && cursor.index == 0){
+            update(group);
+            cursor.stage = 7;
+            return true;
+        }
+
+        if(attachedGroup != group){
+            if(attachedGroup != null){
+                attachedGroup.setListener(null);
+            }
+            resetBuckets();
+            attachedGroup = group;
+            group.setListener(this);
+        }
+
+        var seq = group.rawSeq();
+        int total = seq.size;
+        boolean useSpatial = MultiCoreConfig.enabled
+            && (MultiCoreConfig.parallelBuildings || MultiCoreConfig.parallelTurrets)
+            && total >= MultiCoreConfig.minTurretsForParallel
+            && Vars.world != null && Vars.world.width() > 0 && Vars.world.height() > 0;
+
+        // Non-multicore / small-world flat sliced fallback (chunks of 64 buildings)
+        if(!useSpatial && cursor.stage == 0 && cursor.index == 0){
+            if(synced) resetBuckets();
+            cursor.flatSnap.size = 0;
+            cursor.flatSnap.ensureCapacity(total);
+            System.arraycopy(seq.items, 0, cursor.flatSnap.items, 0, total);
+            cursor.flatSnap.size = total;
+            cursor.stage = 6;
+            cursor.index = 0;
+        }
+
+        if(cursor.stage == 6){
+            Building[] items = cursor.flatSnap.items;
+            int n = cursor.flatSnap.size;
+            while(cursor.index < n){
+                int end = Math.min(n, cursor.index + 64);
+                for(int i = cursor.index; i < end; i++){
+                    Building b = items[i];
+                    if(b != null && b.isAdded()){
+                        mindustry.mod.ModFaultQuarantine.runBuildingUpdate(b);
+                    }
+                    items[i] = null;
+                }
+                cursor.index = end;
+                if(!finishNow && cursor.index < n && System.nanoTime() >= deadlineNs){
+                    return false;
+                }
+            }
+            cursor.flatSnap.size = 0;
+            cursor.stage = 7;
+            return true;
+        }
+
+        ensureChunkGrid();
+        if(!synced){
+            Building[] items = seq.items;
+            for(int i = 0; i < total; i++){
+                Building b = items[i];
+                if(b != null) trackAdd(b);
+            }
+            synced = true;
+        }
+
+        // Stages 0..3: 4 spatial checkerboard colors
+        while(cursor.stage <= 3){
+            int color = cursor.stage;
+            IntSeq colorChunks = activeColors[color];
+            int chunkCount = colorChunks.size;
+            if(chunkCount > 0){
+                int[] chunkIds = colorChunks.items;
+                boolean parallelColor = localCount >= MultiCoreConfig.minBuildingsForParallel
+                    && chunkCount > 2
+                    && colorBuildingCounts[color] >= MultiCoreConfig.minColorBuildingsForParallel;
+                if(parallelColor && cursor.index == 0){
+                    if((colorOrderDirtyMask & (1 << color)) != 0){
+                        sortColorDescending(color);
+                        colorOrderDirtyMask &= ~(1 << color);
+                    }
+                    ParallelContext.runTasks(chunkCount, true, taskIdx -> {
+                        Seq<Building> bucket = chunks[chunkIds[taskIdx]];
+                        Building[] bItems = bucket.items;
+                        int bSize = bucket.size;
+                        for(int j = 0; j < bSize; j++){
+                            Building b = bItems[j];
+                            if(b != null && b.isAdded()) mindustry.mod.ModFaultQuarantine.runBuildingUpdate(b);
+                        }
+                    });
+                    cursor.index = chunkCount;
+                }else{
+                    while(cursor.index < chunkCount && cursor.index < colorChunks.size){
+                        updateSequentialSafe(chunks[chunkIds[cursor.index++]]);
+                        if(!finishNow && cursor.index < chunkCount && System.nanoTime() >= deadlineNs){
+                            return false;
+                        }
+                    }
+                }
+            }
+            cursor.stage++;
+            cursor.index = 0;
+            if(!finishNow && System.nanoTime() >= deadlineNs){
+                return false;
+            }
+        }
+
+        // Stage 4: Turrets & projectors
+        if(cursor.stage == 4){
+            int turretCount = turrets.size;
+            if(turretCount > 0){
+                if(MultiCoreConfig.useParallelTurrets(turretCount) && cursor.index == 0){
+                    var present = Vars.state.teams.present;
+                    for(int i = 0; i < present.size; i++) present.items[i].tree();
+                    Building[] tItems = turrets.items;
+                    ParallelContext.forEachRange(turretCount, 64, true, (slice, start, end) -> {
+                        for(int i = start; i < end; i++){
+                            Building b = tItems[i];
+                            if(b == null || !b.isAdded()) continue;
+                            if(b instanceof Turret.TurretBuild tb && tb.controlled()){
+                                ParallelContext.defer(() -> {
+                                    if(tb.isAdded()) mindustry.mod.ModFaultQuarantine.runBuildingUpdate(tb);
+                                });
+                            }else{
+                                mindustry.mod.ModFaultQuarantine.runBuildingUpdate(b);
+                            }
+                        }
+                    });
+                    cursor.index = turretCount;
+                }else{
+                    if(cursor.index == 0){
+                        cursor.flatSnap.size = 0;
+                        cursor.flatSnap.ensureCapacity(turretCount);
+                        System.arraycopy(turrets.items, 0, cursor.flatSnap.items, 0, turretCount);
+                        cursor.flatSnap.size = turretCount;
+                    }
+                    Building[] items = cursor.flatSnap.items;
+                    int n = cursor.flatSnap.size;
+                    while(cursor.index < n){
+                        int end = Math.min(n, cursor.index + 64);
+                        for(int i = cursor.index; i < end; i++){
+                            Building b = items[i];
+                            if(b != null && b.isAdded()) mindustry.mod.ModFaultQuarantine.runBuildingUpdate(b);
+                            items[i] = null;
+                        }
+                        cursor.index = end;
+                        if(!finishNow && cursor.index < n && System.nanoTime() >= deadlineNs){
+                            return false;
+                        }
+                    }
+                    cursor.flatSnap.size = 0;
+                }
+            }
+            cursor.stage = 5;
+            cursor.index = 0;
+            if(!finishNow && System.nanoTime() >= deadlineNs){
+                return false;
+            }
+        }
+
+        // Stage 5: Sequential tail (logic processors, factories, cores, mass drivers, etc.) in batches of 32
+        if(cursor.stage == 5){
+            int tailCount = tail.size;
+            if(tailCount > 0){
+                if(cursor.index == 0){
+                    cursor.flatSnap.size = 0;
+                    cursor.flatSnap.ensureCapacity(tailCount);
+                    System.arraycopy(tail.items, 0, cursor.flatSnap.items, 0, tailCount);
+                    cursor.flatSnap.size = tailCount;
+                }
+                Building[] items = cursor.flatSnap.items;
+                int n = cursor.flatSnap.size;
+                while(cursor.index < n){
+                    int end = Math.min(n, cursor.index + 32);
+                    for(int i = cursor.index; i < end; i++){
+                        Building b = items[i];
+                        if(b != null && b.isAdded()) mindustry.mod.ModFaultQuarantine.runBuildingUpdate(b);
+                        items[i] = null;
+                    }
+                    cursor.index = end;
+                    if(!finishNow && cursor.index < n && System.nanoTime() >= deadlineNs){
+                        return false;
+                    }
+                }
+                cursor.flatSnap.size = 0;
+            }
+            cursor.stage = 7;
+            cursor.index = 0;
+        }
+
+        return true;
     }
 
     private void trackAdd(Building b){
@@ -460,7 +671,7 @@ public final class ParallelBuildingUpdater implements EntityGroup.GroupListener<
             Building b = snap[i];
             snap[i] = null;
             if(b != null && b.isAdded()){
-                b.update();
+                mindustry.mod.ModFaultQuarantine.runBuildingUpdate(b);
             }
         }
         seqSnapshot.size = 0;
@@ -479,6 +690,11 @@ public final class ParallelBuildingUpdater implements EntityGroup.GroupListener<
     }
 
     private static byte classify(Building b){
+        // Never run modded building subclasses on worker threads: custom updateTile() overrides may mutate
+        // global state, Groups, Events, or distant tiles unsafely. Route them to the main-thread tail pass.
+        if(b == null || b.block == null || b.block.minfo.mod != null || mindustry.mod.ModFaultQuarantine.isModObject(b)){
+            return GROUP_TAIL;
+        }
         if(isLocalSafe(b)) return GROUP_LOCAL;
         if(b instanceof Turret.TurretBuild) return GROUP_TURRET;
         if(b instanceof Unloader.UnloaderBuild || b instanceof DirectionalUnloader.DirectionalUnloaderBuild) return GROUP_UNLOADER;

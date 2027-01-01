@@ -103,6 +103,9 @@ public abstract class ClientLauncher extends ApplicationCore implements Platform
         if(!OS.isIos) Log.info("[RAM] Available: @", Strings.formatByteCount(ram));
 
         Time.setDeltaProvider(() -> {
+            if(logic != null && logic.isExecutingSimSlice()){
+                return logic.tickPacer.currentTickDelta60();
+            }
             float result = Core.graphics.getDeltaTime() * 60f;
             return (Float.isNaN(result) || Float.isInfinite(result)) ? 1f : Mathf.clamp(result, 0.0001f, maxDeltaClient);
         });
@@ -275,7 +278,8 @@ public abstract class ClientLauncher extends ApplicationCore implements Platform
                 for(ApplicationListener listener : modules){
                     listener.init();
                 }
-                mods.eachClass(Mod::init);
+                ModFaultQuarantine.init();
+                mods.orderedMods().each(p -> p.main != null, ModFaultQuarantine::runModInit);
                 EffectSizeProber.beginStartupSession();
                 finished = true;
                 Events.fire(new ClientLoadEvent());
@@ -311,15 +315,18 @@ public abstract class ClientLauncher extends ApplicationCore implements Platform
 
         PerfCounter.update.end();
 
-        long rawUpdate = PerfCounter.update.latestValueNs();
-        for(var other : PerfCounter.displayedCounters){
-            if(other != PerfCounter.other) rawUpdate -= other.latestValueNs();
-        }
-        PerfCounter.other.add(rawUpdate);
-
+        // Ensure counters that did not run on this frame (e.g. sliced stages) record 0 BEFORE computing `other`
         for(var counter : PerfCounter.all){
-            counter.checkUpdate();
+            if(counter != PerfCounter.other){
+                counter.checkUpdate();
+            }
         }
+
+        long rawUpdate = PerfCounter.update.currentFrameValueNs();
+        for(var other : PerfCounter.displayedCounters){
+            if(other != PerfCounter.other) rawUpdate -= other.currentFrameValueNs();
+        }
+        PerfCounter.other.add(Math.max(0L, rawUpdate));
     }
 
     @Override

@@ -66,7 +66,12 @@ public enum PerfCounter{
         if(!began) return;
         lastUpdateFrame = Core.graphics.getFrameId();
         began = false;
-        mean.add(Time.timeSinceNanos(beginTime) - subtract);
+        mean.add(Math.max(0L, Time.timeSinceNanos(beginTime) - subtract));
+    }
+
+    /** Returns the latest sample only if it was recorded on the current frame; otherwise 0 (never stale). */
+    public long currentFrameValueNs(){
+        return (Core.graphics != null && lastUpdateFrame == Core.graphics.getFrameId()) ? (long)mean.latest() : 0L;
     }
 
     public void checkUpdate(){

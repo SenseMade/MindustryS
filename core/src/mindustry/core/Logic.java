@@ -2,6 +2,7 @@ package mindustry.core;
 
 import arc.*;
 import arc.math.*;
+import arc.struct.*;
 import arc.util.*;
 import mindustry.*;
 import mindustry.ai.*;
@@ -41,8 +42,43 @@ public class Logic implements ApplicationListener{
     private final ParallelBulletUpdater parallelBullets = new ParallelBulletUpdater();
     private final ParallelMiscUpdater parallelMisc = new ParallelMiscUpdater();
 
+    public final SimTickPacer tickPacer = new SimTickPacer();
+    public final RenderInterpolator renderInterpolator = new RenderInterpolator();
+
+    // Resumable cross-tick slicer state (used only when ForkQoL.simTickCap >= 60)
+    private int sliceStage = 0;
+    private final ParallelBuildingUpdater.SliceCursor buildingSliceCursor = new ParallelBuildingUpdater.SliceCursor();
+    private final Seq<Unit> unitSliceSnap = new Seq<>(false, 256, Unit.class);
+    private int unitSliceIndex = 0;
+    private boolean lastUpdateWasPaused = false;
+    private boolean runStateCheckInTick = false;
+    private boolean executingSimSlice = false;
+
+    public boolean isExecutingSimSlice(){
+        return executingSimSlice;
+    }
+
     public ParallelBuildingUpdater parallelBuildings(){
         return parallelBuildings;
+    }
+
+    public void resetTimeSlicing(){
+        tickPacer.reset();
+        renderInterpolator.reset();
+        sliceStage = 0;
+        buildingSliceCursor.reset();
+        unitSliceSnap.size = 0;
+        unitSliceIndex = 0;
+    }
+
+    public void flushTimeSlicing(){
+        if(tickPacer.isTickInFlight()){
+            tickPacer.flushInFlight();
+        }
+        sliceStage = 0;
+        buildingSliceCursor.reset();
+        unitSliceSnap.size = 0;
+        unitSliceIndex = 0;
     }
 
     public void onBuildingProximityChanged(Building b){
@@ -50,6 +86,15 @@ public class Logic implements ApplicationListener{
     }
 
     public Logic(){
+
+        Events.on(WorldLoadEvent.class, e -> resetTimeSlicing());
+        Events.on(ResetEvent.class, e -> resetTimeSlicing());
+        Events.on(StateChangeEvent.class, e -> {
+            if(e.to != State.playing){
+                flushTimeSlicing();
+                renderInterpolator.reset();
+            }
+        });
 
         Events.on(BlockDestroyEvent.class, event -> {
             //skip if rule is off
@@ -503,6 +548,29 @@ public class Logic implements ApplicationListener{
         Core.settings.manualSave();
     }
 
+    private void updatePhysicsQuadTrees(){
+        if(MultiCoreConfig.useParallelQuadTrees() && Groups.bullet.size() >= MultiCoreConfig.minQuadTreeEntitiesForParallel && Groups.unit.size() >= MultiCoreConfig.minQuadTreeEntitiesForParallel){
+            ParallelContext.runDual(Groups.bullet::updatePhysics, Groups.unit::updatePhysics);
+        }else{
+            Groups.bullet.updatePhysics();
+            Groups.unit.updatePhysics();
+        }
+    }
+
+    private void updatePowerGraphs(){
+        int pgCount = Groups.powerGraph.size();
+        if(MultiCoreConfig.useParallelPower(pgCount)){
+            var pgItems = Groups.powerGraph.rawSeq().items;
+            ParallelContext.forEachRange(pgCount, 1, (start, end) -> {
+                for(int i = start; i < end; i++){
+                    pgItems[i].update();
+                }
+            });
+        }else{
+            Groups.powerGraph.update();
+        }
+    }
+
     protected void updateEntities(){
         boolean editor = state.isEditor();
 
@@ -510,12 +578,7 @@ public class Logic implements ApplicationListener{
 
         PerfCounter.entityMisc.begin();
         Groups.updatePooling();
-        if(MultiCoreConfig.useParallelQuadTrees() && Groups.bullet.size() >= MultiCoreConfig.minQuadTreeEntitiesForParallel && Groups.unit.size() >= MultiCoreConfig.minQuadTreeEntitiesForParallel){
-            ParallelContext.runDual(Groups.bullet::updatePhysics, Groups.unit::updatePhysics);
-        }else{
-            Groups.bullet.updatePhysics();
-            Groups.unit.updatePhysics();
-        }
+        updatePhysicsQuadTrees();
         Groups.player.update();
         parallelMisc.updateEffects(Groups.effect);
         if(!editor) parallelMisc.updateAll(Groups.all);
@@ -531,17 +594,7 @@ public class Logic implements ApplicationListener{
 
         PerfCounter.powerUpdate.begin();
         if(!editor){
-            int pgCount = Groups.powerGraph.size();
-            if(MultiCoreConfig.useParallelPower(pgCount)){
-                var pgItems = Groups.powerGraph.rawSeq().items;
-                ParallelContext.forEachRange(pgCount, 1, (start, end) -> {
-                    for(int i = start; i < end; i++){
-                        pgItems[i].update();
-                    }
-                });
-            }else{
-                Groups.powerGraph.update();
-            }
+            updatePowerGraphs();
         }
         PerfCounter.powerUpdate.end();
 
@@ -554,6 +607,233 @@ public class Logic implements ApplicationListener{
         PerfCounter.bulletUpdate.end();
 
         PerfCounter.entityUpdate.end();
+    }
+
+    private final SimTickPacer.TickStepper tickStepper = new SimTickPacer.TickStepper(){
+        @Override
+        public boolean stepSlice(float simDelta60, long budgetNs, boolean finishNow, boolean allowCommit){
+            boolean editor = state.isEditor();
+            long deadlineNs = finishNow ? Long.MAX_VALUE : (System.nanoTime() + budgetNs);
+
+            // Preserve real render delta for Control/Renderer/UI; bind exact simulation delta during slice execution
+            float prevDelta = Time.delta;
+            executingSimSlice = true;
+            Time.delta = simDelta60;
+            PerfCounter.entityUpdate.beginPart();
+            try{
+                // Stage 0: Tick preamble (events, Time.update, weather, AI, wave timer, pooling, quadtrees)
+                if(sliceStage == 0){
+                    Events.fire(Trigger.beforeGameUpdate);
+
+                    state.tick += simDelta60;
+                    state.updateId++;
+                    state.teams.updateTeamStats();
+                    MapPreviewLoader.checkPreviews();
+
+                    if(state.rules.fog){
+                        fogControl.update();
+                    }
+                    if(state.isCampaign()){
+                        state.rules.sector.info.update();
+                        universe.update();
+                    }
+                    // Advance Time.time, Time.globalTime, and Time.run(...) timers by exact simDelta60
+                    Time.update();
+                    Time.delta = simDelta60;
+
+                    logicVars.update();
+
+                    if(!net.client() && !editor){
+                        updateWeather();
+                        updateTeamAiAndRules();
+                    }
+                    if(!editor){
+                        state.rules.objectives.update();
+                    }
+                    if(state.rules.waves && state.rules.waveTimer && !state.gameOver){
+                        if(!isWaitingWave()){
+                            state.wavetime = Math.max(state.wavetime - Time.delta, 0);
+                        }
+                    }
+                    if(!net.client() && state.wavetime <= 0 && state.rules.waves){
+                        runWave();
+                    }
+
+                    state.envAttrs.clear();
+                    state.envAttrs.add(state.rules.attributes);
+                    Groups.weather.each(w -> state.envAttrs.add(w.weather.attrs, w.opacity));
+
+                    PerfCounter.entityMisc.beginPart();
+                    Groups.updatePooling();
+                    updatePhysicsQuadTrees();
+                    Groups.player.update();
+                    PerfCounter.entityMisc.endPart();
+
+                    buildingSliceCursor.reset();
+                    unitSliceSnap.size = 0;
+                    unitSliceIndex = 0;
+                    sliceStage = 1;
+                    if(!finishNow && System.nanoTime() >= deadlineNs){
+                        return false;
+                    }
+                }
+
+                // Stage 1: Units (matches vanilla order: Units -> Power -> Buildings -> Bullets)
+                if(sliceStage == 1){
+                    PerfCounter.unitUpdate.beginPart();
+                    boolean uDone = stepUnitsSliced(editor, deadlineNs, finishNow);
+                    PerfCounter.unitUpdate.endPart();
+                    if(!uDone){
+                        return false;
+                    }
+                    sliceStage = 2;
+                    if(!finishNow && System.nanoTime() >= deadlineNs){
+                        return false;
+                    }
+                }
+
+                // Stage 2: Power graphs
+                if(sliceStage == 2){
+                    PerfCounter.powerUpdate.beginPart();
+                    if(!editor){
+                        updatePowerGraphs();
+                    }
+                    PerfCounter.powerUpdate.endPart();
+                    sliceStage = 3;
+                    if(!finishNow && System.nanoTime() >= deadlineNs){
+                        return false;
+                    }
+                }
+
+                // Stage 3: Buildings (resumable across spatial chunks, turrets, and logic tail)
+                if(sliceStage == 3){
+                    PerfCounter.buildingUpdate.beginPart();
+                    boolean bDone = editor || parallelBuildings.stepSliced(Groups.build, buildingSliceCursor, deadlineNs, finishNow);
+                    PerfCounter.buildingUpdate.endPart();
+                    if(!bDone){
+                        return false;
+                    }
+                    sliceStage = 4;
+                    if(!finishNow && System.nanoTime() >= deadlineNs){
+                        return false;
+                    }
+                }
+
+                // Stage 4: Bullets + Collisions
+                if(sliceStage == 4){
+                    PerfCounter.bulletUpdate.beginPart();
+                    if(!editor) parallelBullets.updateAndCollide(Groups.bullet);
+                    PerfCounter.bulletUpdate.endPart();
+                    sliceStage = 5;
+                    if(!finishNow && System.nanoTime() >= deadlineNs){
+                        return false;
+                    }
+                }
+
+                // Stage 5: Final commit (effects, misc entities, afterGameUpdate, game state check)
+                // If allowCommit is false (cross-tick start on a frame that already finished a tick), pause right here!
+                if(!allowCommit){
+                    return false;
+                }
+
+                PerfCounter.entityMisc.beginPart();
+                parallelMisc.updateEffects(Groups.effect);
+                if(!editor) parallelMisc.updateAll(Groups.all);
+                PerfCounter.entityMisc.endPart();
+
+                Events.fire(Trigger.afterGameUpdate);
+                if(runStateCheckInTick){
+                    checkGameState();
+                }
+
+                sliceStage = 0;
+                buildingSliceCursor.reset();
+                unitSliceSnap.size = 0;
+                unitSliceIndex = 0;
+                return true;
+            }finally{
+                PerfCounter.entityUpdate.endPart();
+                executingSimSlice = false;
+                Time.delta = prevDelta;
+            }
+        }
+
+        @Override
+        public void onTickCompleted(float simDelta60){
+            renderInterpolator.captureCompletedTick(Time.time);
+        }
+    };
+
+    private boolean stepUnitsSliced(boolean editor, long deadlineNs, boolean finishNow){
+        if(editor){
+            Groups.unit.update(u -> u.isPlayer() || u.spawnedByCore);
+            return true;
+        }
+        var seq = Groups.unit.rawSeq();
+        int total = seq.size;
+        if(finishNow || (unitSliceIndex == 0 && MultiCoreConfig.useParallelUnits(total))){
+            parallelUnits.update(Groups.unit);
+            return true;
+        }
+        if(unitSliceIndex == 0){
+            unitSliceSnap.size = 0;
+            unitSliceSnap.ensureCapacity(total);
+            System.arraycopy(seq.items, 0, unitSliceSnap.items, 0, total);
+            unitSliceSnap.size = total;
+        }
+        Unit[] items = unitSliceSnap.items;
+        int n = unitSliceSnap.size;
+        while(unitSliceIndex < n){
+            int end = Math.min(n, unitSliceIndex + 64);
+            for(int i = unitSliceIndex; i < end; i++){
+                Unit u = items[i];
+                if(u != null && u.isAdded()){
+                    mindustry.mod.ModFaultQuarantine.runUnitUpdate(u);
+                }
+                items[i] = null;
+            }
+            unitSliceIndex = end;
+            if(!finishNow && unitSliceIndex < n && System.nanoTime() >= deadlineNs){
+                return false;
+            }
+        }
+        unitSliceSnap.size = 0;
+        unitSliceIndex = 0;
+        return true;
+    }
+
+    private void updateTeamAiAndRules(){
+        for(TeamData data : state.teams.getActive()){
+            var rules = data.team.rules();
+            if(rules.fillItems && data.cores.size > 0){
+                var core = data.cores.first();
+                content.items().each(i -> {
+                    if(i.isOnPlanet(Vars.state.getPlanet()) && !i.isHidden()){
+                        core.items.set(i, core.getMaximumAccepted(i));
+                    }
+                });
+            }
+            if(rules.buildAi && !state.rules.pvp){
+                if(data.buildAi == null) data.buildAi = new BaseBuilderAI(data);
+                data.buildAi.update();
+            }
+            if(rules.rtsAi){
+                if(data.rtsAi == null) data.rtsAi = new RtsAI(data);
+                data.rtsAi.update();
+            }
+            if(rules.prebuildAi && !state.isEditor()){
+                for(var core : data.cores){
+                    var units = data.getUnits(((CoreBlock)core.block).unitType);
+                    if(units == null || !units.contains(u -> u.flag == core.pos())){
+                        Unit unit = ((CoreBlock)core.block).unitType.spawn(core, data.team);
+                        unit.flag = core.pos();
+                        unit.add();
+                        Units.notifyUnitSpawn(unit);
+                        Fx.spawn.at(unit);
+                    }
+                }
+            }
+        }
     }
 
     @Override
@@ -579,102 +859,103 @@ public class Logic implements ApplicationListener{
             }
 
             if(!state.isPaused()){
-                Events.fire(Trigger.beforeGameUpdate);
-
-                float delta = Core.graphics.getDeltaTime();
-                state.tick += Float.isNaN(delta) || Float.isInfinite(delta) ? 0f : delta * 60f;
-                state.updateId ++;
-                state.teams.updateTeamStats();
-                MapPreviewLoader.checkPreviews();
-
-                if(state.rules.fog){
-                    fogControl.update();
+                if(lastUpdateWasPaused){
+                    lastUpdateWasPaused = false;
+                    // Fresh frame clock after unpause so we don't accumulate paused wall-clock time
+                    tickPacer.reset();
+                    renderInterpolator.captureCompletedTick(Time.time);
                 }
 
-                if(state.isCampaign()){
-                    state.rules.sector.info.update();
-                }
+                if(!headless && !state.isEditor() && !net.active() && tickPacer.isCapped()){
+                    // Keep Time.delta fresh for Control / Renderer / UI at true native render FPS while slicing
+                    float rawDelta = Core.graphics.getDeltaTime();
+                    float frameDelta60 = (Float.isNaN(rawDelta) || Float.isInfinite(rawDelta)) ? 1f : Mathf.clamp(rawDelta * 60f, 0.0001f, maxDeltaClient);
+                    Time.delta = frameDelta60;
 
-                if(state.isCampaign()){
-                    universe.update();
-                }
-                Time.update();
+                    runStateCheckInTick = runStateCheck;
+                    tickPacer.updateFrame(System.nanoTime(), frameDelta60, tickStepper);
+                    // Commit exactly one per-frame sample for each sliced stage counter (0 if that stage didn't run on this frame)
+                    PerfCounter.entityUpdate.finishParts();
+                    PerfCounter.entityMisc.finishParts();
+                    PerfCounter.unitUpdate.finishParts();
+                    PerfCounter.powerUpdate.finishParts();
+                    PerfCounter.buildingUpdate.finishParts();
+                    PerfCounter.bulletUpdate.finishParts();
+                }else{
+                    // Uncapped (default), headless, editor, or multiplayer -> exact untouched vanilla 1:1 path
+                    if(tickPacer.isTickInFlight()){
+                        flushTimeSlicing();
+                    }
+                    Events.fire(Trigger.beforeGameUpdate);
 
-                logicVars.update();
+                    float delta = Core.graphics.getDeltaTime();
+                    state.tick += Float.isNaN(delta) || Float.isInfinite(delta) ? 0f : delta * 60f;
+                    state.updateId ++;
+                    state.teams.updateTeamStats();
+                    MapPreviewLoader.checkPreviews();
 
-                //weather is serverside
-                if(!net.client() && !state.isEditor()){
-                    updateWeather();
+                    if(state.rules.fog){
+                        fogControl.update();
+                    }
 
-                    for(TeamData data : state.teams.getActive()){
-                        var rules = data.team.rules();
-                        if(rules.fillItems && data.cores.size > 0){
-                            var core = data.cores.first();
-                            content.items().each(i -> {
-                                if(i.isOnPlanet(Vars.state.getPlanet()) && !i.isHidden()){
-                                    core.items.set(i, core.getMaximumAccepted(i));
-                                }
-                            });
-                        }
-                        //does not work on PvP so built-in attack maps can have it on by default without issues
-                        if(rules.buildAi && !state.rules.pvp){
-                            if(data.buildAi == null) data.buildAi = new BaseBuilderAI(data);
-                            data.buildAi.update();
-                        }
+                    if(state.isCampaign()){
+                        state.rules.sector.info.update();
+                    }
 
-                        if(rules.rtsAi){
-                            if(data.rtsAi == null) data.rtsAi = new RtsAI(data);
-                            data.rtsAi.update();
-                        }
+                    if(state.isCampaign()){
+                        universe.update();
+                    }
+                    Time.update();
 
-                        //spawn units for prebuild AI cores
-                        if(rules.prebuildAi && !state.isEditor()){
-                            for(var core : data.cores){
-                                var units = data.getUnits(((CoreBlock)core.block).unitType);
-                                if(units == null || !units.contains(u -> u.flag == core.pos())){
-                                    Unit unit = ((CoreBlock)core.block).unitType.spawn(core, data.team);
-                                    unit.flag = core.pos();
-                                    unit.add();
-                                    Units.notifyUnitSpawn(unit);
-                                    Fx.spawn.at(unit);
-                                }
-                            }
+                    logicVars.update();
+
+                    //weather is serverside
+                    if(!net.client() && !state.isEditor()){
+                        updateWeather();
+                        updateTeamAiAndRules();
+                    }
+
+                    if(!state.isEditor()){
+                        state.rules.objectives.update();
+                    }
+
+                    if(state.rules.waves && state.rules.waveTimer && !state.gameOver){
+                        if(!isWaitingWave()){
+                            state.wavetime = Math.max(state.wavetime - Time.delta, 0);
                         }
                     }
-                }
 
-                if(!state.isEditor()){
-                    state.rules.objectives.update();
-                }
+                    if(!net.client() && state.wavetime <= 0 && state.rules.waves){
+                        runWave();
+                    }
 
-                if(state.rules.waves && state.rules.waveTimer && !state.gameOver){
-                    if(!isWaitingWave()){
-                        state.wavetime = Math.max(state.wavetime - Time.delta, 0);
+                    //apply weather attributes
+                    state.envAttrs.clear();
+                    state.envAttrs.add(state.rules.attributes);
+                    Groups.weather.each(w -> state.envAttrs.add(w.weather.attrs, w.opacity));
+
+                    updateEntities();
+
+                    Events.fire(Trigger.afterGameUpdate);
+                    if(runStateCheck){
+                        checkGameState();
                     }
                 }
-
-                if(!net.client() && state.wavetime <= 0 && state.rules.waves){
-                    runWave();
+            }else{
+                if(!lastUpdateWasPaused){
+                    lastUpdateWasPaused = true;
+                    flushTimeSlicing();
+                    renderInterpolator.captureCompletedTick(Time.time);
                 }
-
-                //apply weather attributes
-                state.envAttrs.clear();
-                state.envAttrs.add(state.rules.attributes);
-                Groups.weather.each(w -> state.envAttrs.add(w.weather.attrs, w.opacity));
-
-                updateEntities();
-
-                Events.fire(Trigger.afterGameUpdate);
-            }
-
-            if(runStateCheck){
-                checkGameState();
+                if(runStateCheck){
+                    checkGameState();
+                }
             }
         }else if(netServer.isWaitingForPlayers() && runStateCheck){
             checkGameState();
         }
 
-        PerfCounter.stateUpdate.end(PerfCounter.entityUpdate.latestValueNs());
+        PerfCounter.stateUpdate.end(PerfCounter.entityUpdate.currentFrameValueNs());
     }
 
     /** @return whether the wave timer is paused due to enemies */

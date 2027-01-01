@@ -409,6 +409,7 @@ public class NetClient implements ApplicationListener{
     @Remote(variants = Variant.one)
     public static void pingResponse(long time){
         netClient.ping = Time.timeSinceMillis(time);
+        NetTelemetry.recordPingSample(netClient.ping);
     }
 
     @Remote(variants = Variant.one)
@@ -564,7 +565,9 @@ public class NetClient implements ApplicationListener{
     @Remote(variants = Variant.both, priority = PacketPriority.low, unreliable = true)
     public static void entitySnapshot(short amount, byte[] data){
         try{
-            netClient.lastSnapshotTimestamp = Time.millis();
+            long now = Time.millis();
+            netClient.lastSnapshotTimestamp = now;
+            NetTelemetry.recordEntitySnapshot(now);
             netClient.byteStream.setBytes(data);
             DataInputStream input = netClient.dataStream;
             Reads reads = netClient.dataStreamReads;
@@ -631,6 +634,7 @@ public class NetClient implements ApplicationListener{
                 state.set(paused ? State.paused : State.playing);
             }
             state.serverTps = tps & 0xff;
+            NetTelemetry.recordStateSnapshot(state.serverTps);
 
             //note that this is far from a guarantee that random state is synced - tiny changes in delta and ping can throw everything off again.
             //syncing will only make much of a difference when rand() is called infrequently
@@ -725,6 +729,7 @@ public class NetClient implements ApplicationListener{
         quiet = false;
         lastSent = 0;
         lastSnapshotTimestamp = 0;
+        NetTelemetry.reset();
 
         Groups.clear();
         ui.chatfrag.clearMessages();

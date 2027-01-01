@@ -41,7 +41,7 @@ public final class ParallelBulletUpdater{
                     Bullet b = items[i];
                     if(b != null){
                         b.fusedBroadphaseId = activeStamp;
-                        b.update();
+                        mindustry.mod.ModFaultQuarantine.runBulletUpdate(b);
                         if(b.fusedBroadphaseId == activeStamp){
                             Vars.collisions.collectBulletCollisions(b, slice);
                         }
@@ -102,7 +102,7 @@ public final class ParallelBulletUpdater{
                     for(int i = start; i < end; i++){
                         Bullet b = items[i];
                         if(b != null){
-                            b.update();
+                            mindustry.mod.ModFaultQuarantine.runBulletUpdate(b);
                             items[i] = null;
                         }
                     }
@@ -144,7 +144,7 @@ public final class ParallelBulletUpdater{
         for(int i = 0, n = list.size; i < n; i++){
             Bullet b = items[i];
             if(b != null && b.isAdded()){
-                b.update();
+                mindustry.mod.ModFaultQuarantine.runBulletUpdate(b);
             }
             items[i] = null;
         }

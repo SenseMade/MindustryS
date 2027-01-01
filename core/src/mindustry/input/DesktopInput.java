@@ -105,12 +105,28 @@ public class DesktopInput extends InputHandler{
             }).margin(10f);
         });
 
-        //schematic controls
+        //schematic controls (compact breakdown only shown here when Left Sidebar is disabled; otherwise lives in Temporary Info Tab)
         group.fill(t -> {
             t.visible(() -> ui.hudfrag.shown() && lastSchematic != null && !selectPlans.isEmpty());
             t.bottom();
+            final Schematic[] cachedSchem = {null};
+            final int[] cachedPlanCount = {-1};
             t.table(Styles.black6, b -> {
                 b.defaults().left();
+                Table breakdownBox = new Table();
+                b.add(breakdownBox).left().padBottom(4f).visible(() -> !ForkQoL.isLeftSidebarActive()).row();
+                b.update(() -> {
+                    if(ForkQoL.isLeftSidebarActive() || !ui.hudfrag.shown() || lastSchematic == null || selectPlans.isEmpty()) return;
+                    if(cachedSchem[0] != lastSchematic || cachedPlanCount[0] != selectPlans.size){
+                        cachedSchem[0] = lastSchematic;
+                        cachedPlanCount[0] = selectPlans.size;
+                        breakdownBox.clearChildren();
+                        SchematicBreakdown bd = SchematicBreakdown.fromPlans(selectPlans);
+                        if(!bd.isEmpty()){
+                            bd.buildInto(breakdownBox, true, true);
+                        }
+                    }
+                });
                 b.label(() -> Core.bundle.format("schematic.flip",
                     Binding.schematicFlipX.value.key.toString(),
                     Binding.schematicFlipY.value.key.toString())).style(Styles.outlineLabel).visible(() -> Core.settings.getBool("hints"));
@@ -119,6 +135,35 @@ public class DesktopInput extends InputHandler{
                     a.button("@schematic.add", Icon.save, this::showSchematicSave).colspan(2).size(250f, 50f).disabled(f -> lastSchematic == null || lastSchematic.file != null);
                 });
             }).margin(6f);
+        });
+
+        //drag-select region breakdown fallback (when Left Sidebar is disabled; otherwise lives in Temporary Info Tab)
+        group.fill(t -> {
+            t.visible(() -> !ForkQoL.isLeftSidebarActive() && ui.hudfrag.shown() && !Core.scene.hasKeyboard() && mode != breaking
+                && Core.input.keyDown(Binding.schematicSelect) && schemX != -1 && schemY != -1);
+            t.bottom();
+            final int[] lastRect = {Integer.MIN_VALUE, 0, 0, 0};
+            t.table(Styles.black6, b -> {
+                b.defaults().left();
+                Table dragBox = new Table();
+                b.add(dragBox).left();
+                b.update(() -> {
+                    if(!t.visible) return;
+                    int cx = tileX(Core.input.mouseX());
+                    int cy = tileY(Core.input.mouseY());
+                    if(lastRect[0] != schemX || lastRect[1] != schemY || lastRect[2] != cx || lastRect[3] != cy){
+                        lastRect[0] = schemX;
+                        lastRect[1] = schemY;
+                        lastRect[2] = cx;
+                        lastRect[3] = cy;
+                        dragBox.clearChildren();
+                        SchematicBreakdown bd = SchematicBreakdown.fromRegion(schemX, schemY, cx, cy);
+                        if(!bd.isEmpty()){
+                            bd.buildInto(dragBox, true, true);
+                        }
+                    }
+                });
+            }).margin(8f);
         });
     }
 
@@ -228,6 +273,11 @@ public class DesktopInput extends InputHandler{
         Draw.reset();
     }
 
+    private boolean isScrollConsumedByUi(){
+        return RangeViewerOverlay.isConsumingScroll()
+            || (ui != null && ui.sidebarfrag != null && (ui.sidebarfrag.isMouseOverStickerViewport() || ui.sidebarfrag.isConsumingAltTabScroll()));
+    }
+
     @Override
     public void update(){
         super.update();
@@ -287,6 +337,15 @@ public class DesktopInput extends InputHandler{
                 Team corePanTeam = state.won ? state.rules.waveTeam : player.team();
                 Position coreTarget = state.gameOver && !state.rules.pvp && corePanTeam.data().lastCore != null ? corePanTeam.data().lastCore : null;
                 Position panTarget = coreTarget != null ? coreTarget : spectating != null ? spectating : player;
+                if(logic != null && logic.tickPacer.isSlicingActive() && logic.renderInterpolator.hasSnapshot()){
+                    Unit followUnit = (panTarget == player && !player.dead()) ? player.unit() : (panTarget instanceof Unit u ? u : null);
+                    if(followUnit != null){
+                        float interpAlpha = logic.tickPacer.computeRenderAlpha(System.nanoTime());
+                        if(logic.renderInterpolator.resolveInterpolatedUnitPos(followUnit, interpAlpha, Tmp.v2)){
+                            panTarget = Tmp.v2;
+                        }
+                    }
+                }
 
                 Core.camera.position.lerpDelta(panTarget, Core.settings.getBool("smoothcamera") ? 0.08f : 1f);
             }
@@ -481,7 +540,7 @@ public class DesktopInput extends InputHandler{
         }
 
         //zoom camera
-        if(!RangeViewerOverlay.isConsumingScroll() && (!Core.scene.hasScroll() || Core.input.keyDown(Binding.diagonalPlacement)) && !ui.chatfrag.shown() && !ui.consolefrag.shown() && Math.abs(Core.input.axisTap(Binding.zoom)) > 0
+        if(!isScrollConsumedByUi() && (!Core.scene.hasScroll() || Core.input.keyDown(Binding.diagonalPlacement)) && !ui.chatfrag.shown() && !ui.consolefrag.shown() && Math.abs(Core.input.axisTap(Binding.zoom)) > 0
             && !Core.input.keyDown(Binding.rotatePlaced) && (Core.input.keyDown(Binding.diagonalPlacement) ||
                 !Binding.zoom.value.equals(Binding.rotate.value) || ((!player.isBuilder() || !isPlacing() || !block.rotate) && selectPlans.isEmpty()))){
             renderer.scaleCamera(Core.input.axisTap(Binding.zoom));
@@ -821,7 +880,7 @@ public class DesktopInput extends InputHandler{
         }
 
         if(mode == placing && block != null){
-            if(!overrideLineRotation && !RangeViewerOverlay.isConsumingScroll() && !Core.input.keyDown(Binding.diagonalPlacement) && (selectX != cursorX || selectY != cursorY) && ((int)Core.input.axisTap(Binding.rotate) != 0)){
+            if(!overrideLineRotation && !isScrollConsumedByUi() && !Core.input.keyDown(Binding.diagonalPlacement) && (selectX != cursorX || selectY != cursorY) && ((int)Core.input.axisTap(Binding.rotate) != 0)){
                 rotation = ((int)((Angles.angle(selectX, selectY, cursorX, cursorY) + 45) / 90f)) % 4;
                 overrideLineRotation = true;
             }
@@ -894,7 +953,7 @@ public class DesktopInput extends InputHandler{
             selectScale = 0f;
         }
 
-        if(!RangeViewerOverlay.isConsumingScroll() && !Core.input.keyDown(Binding.diagonalPlacement) && Math.abs((int)Core.input.axisTap(Binding.rotate)) > 0){
+        if(!isScrollConsumedByUi() && !Core.input.keyDown(Binding.diagonalPlacement) && Math.abs((int)Core.input.axisTap(Binding.rotate)) > 0){
             rotation = Mathf.mod(rotation + (int)Core.input.axisTap(Binding.rotate), 4);
 
             if(splan != null){
@@ -956,7 +1015,7 @@ public class DesktopInput extends InputHandler{
                 cursorType = ui.unloadCursor;
             }
 
-            if(!RangeViewerOverlay.isConsumingScroll() && cursor.build != null && cursor.interactable(player.team()) && !isPlacing() && Math.abs(Core.input.axisTap(Binding.rotate)) > 0 && Core.input.keyDown(Binding.rotatePlaced) && cursor.block().rotate && cursor.block().quickRotate){
+            if(!isScrollConsumedByUi() && cursor.build != null && cursor.interactable(player.team()) && !isPlacing() && Math.abs(Core.input.axisTap(Binding.rotate)) > 0 && Core.input.keyDown(Binding.rotatePlaced) && cursor.block().rotate && cursor.block().quickRotate){
                 Call.rotateBlock(player, cursor.build, Core.input.axisTap(Binding.rotate) > 0);
             }
         }

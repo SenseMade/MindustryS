@@ -163,7 +163,8 @@ public final class SteamLocator{
                 proc.destroyForcibly();
                 return null;
             }
-            String out = readAllUtf8(proc.getInputStream());
+            // Windows reg.exe outputs in the active ANSI/OEM codepage (not UTF-8), so decode with system default charset
+            String out = readAllSystemCharset(proc.getInputStream());
             for(String line : out.split("\\r?\\n")){
                 String trimmed = line.trim();
                 if(trimmed.startsWith(valueName)){
@@ -176,6 +177,16 @@ public final class SteamLocator{
         }catch(Exception ignored){
         }
         return null;
+    }
+
+    static String readAllSystemCharset(InputStream in) throws IOException{
+        ByteArrayOutputStream baos = new ByteArrayOutputStream();
+        byte[] buf = new byte[4096];
+        int n;
+        while((n = in.read(buf)) >= 0){
+            baos.write(buf, 0, n);
+        }
+        return new String(baos.toByteArray(), java.nio.charset.Charset.defaultCharset());
     }
 
     static String readAllUtf8(InputStream in) throws IOException{

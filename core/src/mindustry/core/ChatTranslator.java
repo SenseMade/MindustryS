@@ -324,6 +324,27 @@ public final class ChatTranslator{
                 }
             }
         }
+        // Custom MP server formats: "Name » message" or "[Rank] Name: message" / "Name: message"
+        int guillemet = stripped.indexOf(" » ");
+        if(guillemet > 0 && guillemet <= 48 && guillemet + 3 < stripped.length()){
+            String sender = stripped.substring(0, guillemet).trim();
+            String body = stripped.substring(guillemet + 3).trim();
+            if(!sender.isEmpty() && !body.isEmpty()){
+                return new ParsedMessage(true, sender, body);
+            }
+        }
+        int colon = stripped.indexOf(": ");
+        if(colon > 0 && colon <= 40 && colon + 2 < stripped.length()){
+            String sender = stripped.substring(0, colon).trim();
+            String body = stripped.substring(colon + 2).trim();
+            String lowerSender = sender.toLowerCase(Locale.ROOT);
+            boolean looksLikeSystem = lowerSender.equals("server") || lowerSender.equals("system")
+                || lowerSender.equals("info") || lowerSender.equals("warn") || lowerSender.equals("error")
+                || lowerSender.startsWith("http") || sender.contains("//") || sender.matches(".*\\d{1,2}:\\d{2}.*");
+            if(!sender.isEmpty() && !body.isEmpty() && !looksLikeSystem && !sender.contains("   ")){
+                return new ParsedMessage(true, sender, body);
+            }
+        }
 
         return new ParsedMessage(false, "", stripped);
     }
@@ -406,6 +427,7 @@ public final class ChatTranslator{
     public static @Nullable String detectScriptLanguage(@Nullable String text){
         if(text == null || text.isEmpty()) return null;
         int han = 0, kana = 0, hangul = 0, cyrillic = 0, arabic = 0, thai = 0, greek = 0, devanagari = 0, latin = 0;
+        int ukrainianHits = 0, belarusianHits = 0, serbianHits = 0;
         for(int i = 0; i < text.length(); ){
             int cp = text.codePointAt(i);
             i += Character.charCount(cp);
@@ -417,6 +439,10 @@ public final class ChatTranslator{
                 han++;
             }else if(cp >= 0x0400 && cp <= 0x052F){
                 cyrillic++;
+                int low = Character.toLowerCase(cp);
+                if(low == 0x0456 || low == 0x0457 || low == 0x0454 || low == 0x0491) ukrainianHits++; // і ї є ґ
+                if(low == 0x045E) belarusianHits++; // ў
+                if(low == 0x0452 || low == 0x0458 || low == 0x0459 || low == 0x045A || low == 0x045B || low == 0x045F) serbianHits++; // ђ ј љ њ ћ џ
             }else if((cp >= 0x0600 && cp <= 0x06FF) || (cp >= 0x0750 && cp <= 0x077F)){
                 arabic++;
             }else if(cp >= 0x0E00 && cp <= 0x0E7F){
@@ -433,9 +459,18 @@ public final class ChatTranslator{
         if(hangul > 0) return "ko";
         if(han > 0) return "zh-CN";
 
+        String cyrLang = "ru";
+        if(belarusianHits > 0){
+            cyrLang = "be";
+        }else if(serbianHits > 0){
+            cyrLang = "sr";
+        }else if(ukrainianHits > 0){
+            cyrLang = "uk";
+        }
+
         String best = null;
         int bestCount = 0;
-        if(cyrillic > bestCount){ best = "ru"; bestCount = cyrillic; }
+        if(cyrillic > bestCount){ best = cyrLang; bestCount = cyrillic; }
         if(arabic > bestCount){ best = "ar"; bestCount = arabic; }
         if(thai > bestCount){ best = "th"; bestCount = thai; }
         if(greek > bestCount){ best = "el"; bestCount = greek; }
@@ -475,8 +510,7 @@ public final class ChatTranslator{
             if(ENGLISH_HINTS.contains(p)) englishHits++;
         }
         if(wordCount == 0) return false;
-        if(englishHits > 0) return true;
-        return wordCount <= 2 && text.length() <= 14;
+        return englishHits > 0;
     }
 
     public static boolean shouldAutoTranslate(@Nullable String rawMessage, @Nullable String targetLang){

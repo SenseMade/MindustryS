@@ -83,6 +83,27 @@ public class PerformanceFragment{
                 i.label(() -> "multicore: " + (MultiCoreConfig.enabled ? "[accent]ON (" + MultiCoreConfig.workerThreads + "t)" : "[lightgray]OFF"))
                     .style(Styles.outlineLabel).with(l -> l.setFontScale(fscl)).row();
                 i.label(() -> {
+                    if(Vars.logic == null || !Vars.state.isGame()) return "tps: -";
+                    var pacer = Vars.logic.tickPacer;
+                    if(!pacer.isCapped()){
+                        return "tps: " + Core.graphics.getFramesPerSecond() + " [lightgray](uncapped)[]";
+                    }
+                    return "tps: [accent]" + pacer.measuredTps() + "[] / " + pacer.targetTps()
+                        + (pacer.isSlicingActive() ? " [accent](sliced)[]" : " [lightgray](1:1)[]");
+                }).style(Styles.outlineLabel).color(Color.cyan).with(l -> l.setFontScale(fscl)).row();
+                i.label(() -> {
+                    long javaMb = Core.app.getJavaHeap() / 1024 / 1024;
+                    if(Vars.android){
+                        return "mem: " + javaMb + " / " + (Core.app.getNativeHeap() / 1024 / 1024) + " MB";
+                    }
+                    return "mem: " + javaMb + " MB";
+                }).style(Styles.outlineLabel).color(Pal.lightishGray).with(l -> l.setFontScale(fscl)).row();
+                i.collapser(netRow -> {
+                    netRow.left();
+                    netRow.label(() -> mindustry.net.NetTelemetry.formatPerfMetricsLine(Vars.netClient != null ? Vars.netClient.getPing() : 0))
+                        .style(Styles.outlineLabel).color(Pal.lightishGray).with(l -> l.setFontScale(fscl * 0.92f)).left();
+                }, false, () -> Vars.net != null && Vars.net.client()).left().row();
+                i.label(() -> {
                     boolean active = MultiCoreConfig.useGpuInstancing() && Vars.renderer != null && Vars.renderer.instanced.isAvailable();
                     return "gpuInstancing: " + (active
                         ? "[accent]ON (" + Vars.renderer.instanced.lastFrameInstances() + " quads / " + Vars.renderer.instanced.lastFrameDrawCalls() + " draws)"
@@ -203,7 +224,7 @@ public class PerformanceFragment{
             Fill.crect(x, y, width, height);
 
             for(var counter : PerfCounter.displayedCounters){
-                float value = counter.valueMs();
+                float value = Math.max(0f, counter.valueMs());
                 Draw.color(color(counter));
 
                 float rx = x + accumulator / total * width, ry = y, rw = width * value/total, rh = height;

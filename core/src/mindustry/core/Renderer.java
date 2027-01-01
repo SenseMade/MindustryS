@@ -172,7 +172,7 @@ public class Renderer implements ApplicationListener{
     public void update(){
         PerfCounter.render.begin();
         boolean prof = MultiCoreConfig.profileRender;
-        long frameStart = prof ? System.nanoTime() : 0L;
+        long frameStart = System.nanoTime();
         if(prof) RenderProfiler.beginFrame();
         Color.white.set(1f, 1f, 1f, 1f);
 
@@ -224,6 +224,12 @@ public class Renderer implements ApplicationListener{
 
         Lod.update();
 
+        // Always enforce full backbuffer GL viewport at the top of each frame (especially Main Menu,
+        // where MenuRenderer and Scene.draw do not reset glViewport after startup/borderless transitions).
+        if(graphics.getBackBufferWidth() > 0 && graphics.getBackBufferHeight() > 0){
+            Gl.viewport(0, 0, graphics.getBackBufferWidth(), graphics.getBackBufferHeight());
+        }
+
         if(state.isMenu()){
             landTime = 0f;
             graphics.clear(Color.black);
@@ -242,13 +248,28 @@ public class Renderer implements ApplicationListener{
                 shakeIntensity = 0f;
             }
 
+            boolean swappedInterp = false;
+            if(!state.isPaused() && !state.isEditor() && logic != null
+                && (logic.tickPacer.isSlicingActive() || logic.tickPacer.isTickInFlight())
+                && logic.renderInterpolator.hasSnapshot()){
+                float interpAlpha = logic.tickPacer.computeRenderAlpha(System.nanoTime());
+                logic.renderInterpolator.beginRender(interpAlpha);
+                swappedInterp = true;
+            }
+
             try{
                 if(renderer.pixelate){
                     pixelator.drawPixelate();
                 }else{
                     draw();
                 }
+                if(!state.isEditor() && ui != null && ui.sidebarfrag != null){
+                    ui.sidebarfrag.renderVisibleStickerViewports(this);
+                }
             }finally{
+                if(swappedInterp){
+                    logic.renderInterpolator.endRender();
+                }
                 camera.position.sub(camShakeOffset);
                 camShakeOffset.setZero();
             }
@@ -275,7 +296,11 @@ public class Renderer implements ApplicationListener{
             if(prof) RenderProfiler.add(RenderProfiler.S_GLERR, System.nanoTime() - tg);
         }
 
-        if(prof) RenderProfiler.endFrame(System.nanoTime() - frameStart);
+        long totalRenderNs = System.nanoTime() - frameStart;
+        if(logic != null && !state.isMenu() && !state.isPaused()){
+            logic.tickPacer.recordDrawTimeNs(totalRenderNs);
+        }
+        if(prof) RenderProfiler.endFrame(totalRenderNs);
         PerfCounter.render.end();
     }
 
@@ -297,7 +322,95 @@ public class Renderer implements ApplicationListener{
     public void dispose(){
         instanced.dispose();
         if(overlays != null) overlays.dispose();
+        if(ui != null && ui.sidebarfrag != null) ui.sidebarfrag.disposeStickerViewports();
         Events.fire(new DisposeEvent());
+    }
+
+    private final Mat stickerOldProj = new Mat(), stickerOldTrans = new Mat();
+
+    /**
+     * Renders a lightweight live mini-camera view of the world into an offscreen FrameBuffer
+     * for viewable in-sticker viewports (skips Bloom/Pixelator/UI, preserves main camera &amp; matrices).
+     */
+    public void renderStickerViewport(FrameBuffer fbo, float worldX, float worldY, float zoom, @Nullable Color accent){
+        if(fbo == null || world == null || world.tiles == null || blocks == null) return;
+        float oldCamX = camera.position.x, oldCamY = camera.position.y;
+        float oldCamW = camera.width, oldCamH = camera.height;
+        stickerOldProj.set(Draw.proj());
+        stickerOldTrans.set(Draw.trans());
+        boolean oldLodDisable = Lod.disable;
+        boolean oldAnimateWater = animateWater;
+        boolean oldAnimateShields = animateShields;
+
+        try{
+            float aspect = (float)fbo.getHeight() / Math.max(1, fbo.getWidth());
+            float viewW = 180f / Mathf.clamp(zoom, 0.45f, 3.0f);
+            float viewH = viewW * aspect;
+            camera.position.set(worldX, worldY);
+            camera.width = viewW;
+            camera.height = viewH;
+            camera.update();
+
+            Lod.updateScale(fbo.getWidth() / Math.max(1f, viewW));
+            // Keep all draws inside the sticker FBO without full-screen effectBuffer passes:
+            // disabling animateWater & animateShields cleanly uses textured liquids plus translucent
+            // shields and build beams (instead of full-opacity shader mask silhouettes).
+            animateWater = false;
+            animateShields = false;
+
+            fbo.begin(clearColor);
+            Draw.reset();
+            Draw.proj(camera);
+            Draw.sort(true);
+
+            blocks.processBlocks();
+
+            Draw.draw(Layer.background, this::drawBackground);
+            Draw.draw(Layer.floor, blocks.floor::drawFloor);
+            Draw.draw(Layer.block - 1, blocks::drawShadows);
+            Draw.draw(Layer.block - 0.09f, () -> {
+                blocks.floor.beginDraw();
+                blocks.floor.drawLayer(CacheLayer.walls);
+            });
+            Draw.drawRange(Layer.blockBuilding, () -> Draw.shader(Shaders.blockbuild, true), Draw::shader);
+            if(enableDarkness){
+                Draw.draw(Layer.darkness, blocks::drawDarkness);
+            }
+            blocks.drawBlocks();
+
+            Groups.draw.draw(d -> {
+                if(d != null) mindustry.mod.ModFaultQuarantine.runEntityDraw(d);
+            });
+
+            if(accent != null){
+                Draw.draw(Layer.overlayUI, () -> {
+                    Draw.color(accent, 0.9f);
+                    Lines.stroke(1.4f);
+                    float r = 6f;
+                    Lines.line(worldX - r, worldY, worldX - 2.5f, worldY);
+                    Lines.line(worldX + 2.5f, worldY, worldX + r, worldY);
+                    Lines.line(worldX, worldY - r, worldX, worldY - 2.5f);
+                    Lines.line(worldX, worldY + 2.5f, worldX, worldY + r);
+                    Draw.reset();
+                });
+            }
+
+            Draw.flush();
+            Draw.sort(false);
+            fbo.end();
+        }finally{
+            animateWater = oldAnimateWater;
+            animateShields = oldAnimateShields;
+            camera.position.set(oldCamX, oldCamY);
+            camera.width = oldCamW;
+            camera.height = oldCamH;
+            camera.update();
+            Lod.disable = oldLodDisable;
+            Lod.update();
+            Draw.proj(stickerOldProj);
+            Draw.trans(stickerOldTrans);
+            Draw.reset();
+        }
     }
 
     @Override
@@ -435,7 +548,14 @@ public class Renderer implements ApplicationListener{
         }
 
         if(bloom != null){
-            bloom.resize(graphics.getWidth(), graphics.getHeight());
+            int bloomDiv = ForkQoL.bloomResolutionDivisor();
+            int blurDiv = Math.max(1, 4 / bloomDiv);
+            int capW = Math.max(4, graphics.getWidth() / bloomDiv);
+            int capH = Math.max(4, graphics.getHeight() / bloomDiv);
+            bloom.resize(capW, capH, blurDiv);
+            if(bloom.buffer().getWidth() != capW || bloom.buffer().getHeight() != capH){
+                bloom.buffer().resize(capW, capH);
+            }
             bloom.setBloomIntensity(settings.getInt("bloomintensity", 6) / 4f + 1f);
             bloom.blurPasses = settings.getInt("bloomblur", 1);
             Draw.draw(Layer.bullet - 0.02f, () -> RenderProfiler.time(RenderProfiler.S_POST, bloom::capture));
@@ -498,7 +618,7 @@ public class Renderer implements ApplicationListener{
         if(MultiCoreConfig.profileRender){
             Groups.draw.draw(d -> {
                 long td = System.nanoTime();
-                d.draw();
+                mindustry.mod.ModFaultQuarantine.runEntityDraw(d);
                 long dt = System.nanoTime() - td;
                 if(d instanceof Unit){
                     RenderProfiler.add(RenderProfiler.S_UNIT, dt);
@@ -514,7 +634,7 @@ public class Renderer implements ApplicationListener{
                 }
             });
         }else{
-            Groups.draw.draw(Drawc::draw);
+            Groups.draw.draw(mindustry.mod.ModFaultQuarantine::runEntityDraw);
         }
 
         if(settings.getBool("drawhitboxes")){
@@ -537,8 +657,14 @@ public class Renderer implements ApplicationListener{
             Draw.sort(false);
         }
 
-        if(!disableUI && overlays.drawStickerSpectatedHighlight()){
-            Draw.flush();
+        if(!disableUI){
+            boolean drewSticker = overlays.drawStickerSpectatedHighlight();
+            if(ui != null && ui.sidebarfrag != null && ui.sidebarfrag.hasAnyActiveWatchlistTarget()){
+                drewSticker |= ui.sidebarfrag.drawStickerWorldHighlights(overlays);
+            }
+            if(drewSticker){
+                Draw.flush();
+            }
         }
 
         Events.fire(Trigger.postDraw);

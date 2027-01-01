@@ -721,7 +721,7 @@ public class Control implements ApplicationListener, Loadable{
 
         if(Core.input.keyTap(Binding.fullscreen)){
             boolean full = settings.getBool("fullscreen");
-            graphics.setFullscreen(!full);
+            platform.setFullscreen(!full);
             settings.put("fullscreen", !full);
         }
 

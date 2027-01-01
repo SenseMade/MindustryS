@@ -20,7 +20,7 @@ public class Lod{
     public static float alpha3 = 1f;
 
     public static void update(){
-        if(disable){
+        if(disable || !mindustry.core.ForkQoL.zoomLod){
             l1 = l2 = l3 = true;
             alpha3 = alpha2 = alpha1 = 1f;
             return;
@@ -30,7 +30,7 @@ public class Lod{
     }
 
     public static void updateScale(float scale){
-        if(disable){
+        if(disable || !mindustry.core.ForkQoL.zoomLod){
             l1 = l2 = l3 = true;
             alpha3 = alpha2 = alpha1 = 1f;
             return;

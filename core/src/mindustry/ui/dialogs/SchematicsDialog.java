@@ -834,23 +834,12 @@ public class SchematicsDialog extends BaseDialog{
                     }
                 }
             }).pad(6).row();
-            float cons = schem.powerConsumption() * 60, prod = schem.powerProduction() * 60;
-            if(!Mathf.zero(cons) || !Mathf.zero(prod)){
-                inner.table(t -> {
-                    if(!Mathf.zero(prod)){
-                        t.image(Icon.powerSmall).color(Pal.powerLight).padRight(3);
-                        t.add("+" + Strings.autoFixed(prod, 2)).color(Pal.powerLight).left();
-
-                        if(!Mathf.zero(cons)){
-                            t.add().width(15);
-                        }
-                    }
-
-                    if(!Mathf.zero(cons)){
-                        t.image(Icon.powerSmall).color(Pal.remove).padRight(3);
-                        t.add("-" + Strings.autoFixed(cons, 2)).color(Pal.remove).left();
-                    }
-                }).row();
+            SchematicBreakdown breakdown = SchematicBreakdown.fromSchematic(schem);
+            if(!breakdown.isEmpty()){
+                inner.table(Styles.black5, bt -> {
+                    bt.margin(8f);
+                    breakdown.buildInto(bt, false, false);
+                }).padTop(4f).padBottom(6f).row();
             }
 
             if(!schem.description().isEmpty()){

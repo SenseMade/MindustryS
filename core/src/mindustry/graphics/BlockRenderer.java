@@ -792,7 +792,7 @@ public class BlockRenderer{
             if(block != Blocks.air && (visible || build.wasVisible) && !ForkQoL.shouldHideDecorativeBlock(block)){
                 if(blockDrawCountDebug) SpriteBatch.totalDrawCalls = 0;
                 int sbBefore = tsb != null ? tsb.spriteDraws : 0;
-                block.drawBase(tile);
+                mindustry.mod.ModFaultQuarantine.runBlockDrawBase(block, tile);
                 if(tsb != null){
                     int delta = tsb.spriteDraws - sbBefore;
                     if(delta > 0) RenderProfiler.addBlockSb(block, delta);

@@ -38,7 +38,7 @@ public class LeftSidebarFragment extends Table{
     public static final float DRAWER_WIDTH = 300f;
     public static final float FRAME_BORDER = 2f;
     public static final float TOTAL_WIDTH = RAIL_WIDTH + DIVIDER_WIDTH + DRAWER_WIDTH + FRAME_BORDER;
-    private static final Color dividerColor = new Color(0.86f, 0.88f, 0.92f, 0.45f);
+    private static final Color dividerColor = new Color(0.88f, 0.88f, 0.88f, 0.45f);
     public static final float EDGE_TRIGGER_WIDTH = 10f;
     public static final float HEADER_HEIGHT = 62f;
     public static final float HEADER_RIGHT_GAP = 38f;
@@ -234,6 +234,10 @@ public class LeftSidebarFragment extends Table{
     private final CollapsedHudPanel collapsedHudPanel;
     private final SchematicsPanel schematicsPanel;
     private final StickersPanel stickersPanel;
+    private final TempInfoPanel tempInfoPanel;
+    private boolean tempInfoAutoActive = false;
+    private boolean tempInfoPrevExpanded = false;
+    private @Nullable String tempInfoPrevToolId = null;
     private @Nullable ChatPanel chatPanel;
     private @Nullable WatchersPanel watchersPanel;
     private @Nullable ConsolePanel consolePanel;
@@ -308,7 +312,7 @@ public class LeftSidebarFragment extends Table{
 
             @Override
             public void updateSchematicsHeaderTitle(String strippedTitle){
-                if(headerTitleLabel != null) headerTitleLabel.setText(strippedTitle);
+                setFittedHeaderTitle(strippedTitle);
             }
 
             @Override
@@ -355,6 +359,19 @@ public class LeftSidebarFragment extends Table{
             @Override
             public void openStickersTab(){
                 openTab(TabId.stickers, false);
+            }
+        });
+        tempInfoPanel = new TempInfoPanel(new TempInfoPanel.Host(){
+            @Override
+            public void guardScrollFocus(ScrollPane pane){
+                LeftSidebarFragment.this.guardScrollFocus(pane);
+            }
+
+            @Override
+            public void onHeaderTitleChanged(String title){
+                if(SidebarTools.ID_TEMP_INFO.equals(activeToolId)){
+                    setFittedHeaderTitle(title);
+                }
             }
         });
 
@@ -457,7 +474,7 @@ public class LeftSidebarFragment extends Table{
                 float pulse = 0.5f + 0.5f * Mathf.sin(Time.globalTime * 0.25f);
                 float outerCut = Scl.scl(12f);
 
-                Draw.color(0.02f, 0.025f, 0.035f, (dropGlow ? 0.80f : 0.68f) * parentAlpha);
+                Draw.color(0.03f, 0.03f, 0.03f, (dropGlow ? 0.80f : 0.68f) * parentAlpha);
                 fillBottomRightChamferedRect(bx, by, bw, bh, outerCut);
 
                 Draw.color(Pal.accent, (dropGlow ? 0.18f : 0.06f) * parentAlpha);
@@ -720,6 +737,17 @@ public class LeftSidebarFragment extends Table{
         stickersTool.builtIn = true;
         stickersTool.railDropHintCondition = this::isHoldingExternalSticker;
         SidebarTools.register(stickersTool);
+
+        SidebarTool tempInfoTool = new SidebarTool(SidebarTools.ID_TEMP_INFO)
+            .titleKey("sidebar.tools.tempinfo", "Info")
+            .headerTitleSupplier(tempInfoPanel::getHeaderTitle)
+            .icon(Icon.infoSmall)
+            .order(999)
+            .visible(tempInfoPanel::hasActiveContext)
+            .page((root, ctx) -> root.add(tempInfoPanel.buildPage()).grow())
+            .keepOpen(() -> tempInfoAutoActive && tempInfoPanel.hasActiveContext());
+        tempInfoTool.builtIn = true;
+        SidebarTools.register(tempInfoTool);
 
         SidebarTool snapshotsTool = new SidebarTool(SidebarTools.ID_SNAPSHOTS)
             .titleKey("sidebar.tab.snapshots", "Rewind")
@@ -1256,7 +1284,7 @@ public class LeftSidebarFragment extends Table{
                 float half = stroke * 0.5f;
                 float cut = Scl.scl(12f);
                 float c = Math.min(cut, Math.min(width - stroke, height - stroke));
-                Draw.color(0.02f, 0.025f, 0.035f, 0.78f * parentAlpha);
+                Draw.color(0.03f, 0.03f, 0.03f, 0.78f * parentAlpha);
                 fillBottomRightChamferedRect(x, y + half, width - half, height - half, c);
 
                 boolean dragRemove = stickersPanel.isDragRemovingOutside();
@@ -1265,7 +1293,7 @@ public class LeftSidebarFragment extends Table{
                     fillBottomRightChamferedRect(x, y + half, width - half, height - half, c);
                     Draw.color(Color.scarlet, 0.90f * parentAlpha);
                 }else{
-                    Draw.color(0.88f, 0.90f, 0.94f, 0.72f * parentAlpha);
+                    Draw.color(0.90f, 0.90f, 0.90f, 0.72f * parentAlpha);
                 }
                 strokeBottomRightChamferedEdges(x, y, width, height, cut, stroke, false);
                 Draw.reset();
@@ -1274,6 +1302,27 @@ public class LeftSidebarFragment extends Table{
         drawerWrap.top().left().margin(0f, 0f, FRAME_BORDER, FRAME_BORDER);
         drawerWrap.setClip(true);
         drawerWrap.touchable = Touchable.disabled;
+        drawerWrap.addCaptureListener(new InputListener(){
+            @Override
+            public boolean scrolled(InputEvent event, float x, float y, float amountX, float amountY){
+                if(!isAltTabScrollModifierDown()) return false;
+                if(!expanded || openAnim < 0.9f || Core.scene.hasDialog() || RangeViewerOverlay.isConsumingScroll()) return false;
+                if(!isPointOverActor(pageHost, Core.input.mouseX(), Core.input.mouseY())) return false;
+                if(Math.abs(amountY) <= 0.001f) return false;
+                ScrollPane outerPane = findOutermostScrollPane(pageHost);
+                if(outerPane != null){
+                    float maxY = outerPane.getMaxY();
+                    if(maxY > 0.01f){
+                        float areaH = Math.max(1f, outerPane.getHeight());
+                        float step = Math.max(Scl.scl(40f), Math.min(areaH, Math.max(areaH * 0.9f, maxY * 0.1f) / 4f));
+                        outerPane.setScrollY(Mathf.clamp(outerPane.getScrollY() + step * amountY, 0f, maxY));
+                    }
+                    event.stop();
+                    return true;
+                }
+                return false;
+            }
+        });
 
         drawerInner = new Table();
         drawerInner.top().left();
@@ -1286,7 +1335,7 @@ public class LeftSidebarFragment extends Table{
                 float half = stroke * 0.5f;
                 float cut = Scl.scl(10f);
                 float c = Math.min(cut, Math.min(width - stroke, height - stroke));
-                Draw.color(0.04f, 0.045f, 0.06f, 0.86f * parentAlpha);
+                Draw.color(0.05f, 0.05f, 0.05f, 0.86f * parentAlpha);
                 fillBottomRightChamferedRect(x, y + half, width - half, height - half, c);
                 if(activeHeaderIcon instanceof TextureRegionDrawable trd){
                     float pad = Scl.scl(2f);
@@ -1298,13 +1347,13 @@ public class LeftSidebarFragment extends Table{
                         TextureRegion reg = trd.getRegion();
                         Draw.color(0f, 0f, 0f, 0.50f * parentAlpha);
                         Draw.rect(reg, cx + off, cy - off, wmSz, wmSz, -12f);
-                        Draw.color(0.70f, 0.74f, 0.82f, 0.16f * parentAlpha);
+                        Draw.color(0.75f, 0.75f, 0.75f, 0.16f * parentAlpha);
                         Draw.rect(reg, cx, cy, wmSz, wmSz, -12f);
                         Draw.reset();
                         clipEnd();
                     }
                 }
-                Draw.color(0.92f, 0.94f, 0.97f, 0.82f * parentAlpha);
+                Draw.color(0.94f, 0.94f, 0.94f, 0.82f * parentAlpha);
                 strokeBottomRightChamferedEdges(x, y, width, height, cut, stroke, false);
                 Draw.reset();
             }
@@ -1479,13 +1528,44 @@ public class LeftSidebarFragment extends Table{
         }
     }
 
+    private static final float HEADER_TITLE_MAX_SCALE = 1.30f;
+    private static final float HEADER_TITLE_MIN_SCALE = 0.88f;
+
+    /**
+     * Applies the 3-tier MindustryS text-fitting policy to the sidebar header title:
+     * concise copy at 1.30x -> auto-shrink smoothly down to 0.88x -> ellipsis fallback.
+     */
+    private void setFittedHeaderTitle(@Nullable String text){
+        if(headerTitleLabel == null) return;
+        String safe = text != null ? text : "";
+        headerTitleLabel.setText(safe);
+        float scale = HEADER_TITLE_MAX_SCALE;
+        if(!safe.isEmpty() && headerTitleLabel.getStyle() != null && headerTitleLabel.getStyle().font != null){
+            arc.graphics.g2d.Font font = headerTitleLabel.getStyle().font;
+            float prevScaleX = font.getScaleX();
+            float prevScaleY = font.getScaleY();
+            arc.graphics.g2d.GlyphLayout layout = arc.util.pooling.Pools.obtain(arc.graphics.g2d.GlyphLayout.class, arc.graphics.g2d.GlyphLayout::new);
+            try{
+                font.getData().setScale(HEADER_TITLE_MAX_SCALE);
+                layout.setText(font, safe);
+                float actionsW = (headerActionsHost != null && headerActionsHost.getChildren().size > 0)
+                    ? (headerActionsHost.getPrefWidth() / Math.max(0.01f, Scl.scl(1f)) + 6f) : 0f;
+                float availW = Math.max(80f, (DRAWER_WIDTH - HEADER_RIGHT_GAP - 24f - actionsW) * Scl.scl(1f));
+                if(layout.width > availW && layout.width > 1f){
+                    scale = Mathf.clamp(HEADER_TITLE_MAX_SCALE * (availW / layout.width), HEADER_TITLE_MIN_SCALE, HEADER_TITLE_MAX_SCALE);
+                }
+            }finally{
+                font.getData().setScale(prevScaleX, prevScaleY);
+                arc.util.pooling.Pools.free(layout);
+            }
+        }
+        headerTitleLabel.setFontScale(scale);
+    }
+
     private void updateDrawerHeaderForActiveTool(){
         SidebarTools.ToolRecord rec = SidebarTools.getRecord(activeToolId);
         if(rec == null) return;
         activeHeaderIcon = rec.faulted ? Icon.warning : rec.tool.resolveIcon();
-        if(headerTitleLabel != null){
-            headerTitleLabel.setText(rec.tool.resolveHeaderTitle());
-        }
         if(headerActionsHost != null){
             headerActionsHost.clearChildren();
             if(!rec.faulted && rec.tool.headerActionsBuilder != null){
@@ -1497,6 +1577,7 @@ public class LeftSidebarFragment extends Table{
                 }
             }
         }
+        setFittedHeaderTitle(rec.tool.resolveHeaderTitle());
         if(headerTable != null) headerTable.invalidateHierarchy();
     }
 
@@ -1584,6 +1665,7 @@ public class LeftSidebarFragment extends Table{
         }
 
         updateShortcutsAndInput();
+        updateTempInfoContext();
         updateHoverAndAutoCollapse();
         updateDrawerAnimation();
 
@@ -1648,7 +1730,7 @@ public class LeftSidebarFragment extends Table{
             protected void drawBackground(float x, float y){
                 boolean hasNew = pendingCount.get() > 0;
                 float cut = Scl.scl(6f);
-                Draw.color(0.02f, 0.025f, 0.035f, Mathf.lerp(0.80f, 0.94f, hoverAnim[0]) * parentAlpha);
+                Draw.color(0.03f, 0.03f, 0.03f, Mathf.lerp(0.80f, 0.94f, hoverAnim[0]) * parentAlpha);
                 fillOctagonRect(x, y, width, height, cut);
                 if(pressAnim[0] > 0.01f){
                     Draw.color(hasNew ? Pal.accent : Color.white, 0.16f * pressAnim[0] * parentAlpha);
@@ -1931,6 +2013,36 @@ public class LeftSidebarFragment extends Table{
         lastFrameHadOtherFocus = hasOtherFocus;
     }
 
+    private void updateTempInfoContext(){
+        tempInfoPanel.pollContext(isHoldingExternalSticker());
+        boolean hasCtx = tempInfoPanel.hasActiveContext();
+        if(hasCtx){
+            if(!tempInfoAutoActive && !Core.scene.hasDialog() && !isAnyInputFocused() && !stickersPanel.isPressedOrDragging()){
+                tempInfoPrevExpanded = expanded;
+                tempInfoPrevToolId = SidebarTools.ID_TEMP_INFO.equals(activeToolId) ? SidebarTools.ID_CHAT : activeToolId;
+                tempInfoAutoActive = true;
+                switchToolContent(SidebarTools.ID_TEMP_INFO);
+                expanded = true;
+                openedByEnter = false;
+                leaveTimer = 0f;
+            }
+            if(tempInfoAutoActive && SidebarTools.ID_TEMP_INFO.equals(activeToolId)){
+                setFittedHeaderTitle(tempInfoPanel.getHeaderTitle());
+            }
+        }else if(tempInfoAutoActive){
+            tempInfoAutoActive = false;
+            if(SidebarTools.ID_TEMP_INFO.equals(activeToolId)){
+                String restore = (tempInfoPrevToolId != null && !SidebarTools.ID_TEMP_INFO.equals(tempInfoPrevToolId))
+                    ? tempInfoPrevToolId : SidebarTools.ID_CHAT;
+                switchToolContent(restore);
+                if(!tempInfoPrevExpanded && !pinned){
+                    collapseSidebar();
+                }
+            }
+            tempInfoPrevToolId = null;
+        }
+    }
+
     private void updateHoverAndAutoCollapse(){
         boolean holding = isHoldingExternalSticker();
 
@@ -2164,6 +2276,62 @@ public class LeftSidebarFragment extends Table{
 
     public boolean hasAnyActiveWatchlistTarget(){
         return stickersPanel.hasAnyActiveTarget();
+    }
+
+    public boolean drawStickerWorldHighlights(OverlayRenderer overlays){
+        return stickersPanel.drawWorldHighlights(overlays);
+    }
+
+    public void drawStickerMinimapHighlights(float scaleFactor){
+        stickersPanel.drawMinimapHighlights(scaleFactor);
+    }
+
+    public void renderVisibleStickerViewports(Renderer worldRenderer){
+        stickersPanel.renderVisibleViewports(worldRenderer);
+    }
+
+    public void disposeStickerViewports(){
+        stickersPanel.disposeViewports();
+    }
+
+    /** Finds the top-level (outermost) visible vertical ScrollPane inside the active sidebar tab page. */
+    private static @Nullable ScrollPane findOutermostScrollPane(@Nullable Group root){
+        if(root == null) return null;
+        Seq<Group> queue = new Seq<>(16);
+        queue.add(root);
+        for(int i = 0; i < queue.size; i++){
+            Group g = queue.get(i);
+            SnapshotSeq<Element> children = g.getChildren();
+            for(int c = 0; c < children.size; c++){
+                Element el = children.get(c);
+                if(el == null || !el.visible) continue;
+                if(el instanceof ScrollPane sp && !sp.isScrollingDisabledY()){
+                    return sp;
+                }
+                if(el instanceof Group cg){
+                    queue.add(cg);
+                }
+            }
+        }
+        return null;
+    }
+
+    private boolean isAltTabScrollModifierDown(){
+        return Core.input.keyDown(KeyCode.altLeft) || Core.input.keyDown(KeyCode.altRight);
+    }
+
+    /** True while Alt is held over the active sidebar tab content so wheel scrolling scrolls the tab cleanly without zooming/rotating the world. */
+    public boolean isConsumingAltTabScroll(){
+        return ForkQoL.isLeftSidebarActive()
+            && expanded && openAnim >= 0.9f
+            && !Core.scene.hasDialog()
+            && !RangeViewerOverlay.isConsumingScroll()
+            && isAltTabScrollModifierDown()
+            && isPointOverActor(pageHost, Core.input.mouseX(), Core.input.mouseY());
+    }
+
+    public boolean isMouseOverStickerViewport(){
+        return stickersPanel.isMouseOverViewport();
     }
 
     public boolean isPointOverSidebar(float stageX, float stageY){

@@ -78,14 +78,14 @@ public final class ModHudMerger{
         public String tooltipText(){
             return switch(this){
                 case reflow -> Core.bundle != null
-                    ? Core.bundle.get("sidebar.modhud.mode.reflow.tip", "Layout: Auto Reflow (click to switch to Fit Scale)")
-                    : "Layout: Auto Reflow (click to switch to Fit Scale)";
+                    ? Core.bundle.get("sidebar.modhud.mode.reflow.tip", "Layout: Auto Reflow — wraps wide rows to fit drawer width")
+                    : "Layout: Auto Reflow — wraps wide rows to fit drawer width";
                 case fitScale -> Core.bundle != null
-                    ? Core.bundle.get("sidebar.modhud.mode.fit.tip", "Layout: Fit Scale (click to switch to 100% Native)")
-                    : "Layout: Fit Scale (click to switch to 100% Native)";
+                    ? Core.bundle.get("sidebar.modhud.mode.fit.tip", "Layout: Fit Scale — scales original layout proportionally to fit width")
+                    : "Layout: Fit Scale — scales original layout proportionally to fit width";
                 case nativeSize -> Core.bundle != null
-                    ? Core.bundle.get("sidebar.modhud.mode.native.tip", "Layout: 100% Native (click to switch to Auto Reflow)")
-                    : "Layout: 100% Native (click to switch to Auto Reflow)";
+                    ? Core.bundle.get("sidebar.modhud.mode.native.tip", "Layout: 100% Native — keeps original scale with dual-axis scrolling")
+                    : "Layout: 100% Native — keeps original scale with dual-axis scrolling";
             };
         }
     }
@@ -387,10 +387,10 @@ public final class ModHudMerger{
             protected void drawBackground(float x, float y){
                 float cut = Scl.scl(5f);
                 if(!hairlineOnly){
-                    Draw.color(0.03f, 0.035f, 0.05f, 0.78f * parentAlpha);
+                    Draw.color(0.04f, 0.04f, 0.04f, 0.78f * parentAlpha);
                     SidebarTheme.fillOctagonRect(x, y, width, height, cut);
                 }
-                Draw.color(0.45f, 0.50f, 0.60f, (hairlineOnly ? 0.34f : 0.45f) * parentAlpha);
+                Draw.color(0.50f, 0.50f, 0.50f, (hairlineOnly ? 0.34f : 0.45f) * parentAlpha);
                 SidebarTheme.strokeOctagonRect(x, y, width, height, cut, Scl.scl(1.3f));
                 Draw.reset();
             }
@@ -406,14 +406,14 @@ public final class ModHudMerger{
                 float cut = Scl.scl(5f);
                 float pad = Scl.scl(1.2f);
                 if(hasMouse()){
-                    Draw.color(0.14f, 0.17f, 0.23f, 0.75f * parentAlpha);
+                    Draw.color(0.16f, 0.16f, 0.16f, 0.75f * parentAlpha);
                     SidebarTheme.fillOctagonRect(x + pad, y + (collapsed ? pad : 0f), width - pad * 2f, height - (collapsed ? pad * 2f : pad), Math.max(2f, cut - pad));
                 }else{
                     Draw.color(1f, 1f, 1f, 0.045f * parentAlpha);
                     SidebarTheme.fillOctagonRect(x + pad, y + (collapsed ? pad : 0f), width - pad * 2f, height - (collapsed ? pad * 2f : pad), Math.max(2f, cut - pad));
                 }
                 if(!collapsed){
-                    Draw.color(0.55f, 0.60f, 0.72f, 0.24f * parentAlpha);
+                    Draw.color(0.60f, 0.60f, 0.60f, 0.24f * parentAlpha);
                     Fill.crect(x + Scl.scl(6f), y, Math.max(0f, width - Scl.scl(12f)), Scl.scl(1f));
                 }
                 Draw.reset();
@@ -491,13 +491,27 @@ public final class ModHudMerger{
         snapshotRecursive(element);
     }
 
+    private static boolean isFromModClassLoader(@Nullable Class<?> cls){
+        if(cls == null) return false;
+        ClassLoader cl = cls.getClassLoader();
+        ClassLoader modMain = mods != null ? mods.mainLoader() : null;
+        while(cl != null){
+            if(cl == modMain || cl instanceof mindustry.mod.ModClassLoader) return true;
+            if(matchClassLoaderToMod(cl) != null) return true;
+            cl = cl.getParent();
+        }
+        return false;
+    }
+
     public static boolean isBuiltIn(@Nullable Element element){
         if(element == null) return true;
         if(builtInElements.contains(element) || opaqueBuiltInSubtrees.contains(element)) return true;
         if(element instanceof Dialog || element instanceof PickerOverlay) return true;
-        String cls = element.getClass().getName();
-        if(cls.startsWith("mindustry.ui.fragments.") || cls.startsWith("mindustry.input.")){
-            return true;
+        if(!isFromModClassLoader(element.getClass())){
+            String cls = element.getClass().getName();
+            if(cls.startsWith("mindustry.ui.fragments.") || cls.startsWith("mindustry.input.")){
+                return true;
+            }
         }
         String name = element.name;
         if(name != null){
@@ -556,9 +570,11 @@ public final class ModHudMerger{
                     break;
             }
         }
-        String cls = element.getClass().getName();
-        if(cls.startsWith("mindustry.ui.fragments.") || cls.startsWith("mindustry.input.") || cls.startsWith("mindustry.ui.CoreItemsDisplay")){
-            return true;
+        if(!isFromModClassLoader(element.getClass())){
+            String cls = element.getClass().getName();
+            if(cls.startsWith("mindustry.ui.fragments.") || cls.startsWith("mindustry.input.") || cls.startsWith("mindustry.ui.CoreItemsDisplay")){
+                return true;
+            }
         }
         return false;
     }
@@ -720,23 +736,32 @@ public final class ModHudMerger{
     }
 
     private static boolean isMultiChildTransparentModLayer(Element el, float stageW, float stageH, boolean includeHidden){
-        if(!(el instanceof Group g) || el instanceof Table) return false;
+        if(!(el instanceof Group g)) return false;
         // Only traverse interactive childrenOnly layout layers; never recurse into Touchable.disabled world-overlay layers
         // (e.g. world-projected inventory badges or health-bar layers).
         if(el.touchable != Touchable.childrenOnly) return false;
         boolean fullSize = el.fillParent || (el.getWidth() >= stageW * 0.85f && el.getHeight() >= stageH * 0.85f);
         if(!fullSize) return false;
 
+        boolean isTableLayer = el instanceof Table;
+        if(isTableLayer && ((Table)el).getBackground() != null) return false;
+
         int meaningful = 0;
+        int distinctPanelGroups = 0;
         SnapshotSeq<Element> kids = g.getChildren();
         for(int i = 0; i < kids.size; i++){
             Element c = kids.get(i);
             if(c == null || isBuiltIn(c) || isEmptySpacer(c)) continue;
             if(!includeHidden && !c.visible) continue;
             meaningful++;
-            if(meaningful >= 2) return true;
+            if(c instanceof Group && !(c instanceof Button)){
+                distinctPanelGroups++;
+            }
+            if(!isTableLayer && meaningful >= 2) return true;
         }
-        return false;
+        // For fillParent Tables without a background, recurse only when holding 2+ distinct container sub-panels
+        // (so compact multi-button toolbars inside hudGroup.fill(t -> { t.button(...); t.button(...); }) stay dockable as one panel).
+        return isTableLayer && distinctPanelGroups >= 2 && distinctPanelGroups == meaningful;
     }
 
     /**
@@ -997,7 +1022,12 @@ public final class ModHudMerger{
                     }
                     // Keep docked mod HUD widgets ticking in the background while collapsed or on another tab
                     if((!visibleInDrawer || isCardCollapsed(e.key)) && t.getScene() == null){
-                        t.act(dt);
+                        try{
+                            t.act(dt);
+                        }catch(Throwable err){
+                            if(mindustry.mod.ModFaultQuarantine.isFatalJvmError(err)) throw (Error)err;
+                            Log.err("[ModHudMerger] Ignored background act() error in docked panel '" + e.key + "'", err);
+                        }
                         if(e.host != null && t.parent == e.host){
                             e.host.pinTarget();
                             e.host.applyLayoutModeNow();
@@ -1266,7 +1296,15 @@ public final class ModHudMerger{
                 ((Cell<Element>)entry.originalCell).setElement(target);
                 entry.originalTable.invalidateHierarchy();
             }else if(entry.originalParent != null){
-                target.setBounds(entry.origX, entry.origY, entry.origW, entry.origH);
+                float sw = Core.scene != null && Core.scene.getWidth() > 0f ? Core.scene.getWidth()
+                    : (Core.graphics != null && Core.graphics.getWidth() > 0 ? Core.graphics.getWidth() : 1280f);
+                float sh = Core.scene != null && Core.scene.getHeight() > 0f ? Core.scene.getHeight()
+                    : (Core.graphics != null && Core.graphics.getHeight() > 0 ? Core.graphics.getHeight() : 720f);
+                float rw = entry.origW > 1f ? Math.min(entry.origW, sw) : entry.origW;
+                float rh = entry.origH > 1f ? Math.min(entry.origH, sh) : entry.origH;
+                float rx = Mathf.clamp(entry.origX, 0f, Math.max(0f, sw - Math.max(rw, Scl.scl(40f))));
+                float ry = Mathf.clamp(entry.origY, 0f, Math.max(0f, sh - Math.max(rh, Scl.scl(40f))));
+                target.setBounds(rx, ry, rw, rh);
                 int idx = entry.originalZIndex >= 0
                     ? Math.min(entry.originalZIndex, entry.originalParent.getChildren().size)
                     : entry.originalParent.getChildren().size;
@@ -1506,6 +1544,12 @@ public final class ModHudMerger{
         if(rawName != null) return "name:" + rawName;
         String modId = findOwningModName(target, true);
         if(modId != null) return "mod:" + modId + ":" + target.getClass().getSimpleName();
+        String labelHint = findFirstLabelText(target, 3);
+        if(labelHint != null && !labelHint.isEmpty()){
+            String norm = labelHint.toLowerCase(java.util.Locale.ROOT).replaceAll("[^a-z0-9\\u4e00-\\u9fff\\u0400-\\u04ff]+", "_");
+            if(norm.length() > 24) norm = norm.substring(0, 24);
+            if(!norm.isEmpty()) return "lbl:" + norm;
+        }
         return "cls:" + target.getClass().getName();
     }
 
@@ -1555,12 +1599,25 @@ public final class ModHudMerger{
         Mods.LoadedMod direct = matchClassLoaderToMod(elem.getClass().getClassLoader());
         if(direct != null) return direct;
 
+        // Match explicit element name prefix (covers JS mods & standard Arc Table panels named "<modname>-...")
+        Mods.LoadedMod byName = matchNamePrefixToMod(elem.name);
+        if(byName != null) return byName;
+
+        // Match mod-owned atlas TextureRegion prefix on Images/ImageButtons (e.g. "<modname>-icon")
+        if(elem instanceof Image img && img.getDrawable() instanceof TextureRegionDrawable trd){
+            Mods.LoadedMod byTex = matchAtlasRegionToMod(trd.getRegion());
+            if(byTex != null) return byTex;
+        }
+
         Seq<EventListener> elListeners = elem.getListeners();
         for(int i = 0; i < elListeners.size; i++){
             EventListener l = elListeners.get(i);
             if(l == null) continue;
             Mods.LoadedMod found = matchClassLoaderToMod(l.getClass().getClassLoader());
             if(found != null) return found;
+            // Inspect captured outer fields inside Arc ClickListener/InputListener lambdas
+            Mods.LoadedMod captured = matchListenerCapturedMod(l);
+            if(captured != null) return captured;
         }
 
         if(elem instanceof Group g){
@@ -1573,14 +1630,55 @@ public final class ModHudMerger{
         return null;
     }
 
-    private static @Nullable Mods.LoadedMod matchClassLoaderToMod(@Nullable ClassLoader loader){
-        if(loader == null || mods == null) return null;
+    private static @Nullable Mods.LoadedMod matchNamePrefixToMod(@Nullable String rawName){
+        if(rawName == null || rawName.isEmpty() || mods == null) return null;
+        String lower = rawName.toLowerCase(java.util.Locale.ROOT);
         Seq<Mods.LoadedMod> list = mods.list();
         for(int i = 0; i < list.size; i++){
             Mods.LoadedMod mod = list.get(i);
-            if(mod != null && mod.loader != null && mod.loader == loader){
+            if(mod == null || mod.name == null || mod.name.length() < 2) continue;
+            String mn = mod.name.toLowerCase(java.util.Locale.ROOT);
+            if(lower.equals(mn) || lower.startsWith(mn + "-") || lower.startsWith(mn + "_") || lower.startsWith(mn + ".") || lower.startsWith(mn + ":")){
                 return mod;
             }
+        }
+        return null;
+    }
+
+    private static @Nullable Mods.LoadedMod matchAtlasRegionToMod(@Nullable TextureRegion reg){
+        if(!(reg instanceof TextureAtlas.AtlasRegion ar) || ar.name == null) return null;
+        return matchNamePrefixToMod(ar.name);
+    }
+
+    private static @Nullable Mods.LoadedMod matchListenerCapturedMod(EventListener listener){
+        try{
+            var fields = listener.getClass().getDeclaredFields();
+            for(int i = 0; i < fields.length && i < 6; i++){
+                var f = fields[i];
+                if(java.lang.reflect.Modifier.isStatic(f.getModifiers())) continue;
+                f.setAccessible(true);
+                Object val = f.get(listener);
+                if(val == null || val == listener) continue;
+                Mods.LoadedMod found = matchClassLoaderToMod(val.getClass().getClassLoader());
+                if(found != null) return found;
+            }
+        }catch(Throwable ignored){
+        }
+        return null;
+    }
+
+    private static @Nullable Mods.LoadedMod matchClassLoaderToMod(@Nullable ClassLoader loader){
+        if(loader == null || mods == null) return null;
+        Seq<Mods.LoadedMod> list = mods.list();
+        ClassLoader cur = loader;
+        while(cur != null){
+            for(int i = 0; i < list.size; i++){
+                Mods.LoadedMod mod = list.get(i);
+                if(mod != null && mod.loader != null && mod.loader == cur){
+                    return mod;
+                }
+            }
+            cur = cur.getParent();
         }
         return null;
     }
@@ -2158,7 +2256,10 @@ public final class ModHudMerger{
                         return true;
                     }
                     if(button == KeyCode.mouseLeft && pointer == 0){
-                        DetectedPanel hit = findPanelAt(Core.input.mouseX(), Core.input.mouseY());
+                        Vec2 pos = Core.scene != null
+                            ? Core.scene.screenToStageCoordinates(Tmp.v3.set(Core.input.mouseX(), Core.input.mouseY()))
+                            : Tmp.v3.set(Core.input.mouseX(), Core.input.mouseY());
+                        DetectedPanel hit = findPanelAt(pos.x, pos.y);
                         onDone.get(hit);
                         return true;
                     }
@@ -2240,7 +2341,7 @@ public final class ModHudMerger{
                 float bh = Scl.scl(36f);
                 float bx = x + (width - bw) * 0.5f;
                 float by = y + height - bh - Scl.scl(22f);
-                Draw.color(0.04f, 0.05f, 0.08f, 0.90f * parentAlpha);
+                Draw.color(0.05f, 0.05f, 0.05f, 0.90f * parentAlpha);
                 Fill.crect(bx, by, bw, bh);
                 Draw.color(Pal.accent, 0.85f * parentAlpha);
                 Lines.stroke(Scl.scl(1.5f));

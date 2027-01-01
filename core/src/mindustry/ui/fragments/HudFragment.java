@@ -358,34 +358,48 @@ public class HudFragment{
             boolean[] lastMinimap = {Core.settings.getBool("minimap")};
 
             //fps display (left of minimap, left-aligned, buffered width to avoid shaking)
-            final Label[] perfLabels = new Label[5];
+            final Label[] perfLabels = new Label[6];
             final Cell<Table> fpsCell = t.table(info -> {
                 info.name = "fps/ping";
                 info.touchable = Touchable.disabled;
                 info.top().left().margin(4f, 4f, 4f, 2f).visible(() -> Core.settings.getBool("fps") && shown());
                 IntFormat fps = new IntFormat("fps");
-                IntFormat ping = new IntFormat("ping");
-                IntFormat tps = new IntFormat("tps");
-                IntFormat mem = new IntFormat("memory");
-                IntFormat memnative = new IntFormat("memory2");
+                IntFormat simTps = new IntFormat("tps");
 
+                // 0: version
                 perfLabels[0] = info.label(Version::mdtsLabel).left().style(Styles.outlineLabel).color(Pal.accent).name("mdts-version").get();
                 info.row();
 
+                // 1: fps
                 perfLabels[1] = info.label(() -> fps.get(Core.graphics.getFramesPerSecond())).left().style(Styles.outlineLabel).name("fps").get();
                 info.row();
 
-                if(android){
-                    perfLabels[2] = info.label(() -> memnative.get((int)(Core.app.getJavaHeap() / 1024 / 1024), (int)(Core.app.getNativeHeap() / 1024 / 1024))).left().style(Styles.outlineLabel).name("memory2").get();
-                }else{
-                    perfLabels[2] = info.label(() -> mem.get((int)(Core.app.getJavaHeap() / 1024 / 1024))).left().style(Styles.outlineLabel).name("memory").get();
-                }
-                info.row();
+                // 2: sim tps (only when simulation tick cap is active in singleplayer/sandbox)
+                info.collapser(tpsRow -> {
+                    tpsRow.left();
+                    perfLabels[2] = tpsRow.label(() -> {
+                        int curTps = logic != null ? logic.tickPacer.measuredTps() : 60;
+                        return simTps.get(curTps);
+                    }).left().style(Styles.outlineLabel).name("sim-tps").get();
+                }, false, () -> logic != null && logic.tickPacer.isCapped() && !net.active()).left().row();
 
-                perfLabels[3] = info.label(() -> ping.get(netClient.getPing())).visible(net::client).left().style(Styles.outlineLabel).name("ping").get();
-                info.row();
-                perfLabels[4] = info.label(() -> tps.get(state.serverTps == -1 ? 60 : state.serverTps)).visible(net::client).left().style(Styles.outlineLabel).name("tps").get();
-                info.row();
+                // 3: server tps (MP only, plain white)
+                info.collapser(srvTpsRow -> {
+                    srvTpsRow.left();
+                    perfLabels[3] = srvTpsRow.label(() -> mindustry.net.NetTelemetry.formatCompactTpsHud(state.serverTps)).left().style(Styles.outlineLabel).name("tps").get();
+                }, false, net::client).left().row();
+
+                // 4: ping (MP only, plain white)
+                info.collapser(pingRow -> {
+                    pingRow.left();
+                    perfLabels[4] = pingRow.label(() -> mindustry.net.NetTelemetry.formatCompactPingHud(netClient.getPing())).left().style(Styles.outlineLabel).name("ping").get();
+                }, false, net::client).left().row();
+
+                // 5: telemetry (MP only, own compact row when jitter/loss is notable, plain white)
+                info.collapser(telRow -> {
+                    telRow.left();
+                    perfLabels[5] = telRow.label(mindustry.net.NetTelemetry::formatTelemetryRowHud).left().style(Styles.outlineLabel).name("telemetry").get();
+                }, false, () -> net.client() && mindustry.net.NetTelemetry.hasNotableTelemetry()).left().row();
             }).top().left().width(60f).padRight(2f);
 
             float[] perfWidth = {0f};
@@ -403,9 +417,19 @@ public class HudFragment{
                     float dt = perfCheckTimer[0];
                     perfCheckTimer[0] = 0f;
                     float maxLblW = 0f;
+                    boolean showSimTps = logic != null && logic.tickPacer.isCapped() && !net.active();
+                    boolean isMp = net.client();
+                    boolean showTelemetry = isMp && mindustry.net.NetTelemetry.hasNotableTelemetry();
                     for(int i = 0; i < perfLabels.length; i++){
                         Label l = perfLabels[i];
-                        if(l != null && (i < 3 || net.client())){
+                        boolean active = switch(i){
+                            case 0, 1 -> true;
+                            case 2 -> showSimTps;
+                            case 3, 4 -> isMp;
+                            case 5 -> showTelemetry;
+                            default -> false;
+                        };
+                        if(l != null && active){
                             float pw = l.getPrefWidth();
                             if(pw > maxLblW) maxLblW = pw;
                         }
@@ -1489,8 +1513,6 @@ public class HudFragment{
         IntFormat
         enemycf = new IntFormat("wave.enemycore"),
         enemycsf = new IntFormat("wave.enemycores");
-
-        table.touchable = Touchable.enabled;
 
         StringBuilder builder = new StringBuilder();
 

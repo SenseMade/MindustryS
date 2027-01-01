@@ -21,6 +21,7 @@ public final class SidebarTools{
     public static final String ID_STICKERS = "mindustrys.stickers";
     public static final String ID_SNAPSHOTS = "mindustrys.snapshots";
     public static final String ID_SCHEMATICS = "mindustrys.schematics";
+    public static final String ID_TEMP_INFO = "mindustrys.tempinfo";
 
     public static final int MAX_VISIBLE_TOOL_PILLS = 5;
 

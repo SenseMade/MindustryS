@@ -23,7 +23,7 @@ public final class SidebarTheme{
     public static final float HEADER_HEIGHT = 62f;
     public static final float HEADER_RIGHT_GAP = 38f;
 
-    public static final Color DIVIDER_COLOR = new Color(0.86f, 0.88f, 0.92f, 0.45f);
+    public static final Color DIVIDER_COLOR = new Color(0.88f, 0.88f, 0.88f, 0.45f);
     public static final Color INFO_ALERT_COLOR = Color.valueOf("6ee7b7");
     public static final Color ON_GREEN_COLOR = new Color(0.42f, 0.84f, 0.56f, 1f);
 

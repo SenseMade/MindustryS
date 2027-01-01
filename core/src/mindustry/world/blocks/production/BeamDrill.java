@@ -91,7 +91,12 @@ public class BeamDrill extends Block{
         super.setBars();
 
         addBar("drillspeed", (BeamDrillBuild e) ->
-            new Bar(() -> Core.bundle.format("bar.drillspeed", Strings.fixed(e.lastDrillSpeed * 60, 2)), () -> Pal.ammo, () -> e.warmup));
+            new Bar(() -> Core.bundle.format("bar.drillspeed",
+                Drill.formatDrillSpeedRatio(e.lastDrillSpeed * 60f, e.maxDrillSpeedPerSec())),
+            () -> Pal.ammo, () -> {
+                float max = e.maxDrillSpeedPerSec();
+                return max > 0f ? Mathf.clamp((e.lastDrillSpeed * 60f) / max) : e.warmup;
+            }));
     }
 
     @Override
@@ -180,9 +185,18 @@ public class BeamDrill extends Block{
         }
 
         if(item != null){
-            float width = drawPlaceText(Core.bundle.formatFloat("bar.drillspeed", 60f / getDrillTime(item) * count, 2), x, y, valid);
+            float perBeam = 60f / getDrillTime(item);
+            float actual = perBeam * count;
+            float max = perBeam * size;
+            float boost = maxBoostMultiplier();
+            boolean hasBoost = boost > 1.001f;
+
+            float width = drawPlaceText(Drill.formatDrillPlaceText(actual, max, boost), x, y, valid);
             if(!multiple){
-                float dx = x * tilesize + offset - width/2f - 4f, dy = y * tilesize + offset + size * tilesize / 2f + 5, s = iconSmall / 4f;
+                float lineStep = hasBoost ? (Fonts.outline.getData().lineHeight * (1f / 4f / arc.scene.ui.layout.Scl.scl(1f))) : 0f;
+                float dx = x * tilesize + offset - width/2f - 4f;
+                float dy = y * tilesize + offset + size * tilesize / 2f + 5f + lineStep;
+                float s = iconSmall / 4f;
                 Draw.mixcol(Color.darkGray, 1f);
                 Draw.rect(item.fullIcon, dx, dy - 1, s, s);
                 Draw.reset();
@@ -217,6 +231,14 @@ public class BeamDrill extends Block{
         return drillTime / drillMultipliers.get(item, 1f);
     }
 
+    /** Maximum booster speed multiplier if this beam drill supports a booster consumer, else 1. */
+    public float maxBoostMultiplier(){
+        if(optionalBoostIntensity > 1f && findConsumer(f -> f instanceof ConsumeLiquidBase && f.booster) != null){
+            return optionalBoostIntensity;
+        }
+        return 1f;
+    }
+
     public class BeamDrillBuild extends Building{
         public Tile[] facing = new Tile[size];
         public Point2[] lasers = new Point2[size];
@@ -226,6 +248,12 @@ public class BeamDrill extends Block{
         public float warmup, boostWarmup;
         public float lastDrillSpeed;
         public int facingAmount;
+
+        public float maxDrillSpeedPerSec(){
+            if(lastItem == null) return 0f;
+            float multiplier = Mathf.lerp(1f, optionalBoostIntensity, optionalEfficiency);
+            return (60f / getDrillTime(lastItem)) * size * multiplier * timeScale();
+        }
 
         @Override
         public void drawSelect(){

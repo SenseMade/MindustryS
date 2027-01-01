@@ -128,6 +128,16 @@ public final class SteamHandoffManager{
         return recovered;
     }
 
+    /** Resolves Steam's Mindustry.json across Windows/Linux and macOS (.app/Contents/Resources). */
+    public static Path resolveSteamConfigJson(Path steamDir){
+        if(steamDir == null) return null;
+        Path direct = steamDir.resolve("Mindustry.json").toAbsolutePath().normalize();
+        if(Files.isRegularFile(direct)) return direct;
+        Path macApp = steamDir.resolve("Mindustry.app").resolve("Contents").resolve("Resources").resolve("Mindustry.json").toAbsolutePath().normalize();
+        if(Files.isRegularFile(macApp)) return macApp;
+        return direct;
+    }
+
     public static HandoffSession prepareHandoff(Path steamDir, Path gameJar, Path dataDir, String affinityHexMask) throws IOException{
         if(steamDir == null){
             throw new IOException("Steam Mindustry directory is not configured.");
@@ -138,9 +148,9 @@ public final class SteamHandoffManager{
 
         recoverPendingHandoff(dataDir);
 
-        Path targetJson = steamDir.resolve("Mindustry.json").toAbsolutePath().normalize();
-        if(!Files.isRegularFile(targetJson)){
-            throw new IOException("Steam Mindustry.json not found at: " + targetJson);
+        Path targetJson = resolveSteamConfigJson(steamDir);
+        if(targetJson == null || !Files.isRegularFile(targetJson)){
+            throw new IOException("Steam Mindustry.json not found under: " + steamDir);
         }
         if(!canOpenForWrite(targetJson)){
             throw new IOException("Steam Mindustry.json is not writable: " + targetJson);

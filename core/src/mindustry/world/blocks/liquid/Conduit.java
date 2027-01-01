@@ -172,16 +172,18 @@ public class Conduit extends LiquidBlock implements Autotiler{
 
             if(!under){
                 boolean instanced = renderer != null && renderer.instanced.isActive();
-                for(int i = 0; i < 4; i++){
-                    if((blending & (1 << i)) != 0){
-                        int dir = r - i;
-                        drawDynamicAt(
-                            x + Geometry.d4x(dir) * tilesize * 0.75f,
-                            y + Geometry.d4y(dir) * tilesize * 0.75f,
-                            0, i == 0 ? r : dir,
-                            i != 0 ? SliceMode.bottom : SliceMode.top,
-                            true, instanced
-                        );
+                if(mindustry.graphics.Lod.l3){
+                    for(int i = 0; i < 4; i++){
+                        if((blending & (1 << i)) != 0){
+                            int dir = r - i;
+                            drawDynamicAt(
+                                x + Geometry.d4x(dir) * tilesize * 0.75f,
+                                y + Geometry.d4y(dir) * tilesize * 0.75f,
+                                0, i == 0 ? r : dir,
+                                i != 0 ? SliceMode.bottom : SliceMode.top,
+                                true, instanced
+                            );
+                        }
                     }
                 }
                 drawDynamicAt(x, y, blendbits, r, SliceMode.none, false, instanced);

@@ -35,8 +35,95 @@ public class OverlayRenderer{
     private final Mat outlineOrtho = new Mat();
     private final Mat identityMat = new Mat();
     private @Nullable FrameBuffer unitOutlineFbo;
-    private @Nullable Shader unitOutlineShader;
+    private @Nullable UnitOutlineShader unitOutlineShader;
     private boolean unitOutlineInitAttempted = false;
+
+    static final String UNIT_OUTLINE_VERT =
+        "attribute vec4 a_position;\n" +
+        "attribute vec4 a_color;\n" +
+        "attribute vec2 a_texCoord0;\n" +
+        "uniform mat4 u_projTrans;\n" +
+        "varying vec2 v_texCoords;\n" +
+        "void main(){\n" +
+        "    v_texCoords = a_texCoord0;\n" +
+        "    gl_Position = u_projTrans * a_position;\n" +
+        "}\n";
+
+    static final String UNIT_OUTLINE_FRAG =
+        "uniform sampler2D u_texture;\n" +
+        "uniform float u_texel;\n" +
+        "uniform vec4 u_color;\n" +
+        "uniform float u_pulse;\n" +
+        "uniform float u_rimPx;\n" +
+        "uniform float u_glowPx;\n" +
+        "varying vec2 v_texCoords;\n" +
+        "void main(){\n" +
+        "    float center = texture2D(u_texture, v_texCoords).a;\n" +
+        "    if(center > 0.35) discard;\n" +
+        "    vec2 r1 = vec2(u_rimPx * u_texel);\n" +
+        "    vec2 r2 = r1 * 0.5;\n" +
+        "    float rim = 0.0;\n" +
+        "    rim = max(rim, texture2D(u_texture, v_texCoords + vec2( r1.x,  0.0)).a);\n" +
+        "    rim = max(rim, texture2D(u_texture, v_texCoords + vec2(-r1.x,  0.0)).a);\n" +
+        "    rim = max(rim, texture2D(u_texture, v_texCoords + vec2( 0.0,  r1.y)).a);\n" +
+        "    rim = max(rim, texture2D(u_texture, v_texCoords + vec2( 0.0, -r1.y)).a);\n" +
+        "    float d = 0.7071;\n" +
+        "    rim = max(rim, texture2D(u_texture, v_texCoords + vec2( r1.x * d,  r1.y * d)).a);\n" +
+        "    rim = max(rim, texture2D(u_texture, v_texCoords + vec2(-r1.x * d,  r1.y * d)).a);\n" +
+        "    rim = max(rim, texture2D(u_texture, v_texCoords + vec2( r1.x * d, -r1.y * d)).a);\n" +
+        "    rim = max(rim, texture2D(u_texture, v_texCoords + vec2(-r1.x * d, -r1.y * d)).a);\n" +
+        "    rim = max(rim, texture2D(u_texture, v_texCoords + vec2( r2.x,  0.0)).a);\n" +
+        "    rim = max(rim, texture2D(u_texture, v_texCoords + vec2(-r2.x,  0.0)).a);\n" +
+        "    rim = max(rim, texture2D(u_texture, v_texCoords + vec2( 0.0,  r2.y)).a);\n" +
+        "    rim = max(rim, texture2D(u_texture, v_texCoords + vec2( 0.0, -r2.y)).a);\n" +
+        "    vec2 g1 = vec2(u_glowPx * 0.55 * u_texel);\n" +
+        "    vec2 g2 = vec2(u_glowPx * u_texel);\n" +
+        "    float glow = 0.0;\n" +
+        "    glow += texture2D(u_texture, v_texCoords + vec2( g1.x,  0.0)).a;\n" +
+        "    glow += texture2D(u_texture, v_texCoords + vec2(-g1.x,  0.0)).a;\n" +
+        "    glow += texture2D(u_texture, v_texCoords + vec2( 0.0,  g1.y)).a;\n" +
+        "    glow += texture2D(u_texture, v_texCoords + vec2( 0.0, -g1.y)).a;\n" +
+        "    glow += texture2D(u_texture, v_texCoords + vec2( g1.x * d,  g1.y * d)).a;\n" +
+        "    glow += texture2D(u_texture, v_texCoords + vec2(-g1.x * d,  g1.y * d)).a;\n" +
+        "    glow += texture2D(u_texture, v_texCoords + vec2( g1.x * d, -g1.y * d)).a;\n" +
+        "    glow += texture2D(u_texture, v_texCoords + vec2(-g1.x * d, -g1.y * d)).a;\n" +
+        "    glow += 0.55 * texture2D(u_texture, v_texCoords + vec2( g2.x,  0.0)).a;\n" +
+        "    glow += 0.55 * texture2D(u_texture, v_texCoords + vec2(-g2.x,  0.0)).a;\n" +
+        "    glow += 0.55 * texture2D(u_texture, v_texCoords + vec2( 0.0,  g2.y)).a;\n" +
+        "    glow += 0.55 * texture2D(u_texture, v_texCoords + vec2( 0.0, -g2.y)).a;\n" +
+        "    glow += 0.55 * texture2D(u_texture, v_texCoords + vec2( g2.x * d,  g2.y * d)).a;\n" +
+        "    glow += 0.55 * texture2D(u_texture, v_texCoords + vec2(-g2.x * d,  g2.y * d)).a;\n" +
+        "    glow += 0.55 * texture2D(u_texture, v_texCoords + vec2( g2.x * d, -g2.y * d)).a;\n" +
+        "    glow += 0.55 * texture2D(u_texture, v_texCoords + vec2(-g2.x * d, -g2.y * d)).a;\n" +
+        "    glow /= 12.4;\n" +
+        "    float rimAlpha = smoothstep(0.15, 0.55, rim) * (0.92 + 0.08 * u_pulse);\n" +
+        "    float glowAlpha = clamp(glow * 1.10, 0.0, 1.0) * (0.26 + 0.12 * u_pulse);\n" +
+        "    float outAlpha = max(rimAlpha, glowAlpha);\n" +
+        "    if(outAlpha <= 0.004) discard;\n" +
+        "    vec3 outCol = mix(u_color.rgb, vec3(1.0), rimAlpha * 0.16);\n" +
+        "    gl_FragColor = vec4(outCol, outAlpha);\n" +
+        "}\n";
+
+    private static final class UnitOutlineShader extends Shader{
+        float texel = 1f / UNIT_OUTLINE_FBO_SIZE;
+        final Color color = new Color(Color.white);
+        float pulse = 0f;
+        float rimPx = 2f;
+        float glowPx = 5f;
+
+        UnitOutlineShader(){
+            super(UNIT_OUTLINE_VERT, UNIT_OUTLINE_FRAG);
+        }
+
+        @Override
+        public void apply(){
+            setUniformf("u_texel", texel);
+            setUniformf("u_color", color);
+            setUniformf("u_pulse", pulse);
+            setUniformf("u_rimPx", rimPx);
+            setUniformf("u_glowPx", glowPx);
+        }
+    }
 
     private float buildFade, unitFade;
     private Sized lastSelect;
@@ -93,85 +180,10 @@ public class OverlayRenderer{
             unitOutlineFbo = new FrameBuffer(Pixmap.Format.rgba8888, UNIT_OUTLINE_FBO_SIZE, UNIT_OUTLINE_FBO_SIZE, false);
             unitOutlineFbo.getTexture().setFilter(TextureFilter.linear, TextureFilter.linear);
             unitOutlineFbo.getTexture().setWrap(TextureWrap.clampToEdge, TextureWrap.clampToEdge);
-            unitOutlineShader = new Shader(
-                """
-                attribute vec4 a_position;
-                attribute vec4 a_color;
-                attribute vec2 a_texCoord0;
-                attribute vec4 a_mix_color;
-                uniform mat4 u_projTrans;
-                varying vec2 v_texCoords;
-
-                void main(){
-                    v_texCoords = a_texCoord0;
-                    gl_Position = u_projTrans * a_position;
-                }
-                """,
-                """
-                #ifdef GL_ES
-                precision mediump float;
-                #endif
-                uniform sampler2D u_texture;
-                uniform float u_texel;
-                uniform vec4 u_color;
-                uniform float u_pulse;
-                uniform float u_rimPx;
-                uniform float u_glowPx;
-                varying vec2 v_texCoords;
-
-                void main(){
-                    float center = texture2D(u_texture, v_texCoords).a;
-                    if(center > 0.35) discard;
-
-                    vec2 r1 = vec2(u_rimPx * u_texel);
-                    vec2 r2 = r1 * 0.5;
-                    float rim = 0.0;
-                    rim = max(rim, texture2D(u_texture, v_texCoords + vec2( r1.x,  0.0)).a);
-                    rim = max(rim, texture2D(u_texture, v_texCoords + vec2(-r1.x,  0.0)).a);
-                    rim = max(rim, texture2D(u_texture, v_texCoords + vec2( 0.0,  r1.y)).a);
-                    rim = max(rim, texture2D(u_texture, v_texCoords + vec2( 0.0, -r1.y)).a);
-                    float d = 0.7071;
-                    rim = max(rim, texture2D(u_texture, v_texCoords + vec2( r1.x * d,  r1.y * d)).a);
-                    rim = max(rim, texture2D(u_texture, v_texCoords + vec2(-r1.x * d,  r1.y * d)).a);
-                    rim = max(rim, texture2D(u_texture, v_texCoords + vec2( r1.x * d, -r1.y * d)).a);
-                    rim = max(rim, texture2D(u_texture, v_texCoords + vec2(-r1.x * d, -r1.y * d)).a);
-                    rim = max(rim, texture2D(u_texture, v_texCoords + vec2( r2.x,  0.0)).a);
-                    rim = max(rim, texture2D(u_texture, v_texCoords + vec2(-r2.x,  0.0)).a);
-                    rim = max(rim, texture2D(u_texture, v_texCoords + vec2( 0.0,  r2.y)).a);
-                    rim = max(rim, texture2D(u_texture, v_texCoords + vec2( 0.0, -r2.y)).a);
-
-                    vec2 g1 = vec2(u_glowPx * 0.55 * u_texel);
-                    vec2 g2 = vec2(u_glowPx * u_texel);
-                    float glow = 0.0;
-                    glow += texture2D(u_texture, v_texCoords + vec2( g1.x,  0.0)).a;
-                    glow += texture2D(u_texture, v_texCoords + vec2(-g1.x,  0.0)).a;
-                    glow += texture2D(u_texture, v_texCoords + vec2( 0.0,  g1.y)).a;
-                    glow += texture2D(u_texture, v_texCoords + vec2( 0.0, -g1.y)).a;
-                    glow += texture2D(u_texture, v_texCoords + vec2( g1.x * d,  g1.y * d)).a;
-                    glow += texture2D(u_texture, v_texCoords + vec2(-g1.x * d,  g1.y * d)).a;
-                    glow += texture2D(u_texture, v_texCoords + vec2( g1.x * d, -g1.y * d)).a;
-                    glow += texture2D(u_texture, v_texCoords + vec2(-g1.x * d, -g1.y * d)).a;
-                    glow += 0.55 * texture2D(u_texture, v_texCoords + vec2( g2.x,  0.0)).a;
-                    glow += 0.55 * texture2D(u_texture, v_texCoords + vec2(-g2.x,  0.0)).a;
-                    glow += 0.55 * texture2D(u_texture, v_texCoords + vec2( 0.0,  g2.y)).a;
-                    glow += 0.55 * texture2D(u_texture, v_texCoords + vec2( 0.0, -g2.y)).a;
-                    glow += 0.55 * texture2D(u_texture, v_texCoords + vec2( g2.x * d,  g2.y * d)).a;
-                    glow += 0.55 * texture2D(u_texture, v_texCoords + vec2(-g2.x * d,  g2.y * d)).a;
-                    glow += 0.55 * texture2D(u_texture, v_texCoords + vec2( g2.x * d, -g2.y * d)).a;
-                    glow += 0.55 * texture2D(u_texture, v_texCoords + vec2(-g2.x * d, -g2.y * d)).a;
-                    glow /= 12.4;
-
-                    float rimAlpha = smoothstep(0.15, 0.65, rim) * (0.90 + 0.10 * u_pulse);
-                    float glowAlpha = clamp(glow * 1.15, 0.0, 1.0) * (0.28 + 0.14 * u_pulse);
-                    float outAlpha = max(rimAlpha, glowAlpha);
-                    if(outAlpha <= 0.004) discard;
-                    vec3 outCol = mix(u_color.rgb, vec3(1.0), rimAlpha * 0.18);
-                    gl_FragColor = vec4(outCol, outAlpha);
-                }
-                """
-            );
+            unitOutlineShader = new UnitOutlineShader();
             return true;
         }catch(Throwable t){
+            Log.err("Failed to initialize unit silhouette outline shader", t);
             dispose();
             unitOutlineInitAttempted = true;
             return false;
@@ -193,7 +205,17 @@ public class OverlayRenderer{
     public boolean drawStickerSpectatedHighlight(){
         Displayable target = ui != null && ui.hudfrag != null && ui.hudfrag.blockfrag != null
             ? ui.hudfrag.blockfrag.stickerSpectatedTarget() : null;
+        if(target != null && ui != null && ui.sidebarfrag != null && ui.sidebarfrag.isWatchlistTargetActive(target)){
+            // Already highlighted with its assigned rainbow spectrum color by StickersPanel
+            return false;
+        }
+        return drawStickerTargetHighlight(target, Pal.accent);
+    }
+
+    /** Reuses the existing glowing building halo & GPU unit silhouette highlight with any accent color. */
+    public boolean drawStickerTargetHighlight(@Nullable Displayable target, Color highlightColor){
         if(!mindustry.ui.fragments.PlacementFragment.shouldHighlightSpectated(target)) return false;
+        Color col = highlightColor != null ? highlightColor : Pal.accent;
 
         Draw.proj(Core.camera);
         float pulse = 0.5f + 0.5f * Mathf.sin(Time.globalTime * 0.25f);
@@ -206,14 +228,14 @@ public class OverlayRenderer{
             float glow = 2.6f + 0.8f * pulse;
 
             Draw.blend(Blending.additive);
-            drawOutwardHalo(x0, y0, x1, y1, glow, 0.32f + 0.12f * pulse);
-            drawOutwardHalo(x0, y0, x1, y1, glow * 0.45f, 0.28f + 0.10f * pulse);
+            drawOutwardHalo(x0, y0, x1, y1, glow, 0.32f + 0.12f * pulse, col);
+            drawOutwardHalo(x0, y0, x1, y1, glow * 0.45f, 0.28f + 0.10f * pulse, col);
             Draw.blend();
 
             float rim = 0.75f;
             float r = half + rim * 0.5f;
             Lines.stroke(rim);
-            Draw.color(Pal.accent, 0.85f + 0.15f * pulse);
+            Draw.color(col, 0.85f + 0.15f * pulse);
             Lines.rect(b.x - r, b.y - r, r * 2f, r * 2f);
             Draw.reset();
         }else if(target instanceof Unit u){
@@ -236,16 +258,17 @@ public class OverlayRenderer{
                 }
 
                 float pxPerWorld = UNIT_OUTLINE_FBO_SIZE / (halfWorld * 2f);
-                float rimPx = Mathf.clamp(1.15f * pxPerWorld, 1.35f, 3.2f);
-                float glowPx = rimPx * (2.6f + 0.9f * pulse);
+                float rimPx = Mathf.clamp(1.25f * pxPerWorld, 1.5f, 3.4f);
+                float glowPx = rimPx * (2.5f + 0.8f * pulse);
+
+                unitOutlineShader.texel = 1f / UNIT_OUTLINE_FBO_SIZE;
+                unitOutlineShader.color.set(col);
+                unitOutlineShader.pulse = pulse;
+                unitOutlineShader.rimPx = rimPx;
+                unitOutlineShader.glowPx = glowPx;
 
                 Draw.shader(unitOutlineShader);
                 try{
-                    unitOutlineShader.setUniformf("u_texel", 1f / UNIT_OUTLINE_FBO_SIZE);
-                    unitOutlineShader.setUniformf("u_color", Pal.accent);
-                    unitOutlineShader.setUniformf("u_pulse", pulse);
-                    unitOutlineShader.setUniformf("u_rimPx", rimPx);
-                    unitOutlineShader.setUniformf("u_glowPx", glowPx);
                     Draw.color();
                     Draw.rect(Draw.wrap(unitOutlineFbo.getTexture()), u.x, u.y, halfWorld * 2f, -halfWorld * 2f);
                     Draw.flush();
@@ -256,7 +279,7 @@ public class OverlayRenderer{
             }else{
                 float rad = Math.max(6f, u.hitSize * 0.65f) + 1.5f;
                 Lines.stroke(1.1f);
-                Draw.color(Pal.accent, 0.85f + 0.15f * pulse);
+                Draw.color(col, 0.85f + 0.15f * pulse);
                 Lines.circle(u.x, u.y, rad);
                 Draw.reset();
             }
@@ -264,9 +287,9 @@ public class OverlayRenderer{
         return true;
     }
 
-    private static void drawOutwardHalo(float x0, float y0, float x1, float y1, float spread, float innerAlpha){
-        float innerCol = Tmp.c1.set(Pal.accent).a(innerAlpha).toFloatBits();
-        float outerCol = Tmp.c2.set(Pal.accent).a(0f).toFloatBits();
+    private static void drawOutwardHalo(float x0, float y0, float x1, float y1, float spread, float innerAlpha, Color color){
+        float innerCol = Tmp.c1.set(color).a(innerAlpha).toFloatBits();
+        float outerCol = Tmp.c2.set(color).a(0f).toFloatBits();
         float ox0 = x0 - spread, ox1 = x1 + spread, oy0 = y0 - spread, oy1 = y1 + spread;
 
         Fill.quad(x0, y0, innerCol, x1, y0, innerCol, ox1, oy0, outerCol, ox0, oy0, outerCol);

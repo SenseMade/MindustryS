@@ -149,6 +149,20 @@ public interface Platform{
     default void setWindowIcon(arc.graphics.Pixmap icon){
     }
 
+    /**
+     * Toggles fullscreen mode using the platform's optimal borderless presentation path.
+     * On Windows, avoids exact-monitor-rect SDL fullscreen so dGPU OpenGL drivers stay in DWM composition
+     * (smooth Alt+Tab switching matching hybrid mode and visible OS IME candidate popups).
+     */
+    default boolean setFullscreen(boolean fullscreen){
+        return Core.graphics != null && Core.graphics.setFullscreen(fullscreen);
+    }
+
+    /** Returns whether the application window is currently in fullscreen / borderless fullscreen mode. */
+    default boolean isFullscreen(){
+        return Core.graphics != null && Core.graphics.isFullscreen();
+    }
+
     interface FileWriter{
         void write(Fi file) throws Throwable;
     }

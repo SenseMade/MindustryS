@@ -78,6 +78,18 @@ public final class ForkQoL{
     public static final int MINIMAP_DETAILED_SPRITES = 2;
     public static int minimapQuality = MINIMAP_DETAILED_SPRITES;
     public static boolean minimapShowUnits = true;
+    public static int simTickCap = SimTickPacer.TPS_UNCAPPED;
+    public static final int BLOOM_RES_FULL = 0;
+    public static final int BLOOM_RES_HALF = 1;
+    public static final int BLOOM_RES_QUARTER = 2;
+    public static int bloomResolution = BLOOM_RES_FULL;
+    public static boolean zoomLod = true;
+    public static boolean mpMotionSmoothing = true;
+    public static boolean modFaultQuarantine = true;
+
+    public static int bloomResolutionDivisor(){
+        return bloomResolution == BLOOM_RES_QUARTER ? 4 : (bloomResolution == BLOOM_RES_HALF ? 2 : 1);
+    }
     public static boolean showHiddenContent = false;
     public static boolean chatAutoTranslate = false;
     public static String chatTranslateTarget = "auto";
@@ -419,6 +431,111 @@ public final class ForkQoL{
         return (enemyHoverInfo && team != null) ? team.color : Color.white;
     }
 
+    /**
+     * Computes a DWM-composited borderless fullscreen rectangle {@code [x, y, w, h]} for {@code targetDisplay}.
+     * Extends the window by 1 logical pixel past an unoccupied outer edge so Windows keeps the taskbar hidden
+     * while preventing dGPU OpenGL drivers (NVIDIA/AMD) from hijacking the window into exclusive fullscreen flip
+     * (preserving smooth Alt+Tab switching and visible Windows IME candidate popups without multi-monitor bleed).
+     */
+    public static int[] computeDwmBorderlessRect(int targetDisplay, int[][] allDisplayBounds){
+        if(allDisplayBounds == null || allDisplayBounds.length == 0 || targetDisplay < 0 || targetDisplay >= allDisplayBounds.length){
+            return null;
+        }
+        int[] target = allDisplayBounds[targetDisplay];
+        if(target == null || target.length < 4 || target[2] <= 0 || target[3] <= 0){
+            return null;
+        }
+        int x = target[0], y = target[1], w = target[2], h = target[3];
+        boolean bottomBlocked = false, topBlocked = false, rightBlocked = false, leftBlocked = false;
+
+        for(int i = 0; i < allDisplayBounds.length; i++){
+            if(i == targetDisplay) continue;
+            int[] o = allDisplayBounds[i];
+            if(o == null || o.length < 4 || o[2] <= 0 || o[3] <= 0) continue;
+            int ox = o[0], oy = o[1], ow = o[2], oh = o[3];
+
+            boolean overlapX = ox < x + w && ox + ow > x;
+            boolean overlapY = oy < y + h && oy + oh > y;
+
+            if(overlapX){
+                if(oy <= y + h && oy + oh > y + h) bottomBlocked = true;
+                if(oy < y && oy + oh >= y) topBlocked = true;
+            }
+            if(overlapY){
+                if(ox <= x + w && ox + ow > x + w) rightBlocked = true;
+                if(ox < x && ox + ow >= x) leftBlocked = true;
+            }
+        }
+
+        if(!bottomBlocked) return new int[]{x, y, w, h + 1};
+        if(!topBlocked) return new int[]{x, y - 1, w, h + 1};
+        if(!rightBlocked) return new int[]{x, y, w + 1, h};
+        if(!leftBlocked) return new int[]{x - 1, y, w + 1, h};
+        return new int[]{x, y, w, h + 1};
+    }
+
+    /**
+     * Returns true when a Windows DWM borderless fullscreen window has not yet settled to its target
+     * bounds (e.g. still maximized or undersized right after startup restore/borderless transitions).
+     * Minimized windows are ignored so we never fight intentional minimization.
+     */
+    public static boolean needsBorderlessRectReapply(
+        int drawableW,
+        int drawableH,
+        @Nullable int[] targetRect,
+        boolean windowMaximized,
+        boolean windowMinimized
+    ){
+        if(windowMinimized || targetRect == null || targetRect.length < 4 || targetRect[2] <= 0 || targetRect[3] <= 0){
+            return false;
+        }
+        if(windowMaximized){
+            return true;
+        }
+        return drawableW < targetRect[2] - 2 || drawableH < targetRect[3] - 2;
+    }
+
+    /**
+     * Computes the logical window size {@code [w, h]} to sync {@code SdlGraphics} with the live GL drawable
+     * size {@code (drawableW, drawableH)}. Preserves uniform HiDPI scaling when present, while rejecting
+     * non-uniform startup/restore desyncs (such as Arc's initial 900x700 logical size against a maximized
+     * backbuffer, which would otherwise shrink {@code HdpiUtils.glViewport} into the bottom-left corner).
+     */
+    public static @Nullable int[] computeSyncedLogicalSize(
+        int drawableW,
+        int drawableH,
+        int curLogicalW,
+        int curLogicalH,
+        int curBackBufferW,
+        int curBackBufferH,
+        @Nullable int[] targetBorderlessRect
+    ){
+        if(drawableW <= 0 || drawableH <= 0){
+            return null;
+        }
+        if(targetBorderlessRect != null && targetBorderlessRect.length >= 4
+            && targetBorderlessRect[2] > 0 && targetBorderlessRect[3] > 0
+            && drawableW >= targetBorderlessRect[2] - 2 && drawableH >= targetBorderlessRect[3] - 2){
+            // At 1:1 DPI (drawable within 2px of target), always return the live GL drawable size so a GPU-clamped
+            // +1px borderless height (e.g. 1080 vs 1081) never triggers a per-frame resize loop.
+            if(Math.abs(drawableW - targetBorderlessRect[2]) <= 2 && Math.abs(drawableH - targetBorderlessRect[3]) <= 2){
+                return new int[]{drawableW, drawableH};
+            }
+            return new int[]{targetBorderlessRect[2], targetBorderlessRect[3]};
+        }
+        if(curBackBufferW > 0 && curBackBufferH > 0 && curLogicalW > 0 && curLogicalH > 0
+            && (curLogicalW != curBackBufferW || curLogicalH != curBackBufferH)){
+            float scaleX = (float)curBackBufferW / (float)curLogicalW;
+            float scaleY = (float)curBackBufferH / (float)curLogicalH;
+            if(scaleX >= 1.15f && scaleX <= 4.0f && Math.abs(scaleX - scaleY) < 0.08f){
+                int lw = Math.max(1, Math.round(drawableW / scaleX));
+                int lh = Math.max(1, Math.round(drawableH / scaleY));
+                return new int[]{lw, lh};
+            }
+        }
+        return new int[]{drawableW, drawableH};
+    }
+
     private static float settingsSyncTimer = 1f;
 
     public static void syncFromSettingsThrottled(float deltaSeconds){
@@ -478,6 +595,19 @@ public final class ForkQoL{
         gameOverForcedPause = Core.settings.getBool("qol.gameoverforcedpause", true);
         minimapQuality = Mathf.clamp(Core.settings.getInt("qol.minimapquality", MINIMAP_DETAILED_SPRITES), MINIMAP_VANILLA, MINIMAP_DETAILED_SPRITES);
         minimapShowUnits = Core.settings.getBool("qol.minimapshowunits", true);
+        // Migrate legacy v1 uncapped sentinel (135) to v2 uncapped sentinel (255) once so existing uncapped installs stay uncapped.
+        if(!Core.settings.getBool("qol.simtickcap.v2", false)){
+            if(Core.settings.has("qol.simtickcap") && Core.settings.getInt("qol.simtickcap", SimTickPacer.SLIDER_UNCAPPED_VALUE) == 135){
+                Core.settings.put("qol.simtickcap", SimTickPacer.SLIDER_UNCAPPED_VALUE);
+            }
+            Core.settings.put("qol.simtickcap.v2", true);
+        }
+        int savedTickCap = Core.settings.getInt("qol.simtickcap", SimTickPacer.SLIDER_UNCAPPED_VALUE);
+        simTickCap = (savedTickCap >= SimTickPacer.MIN_CAP_TPS && savedTickCap <= SimTickPacer.MAX_CAP_TPS) ? savedTickCap : SimTickPacer.TPS_UNCAPPED;
+        bloomResolution = Mathf.clamp(Core.settings.getInt("qol.bloomresolution", BLOOM_RES_FULL), BLOOM_RES_FULL, BLOOM_RES_QUARTER);
+        zoomLod = Core.settings.getBool("qol.zoomlod", true);
+        mpMotionSmoothing = Core.settings.getBool("qol.mp.motionsmoothing", true);
+        modFaultQuarantine = Core.settings.getBool("qol.modquarantine", true);
         showHiddenContent = Core.settings.getBool("qol.showhiddencontent", false);
         chatAutoTranslate = Core.settings.getBool("qol.chatautotranslate", false);
         chatTranslateTarget = Core.settings.getString("qol.chattranslatetarget", "auto");
@@ -543,6 +673,8 @@ public final class ForkQoL{
         gameOverForcedPause = false;
         minimapQuality = MINIMAP_VANILLA;
         minimapShowUnits = true;
+        mpMotionSmoothing = false;
+        modFaultQuarantine = false;
         showHiddenContent = false;
         chatAutoTranslate = false;
         chatTranslateTarget = "auto";
@@ -592,6 +724,8 @@ public final class ForkQoL{
             Core.settings.put("qol.gameoverforcedpause", false);
             Core.settings.put("qol.minimapquality", MINIMAP_VANILLA);
             Core.settings.put("qol.minimapshowunits", true);
+            Core.settings.put("qol.mp.motionsmoothing", false);
+            Core.settings.put("qol.modquarantine", false);
             Core.settings.put("qol.showhiddencontent", false);
             Core.settings.put("qol.chatautotranslate", false);
             Core.settings.put("qol.chattranslatetarget", "auto");
@@ -734,8 +868,20 @@ public final class ForkQoL{
 
     public static boolean isWaveInfoIgnoredUnit(@Nullable UnitType type){
         if(type == null) return true;
-        return type == UnitTypes.alpha || type == UnitTypes.beta || type == UnitTypes.gamma
-            || type == UnitTypes.evoke || type == UnitTypes.incite || type == UnitTypes.emanate;
+        if(type == UnitTypes.alpha || type == UnitTypes.beta || type == UnitTypes.gamma
+            || type == UnitTypes.evoke || type == UnitTypes.incite || type == UnitTypes.emanate){
+            return true;
+        }
+        // Dynamically detect modded core units from any registered CoreBlock
+        if(Vars.content != null){
+            var blocks = Vars.content.blocks();
+            for(int i = 0; i < blocks.size; i++){
+                if(blocks.get(i) instanceof mindustry.world.blocks.storage.CoreBlock cb && cb.unitType == type){
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     public static WaveSummary summarizeWave(Seq<SpawnGroup> spawns, int wave){

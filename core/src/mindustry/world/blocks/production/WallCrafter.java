@@ -69,7 +69,12 @@ public class WallCrafter extends Block{
         super.setBars();
 
         addBar("drillspeed", (WallCrafterBuild e) ->
-            new Bar(() -> Core.bundle.format("bar.drillspeed", Strings.fixed(e.lastEfficiency * 60 / drillTime, 2)), () -> Pal.ammo, () -> e.warmup));
+            new Bar(() -> Core.bundle.format("bar.drillspeed",
+                Drill.formatDrillSpeedRatio(e.lastEfficiency * 60f / drillTime, e.maxDrillSpeedPerSec())),
+            () -> Pal.ammo, () -> {
+                float max = e.maxDrillSpeedPerSec();
+                return max > 0f ? Mathf.clamp((e.lastEfficiency * 60f / drillTime) / max) : e.warmup;
+            }));
     }
 
     @Override
@@ -127,11 +132,20 @@ public class WallCrafter extends Block{
         Draw.rect(topRegion, plan.drawx(), plan.drawy(), plan.rotation * 90);
     }
 
+    /** Maximum booster speed multiplier if this wall crafter has liquid and/or item boosters, else 1. */
+    public float maxBoostMultiplier(){
+        float mult = 1f;
+        if(hasLiquidBooster && liquidBoostIntensity > 1f) mult *= liquidBoostIntensity;
+        if(itemConsumer != null && itemBoostIntensity > 1f) mult *= itemBoostIntensity;
+        return mult;
+    }
+
     @Override
     public void drawPlace(int x, int y, int rotation, boolean valid){
         float eff = getEfficiency(x, y, rotation, null, null);
-
-        drawPlaceText(Core.bundle.formatFloat("bar.drillspeed", 60f / drillTime * eff, 2), x, y, valid);
+        float actual = 60f / drillTime * eff;
+        float max = 60f / drillTime * size;
+        drawPlaceText(Drill.formatDrillPlaceText(actual, max, maxBoostMultiplier()), x, y, valid);
     }
     @Override
     public boolean canPlaceOn(Tile tile, Team team, int rotation){
@@ -182,6 +196,13 @@ public class WallCrafter extends Block{
 
     public class WallCrafterBuild extends Building{
         public float time, warmup, totalTime, lastEfficiency;
+
+        public float maxDrillSpeedPerSec(){
+            boolean itemValid = itemConsumer != null && itemConsumer.efficiency(this) > 0;
+            float boostMult = Mathf.lerp(1f, liquidBoostIntensity, hasLiquidBooster ? optionalEfficiency : 0f)
+                * (itemValid ? itemBoostIntensity : 1f);
+            return (60f / drillTime) * size * boostMult * timeScale();
+        }
 
         @Override
         public void updateTile(){

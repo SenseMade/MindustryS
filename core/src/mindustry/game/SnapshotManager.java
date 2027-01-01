@@ -304,6 +304,7 @@ public class SnapshotManager{
 
     public boolean takeSnapshot(boolean manual){
         if(!canTakeSnapshot() || snapshotDirectory == null) return false;
+        if(logic != null) logic.flushTimeSlicing();
         if(activeGroup == null){
             bindCurrentGame(false);
         }

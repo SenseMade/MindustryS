@@ -2346,10 +2346,10 @@ public class WatcherRules{
                         float coreDistTiles = Math.max(0f, r.triggerValue);
                         CoreBlock.CoreBuild core = myTeam.core();
                         boolean nearCore = coreDistTiles > 0f && core != null && Mathf.dst(wx, wy, core.x, core.y) <= coreDistTiles * tilesize;
-                        if(placedBlock instanceof NuclearReactor){
-                            boolean missingCryo = r.flagA && !hasCryoNearby(tile);
+                        if(placedBlock instanceof NuclearReactor || placedBlock instanceof VariableReactor){
+                            boolean missingCryo = r.flagA && !hasCoolantNearby(tile, placedBlock);
                             if(nearCore || missingCryo){
-                                String reason = nearCore ? "near core" : "no cryo nearby";
+                                String reason = nearCore ? "near core" : "no coolant nearby";
                                 executeActions(r, alerts, r.name.isEmpty() ? "Dangerous Build" : r.name,
                                     actorName + " placed " + placedBlock.localizedName + " (" + reason + ")", placedBlock.uiIcon, false, true, wx, wy, actor);
                             }
@@ -2523,7 +2523,7 @@ public class WatcherRules{
                     if(logicBlockAliases.contains(fromName) || fromObj instanceof LogicBlock){
                         logicBlockAliases.add(s.to.name);
                     }
-                    if(reactorBlockAliases.contains(fromName) || fromObj instanceof NuclearReactor){
+                    if(reactorBlockAliases.contains(fromName) || isDangerousReactorBlock(fromObj)){
                         reactorBlockAliases.add(s.to.name);
                     }
                 }else if(inst instanceof UnitControlI u && u.type == LUnitControl.getBlock){
@@ -2543,7 +2543,7 @@ public class WatcherRules{
                         || logicBlockAliases.contains(blockVar.name)
                     );
                     boolean buildsReactor = blockVar != null && (
-                        (blockVar.isobj && blockVar.objval instanceof NuclearReactor)
+                        (blockVar.isobj && isDangerousReactorBlock(blockVar.objval))
                         || reactorBlockAliases.contains(blockVar.name)
                     );
                     boolean cfgIsThis = cfgVar != null && (
@@ -2625,18 +2625,41 @@ public class WatcherRules{
         return write;
     }
 
-    private static boolean hasCryoNearby(Tile tile){
+    private static boolean isDangerousReactorBlock(@Nullable Object obj){
+        if(obj instanceof NuclearReactor || obj instanceof VariableReactor) return true;
+        return obj instanceof ConsumeGenerator cg && cg.explodeOnFull;
+    }
+
+    private static @Nullable Liquid resolveRequiredCoolant(@Nullable Block reactorBlock){
+        if(reactorBlock != null && reactorBlock.consumers != null){
+            for(Consume c : reactorBlock.consumers){
+                if(c instanceof ConsumeLiquid cl && cl.liquid != null && !cl.optional){
+                    return cl.liquid;
+                }
+                if(c instanceof ConsumeLiquids cls && cls.liquids != null && cls.liquids.length > 0 && !cls.optional){
+                    for(LiquidStack ls : cls.liquids){
+                        if(ls != null && ls.liquid != null) return ls.liquid;
+                    }
+                }
+            }
+        }
+        return Liquids.cryofluid;
+    }
+
+    private static boolean hasCoolantNearby(Tile tile, @Nullable Block reactorBlock){
         if(world == null) return true;
+        Liquid required = resolveRequiredCoolant(reactorBlock);
+        if(required == null) return true;
         int rad = Math.round(CRYO_CHECK_RADIUS / tilesize);
         int tx = tile.x, ty = tile.y;
         for(int dx = -rad; dx <= rad; dx++){
             for(int dy = -rad; dy <= rad; dy++){
                 Building b = world.build(tx + dx, ty + dy);
                 if(b == null) continue;
-                if(b.liquids != null && b.liquids.get(Liquids.cryofluid) > 0.1f) return true;
+                if(b.liquids != null && b.liquids.get(required) > 0.1f) return true;
                 if(b.block instanceof GenericCrafter gc && gc.outputLiquids != null){
                     for(var ls : gc.outputLiquids){
-                        if(ls != null && ls.liquid == Liquids.cryofluid) return true;
+                        if(ls != null && ls.liquid == required) return true;
                     }
                 }
             }

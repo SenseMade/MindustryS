@@ -33,10 +33,10 @@ import static mindustry.Vars.*;
 public class SidebarToolsManageDialog extends BaseDialog{
     private static final float ROW_GAP = 6f;
     private static final float DRAG_START_PX = 6f;
-    private static final Color CARD_BG = new Color(0.025f, 0.03f, 0.045f, 0.86f);
-    private static final Color CARD_BORDER = new Color(0.45f, 0.50f, 0.60f, 0.42f);
-    private static final Color ROW_BG = new Color(0.03f, 0.035f, 0.05f, 0.82f);
-    private static final Color ROW_HOVER_BG = new Color(0.14f, 0.17f, 0.23f, 0.92f);
+    private static final Color CARD_BG = new Color(0.03f, 0.03f, 0.03f, 0.86f);
+    private static final Color CARD_BORDER = new Color(0.50f, 0.50f, 0.50f, 0.42f);
+    private static final Color ROW_BG = new Color(0.04f, 0.04f, 0.04f, 0.82f);
+    private static final Color ROW_HOVER_BG = new Color(0.16f, 0.16f, 0.16f, 0.92f);
 
     private enum PreviewKind{
         tool, tag, floating
@@ -260,7 +260,7 @@ public class SidebarToolsManageDialog extends BaseDialog{
         Seq<SidebarTools.ToolRecord> topRailRecords = new Seq<>(allRecords.size);
         for(int i = 0; i < allRecords.size; i++){
             SidebarTools.ToolRecord r = allRecords.get(i);
-            if(r.tool.showInRail && !SidebarTools.ID_SCHEMATICS.equals(r.tool.id)){
+            if(r.tool.showInRail && !SidebarTools.ID_SCHEMATICS.equals(r.tool.id) && !SidebarTools.ID_TEMP_INFO.equals(r.tool.id)){
                 topRailRecords.add(r);
             }
         }
@@ -634,9 +634,9 @@ public class SidebarToolsManageDialog extends BaseDialog{
                 float stroke = Scl.scl(2f);
                 float half = stroke * 0.5f;
                 float cut = Scl.scl(12f);
-                Draw.color(0.02f, 0.025f, 0.035f, 0.84f * parentAlpha);
+                Draw.color(0.03f, 0.03f, 0.03f, 0.84f * parentAlpha);
                 SidebarTheme.fillBottomRightChamferedRect(x + half, y + half, width - stroke, height - stroke, cut);
-                strokeBottomRightChamferedRect(x, y, width, height, cut, stroke, new Color(0.88f, 0.90f, 0.94f, 0.72f), parentAlpha);
+                strokeBottomRightChamferedRect(x, y, width, height, cut, stroke, new Color(0.90f, 0.90f, 0.90f, 0.72f), parentAlpha);
                 Draw.reset();
             }
         };
@@ -747,7 +747,7 @@ public class SidebarToolsManageDialog extends BaseDialog{
                 float cut = Scl.scl(10f);
                 float stroke = Scl.scl(2f);
                 float half = stroke * 0.5f;
-                Draw.color(0.04f, 0.045f, 0.06f, 0.88f * parentAlpha);
+                Draw.color(0.05f, 0.05f, 0.05f, 0.88f * parentAlpha);
                 SidebarTheme.fillBottomRightChamferedRect(x, y + half, width - half, height - half, cut);
                 if(wmIcon instanceof TextureRegionDrawable trd && trd.getRegion() != null){
                     float pad = Scl.scl(2f);
@@ -755,13 +755,13 @@ public class SidebarToolsManageDialog extends BaseDialog{
                         float wmSz = height * 1.18f;
                         float cx = x + width - wmSz * 0.24f;
                         float cy = y + height - wmSz * 0.14f;
-                        Draw.color(wmPreserve ? Color.white : new Color(0.70f, 0.74f, 0.82f, 1f), 0.16f * parentAlpha);
+                        Draw.color(wmPreserve ? Color.white : new Color(0.75f, 0.75f, 0.75f, 1f), 0.16f * parentAlpha);
                         Draw.rect(trd.getRegion(), cx, cy, wmSz, wmSz, -12f);
                         Draw.reset();
                         clipEnd();
                     }
                 }
-                Color edgeCol = headerGlow ? Pal.accent : new Color(0.92f, 0.94f, 0.97f, 0.82f);
+                Color edgeCol = headerGlow ? Pal.accent : new Color(0.94f, 0.94f, 0.94f, 0.82f);
                 strokeBottomRightChamferedCorner(x, y, width, height, cut, stroke, edgeCol, parentAlpha);
                 Draw.reset();
             }
@@ -1014,7 +1014,7 @@ public class SidebarToolsManageDialog extends BaseDialog{
                 float pad = Scl.scl(1.2f);
                 Draw.color(highlighted ? Pal.accent : Color.white, (highlighted ? 0.14f : 0.05f) * parentAlpha);
                 SidebarTheme.fillOctagonRect(x + pad, y, width - pad * 2f, height - pad, cut);
-                Draw.color(highlighted ? Pal.accent : new Color(0.55f, 0.60f, 0.72f, 1f), (highlighted ? 0.45f : 0.22f) * parentAlpha);
+                Draw.color(highlighted ? Pal.accent : new Color(0.60f, 0.60f, 0.60f, 1f), (highlighted ? 0.45f : 0.22f) * parentAlpha);
                 Fill.crect(x + Scl.scl(5f), y, Math.max(0f, width - Scl.scl(10f)), Scl.scl(1f));
                 Draw.reset();
             }
@@ -1422,7 +1422,7 @@ public class SidebarToolsManageDialog extends BaseDialog{
             @Override
             protected void drawBackground(float x, float y){
                 float cut = Scl.scl(6f);
-                Draw.color(0.018f, 0.022f, 0.036f, 0.82f * parentAlpha);
+                Draw.color(0.025f, 0.025f, 0.025f, 0.82f * parentAlpha);
                 SidebarTheme.fillOctagonRect(x, y, width, height, cut);
                 Draw.color(selected ? Pal.accent : CARD_BORDER, (selected ? 0.82f : 0.44f) * parentAlpha);
                 SidebarTheme.strokeOctagonRect(x, y, width, height, cut, Scl.scl(selected ? 1.5f : 1.3f));
@@ -1468,7 +1468,7 @@ public class SidebarToolsManageDialog extends BaseDialog{
                 float cut = Math.min(Scl.scl(4.5f), Math.min(width, height) * 0.28f);
                 float h = hoverAnim[0];
                 float p = pressAnim[0];
-                Draw.color(0.03f, 0.035f, 0.05f, (0.80f + 0.14f * h) * parentAlpha);
+                Draw.color(0.04f, 0.04f, 0.04f, (0.80f + 0.14f * h) * parentAlpha);
                 SidebarTheme.fillOctagonRect(x, y, width, height, cut);
                 if(h > 0.01f){
                     Draw.color(accent, 0.18f * h * parentAlpha);
@@ -1530,7 +1530,7 @@ public class SidebarToolsManageDialog extends BaseDialog{
                 float cut = Math.min(Scl.scl(5f), Math.min(width, height) * 0.28f);
                 float h = hoverAnim[0];
                 float p = pressAnim[0];
-                Draw.color(0.03f, 0.035f, 0.05f, (0.80f + 0.14f * h) * parentAlpha);
+                Draw.color(0.04f, 0.04f, 0.04f, (0.80f + 0.14f * h) * parentAlpha);
                 SidebarTheme.fillOctagonRect(x, y, width, height, cut);
                 if(checked){
                     Draw.color(accent, (0.18f + 0.08f * h) * parentAlpha);
@@ -1578,7 +1578,7 @@ public class SidebarToolsManageDialog extends BaseDialog{
                 float cut = Math.min(Scl.scl(4.5f), Math.min(width, height) * 0.28f);
                 float h = hoverAnim[0];
                 float p = pressAnim[0];
-                Draw.color(0.03f, 0.035f, 0.05f, (0.80f + 0.14f * h) * parentAlpha);
+                Draw.color(0.04f, 0.04f, 0.04f, (0.80f + 0.14f * h) * parentAlpha);
                 SidebarTheme.fillOctagonRect(x, y, width, height, cut);
                 if(checked){
                     Draw.color(accent, (0.18f + 0.08f * h) * parentAlpha);
@@ -1627,7 +1627,7 @@ public class SidebarToolsManageDialog extends BaseDialog{
                 float cut = Math.min(Scl.scl(4.5f), Math.min(width, height) * 0.28f);
                 float h = hoverAnim[0];
                 float p = pressAnim[0];
-                Draw.color(0.03f, 0.035f, 0.05f, (0.80f + 0.14f * h) * parentAlpha);
+                Draw.color(0.04f, 0.04f, 0.04f, (0.80f + 0.14f * h) * parentAlpha);
                 SidebarTheme.fillOctagonRect(x, y, width, height, cut);
                 if(active){
                     Draw.color(Pal.accent, (0.20f + 0.08f * h) * parentAlpha);
@@ -2059,7 +2059,7 @@ public class SidebarToolsManageDialog extends BaseDialog{
             float cut = Scl.scl(5f);
             boolean hov = !drawingFloating && hasMouse();
             if(drawingFloating){
-                Draw.color(0.05f, 0.065f, 0.095f, 0.96f * parentAlpha);
+                Draw.color(0.07f, 0.07f, 0.07f, 0.96f * parentAlpha);
                 SidebarTheme.fillOctagonRect(x, y, width, height, cut);
                 Draw.color(stripeCol, 0.95f * parentAlpha);
                 Fill.crect(x, y + cut * 0.5f, Scl.scl(3f), Math.max(0f, height - cut));

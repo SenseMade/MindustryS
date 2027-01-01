@@ -42,7 +42,7 @@ public class MindustrySSimulationTests{
 
     @BeforeAll
     static void initApplication(){
-        ApplicationTests.launchApplication(false);
+        ApplicationTests.launchApplication(true);
     }
 
     private static void setupFlatWorld(int width, int height){

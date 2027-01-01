@@ -7247,4 +7247,522 @@ public class ForkQoLTests{
             mindustry.ui.sidebar.SidebarTools.resetAllForTests();
         }
     }
+
+    @Test
+    void testCrossTickTimeSlicedPacerAndRenderInterpolator(){
+        int prevCap = mindustry.core.ForkQoL.simTickCap;
+        try{
+            var pacer = new mindustry.core.SimTickPacer();
+
+            // 1. Default Uncapped (0) -> completely inert, vanilla 1:1, HUD string unchanged
+            mindustry.core.ForkQoL.simTickCap = mindustry.core.SimTickPacer.TPS_UNCAPPED;
+            assertFalse(pacer.isCapped());
+            assertEquals("144 FPS", pacer.formatHudFps("144 FPS"));
+            assertEquals(1f, pacer.computeRenderAlpha(1_000_000_000L), 0.001f);
+
+            int[] completed = {0};
+            int[] stage = {0};
+            mindustry.core.SimTickPacer.TickStepper mockStepper = new mindustry.core.SimTickPacer.TickStepper(){
+                @Override
+                public boolean stepSlice(float simDelta60, long budgetNs, boolean finishNow, boolean allowCommit){
+                    if(finishNow){
+                        stage[0] = 0;
+                        return true;
+                    }
+                    stage[0]++;
+                    if(stage[0] >= 3){
+                        if(!allowCommit) return false;
+                        stage[0] = 0;
+                        return true;
+                    }
+                    return false;
+                }
+
+                @Override
+                public void onTickCompleted(float simDelta60){
+                    completed[0]++;
+                }
+            };
+
+            long clockNs = 10_000_000_000L;
+            for(int f = 0; f < 5; f++){
+                clockNs += 6_944_444L; // 144 Hz
+                assertTrue(pacer.updateFrame(clockNs, 60f / 144f, mockStepper), "Uncapped must complete 1 tick every frame");
+            }
+            assertEquals(5, completed[0]);
+            assertFalse(pacer.isSlicingActive());
+
+            // 2. Capped at 60 TPS on 240 Hz (4.167ms/frame) with fast draw (2ms) & light sim (<1ms) -> slicing engages & holds ~60 TPS with <= 1 tick/frame!
+            pacer.reset();
+            completed[0] = 0;
+            stage[0] = 0;
+            mindustry.core.ForkQoL.simTickCap = 60;
+            assertTrue(pacer.isCapped());
+
+            long frameStep240 = 4_166_667L; // 240 Hz
+            for(int f = 0; f < 240; f++){
+                pacer.recordDrawTimeNs(2_000_000L);
+                clockNs += frameStep240;
+                int before = completed[0];
+                pacer.updateFrame(clockNs, 0.25f, mockStepper);
+                int deltaTicks = completed[0] - before;
+                assertTrue(deltaTicks <= 1, "Strict FPS >= TPS invariant: never more than 1 completed tick per rendered frame");
+            }
+            assertTrue(pacer.isSlicingActive(), "Slicing must activate on 240 Hz with 60 TPS cap and fast draw/sim");
+            assertTrue(completed[0] >= 55 && completed[0] <= 66,
+                "240 frames at 60 TPS cap must complete ~60 ticks (got " + completed[0] + ")");
+            assertTrue(pacer.formatHudFps("240 FPS").toString().contains("TPS"), "Capped HUD FPS must append live TPS readout");
+
+            // 3. Deferred mid-slice action runs atomically when in-flight tick completes (zero click FPS dip!)
+            boolean[] deferredRan = {false};
+            // Ensure a tick is in flight
+            for(int f = 0; f < 10 && !pacer.isTickInFlight(); f++){
+                pacer.recordDrawTimeNs(2_000_000L);
+                clockNs += frameStep240;
+                pacer.updateFrame(clockNs, 0.25f, mockStepper);
+            }
+            assertTrue(pacer.isTickInFlight(), "Expected a tick to be mid-slice across 240Hz frames");
+            pacer.deferOrRun(() -> deferredRan[0] = true);
+            assertFalse(deferredRan[0], "Action submitted mid-slice must defer until tick completion");
+            pacer.flushInFlight();
+            assertTrue(deferredRan[0], "flushInFlight must complete the tick and drain deferred actions");
+            assertFalse(pacer.isTickInFlight());
+
+            // 4. Heavy draw/sim exceeding strict >= 60 TPS floor -> automatically falls back to vanilla 1:1!
+            for(int f = 0; f < 20; f++){
+                pacer.recordDrawTimeNs(12_000_000L); // 2 * 12ms = 24ms > 16.67ms -> cannot fit 2 draws per tick!
+                clockNs += 18_000_000L; // ~55 FPS
+                pacer.updateFrame(clockNs, 1.08f, mockStepper);
+            }
+            assertFalse(pacer.isSlicingActive(), "Strict >= 60 TPS floor must drop cleanly to vanilla 1:1 when too heavy");
+            assertEquals(1f, pacer.computeRenderAlpha(clockNs), 0.001f);
+
+            // 5. RenderInterpolator: smooth unit/mount/bullet/turret/time blend, shortest-angle wrap, exact restore, and teleport snap!
+            var interp = new mindustry.core.RenderInterpolator();
+            assertEquals(0f, mindustry.core.RenderInterpolator.slerpAngle(350f, 10f, 0.5f), 0.01f, "Shortest-angle slerp must wrap through 0°");
+            assertEquals(0f, mindustry.core.RenderInterpolator.slerpAngle(710f, -350f, 0.5f), 0.01f, "slerpAngle must handle negative and >360° angles");
+
+            var u = UnitTypes.dagger.create(Team.sharded);
+            u.set(100f, 200f);
+            u.rotation = 350f;
+            if(u.mounts != null && u.mounts.length > 0) u.mounts[0].rotation = 350f;
+            u.add();
+
+            var b = UnitTypes.dagger.weapons.first().bullet.create(u, Team.sharded, 50f, 60f, 0f);
+            b.rotation(350f);
+
+            arc.util.Time.time = 100f;
+            interp.captureCompletedTick(100f);
+
+            // Advance to Completed Tick 2
+            u.set(120f, 240f);
+            u.rotation = 10f;
+            if(u.mounts != null && u.mounts.length > 0) u.mounts[0].rotation = 10f;
+            b.set(70f, 80f);
+            b.rotation(10f);
+            arc.util.Time.time = 101f;
+            interp.captureCompletedTick(101f);
+
+            // Simulate Tick 3 already mutating live unit halfway mid-slice!
+            u.set(130f, 260f);
+            u.rotation = 20f;
+            arc.util.Time.time = 102f;
+
+            // Camera follow helper resolves Tick 1 -> Tick 2 midpoint cleanly despite live Tick 3 mutation!
+            var camPos = new arc.math.geom.Vec2();
+            assertTrue(interp.resolveInterpolatedUnitPos(u, 0.5f, camPos));
+            assertEquals(110f, camPos.x, 0.01f);
+            assertEquals(220f, camPos.y, 0.01f);
+
+            // beginRender(0.5f) swaps live values to exact Tick 1 -> Tick 2 midpoint; endRender() restores Tick 3 live values bit-exactly!
+            interp.beginRender(0.5f);
+            assertEquals(110f, u.x, 0.01f);
+            assertEquals(220f, u.y, 0.01f);
+            assertEquals(0f, u.rotation, 0.05f);
+            if(u.mounts != null && u.mounts.length > 0) assertEquals(0f, u.mounts[0].rotation, 0.05f);
+            assertEquals(60f, b.x, 0.01f);
+            assertEquals(70f, b.y, 0.01f);
+            assertEquals(100.5f, arc.util.Time.time, 0.01f);
+
+            interp.endRender();
+            assertEquals(130f, u.x, 0.001f, "endRender must restore exact live Tick 3 X");
+            assertEquals(260f, u.y, 0.001f, "endRender must restore exact live Tick 3 Y");
+            assertEquals(20f, u.rotation, 0.001f, "endRender must restore exact live Tick 3 rotation");
+            assertEquals(102f, arc.util.Time.time, 0.001f, "endRender must restore exact live Time.time");
+
+            // Teleport guard: 300px jump in 1 tick must snap (no streaking across map!)
+            u.set(430f, 560f);
+            interp.captureCompletedTick(102f);
+            interp.beginRender(0.5f);
+            assertEquals(430f, u.x, 0.01f, "Teleported unit must snap cleanly without streaking");
+            assertEquals(560f, u.y, 0.01f);
+            interp.endRender();
+
+            // 6. Slider range 60..240 + Uncapped (255) & legacy v1 uncapped (135) migration
+            Core.settings.put("qol.simtickcap.v2", false);
+            Core.settings.put("qol.simtickcap", 135);
+            mindustry.core.ForkQoL.syncFromSettings();
+            assertEquals(mindustry.core.SimTickPacer.TPS_UNCAPPED, mindustry.core.ForkQoL.simTickCap,
+                "Legacy v1 uncapped sentinel (135) must migrate cleanly to Uncapped");
+            assertEquals(mindustry.core.SimTickPacer.SLIDER_UNCAPPED_VALUE, Core.settings.getInt("qol.simtickcap", -1));
+
+            // Subsequent explicit 135 TPS or 240 TPS selection must stay capped (up to 240)
+            Core.settings.put("qol.simtickcap", 135);
+            mindustry.core.ForkQoL.syncFromSettings();
+            assertEquals(135, mindustry.core.ForkQoL.simTickCap);
+
+            Core.settings.put("qol.simtickcap", 240);
+            mindustry.core.ForkQoL.syncFromSettings();
+            assertEquals(240, mindustry.core.ForkQoL.simTickCap);
+
+            Core.settings.put("qol.simtickcap", mindustry.core.SimTickPacer.SLIDER_UNCAPPED_VALUE);
+            mindustry.core.ForkQoL.syncFromSettings();
+            assertEquals(mindustry.core.SimTickPacer.TPS_UNCAPPED, mindustry.core.ForkQoL.simTickCap);
+
+            // 7. Windows dGPU DWM-composited borderless fullscreen smart-edge selection (zero multi-monitor bleed)
+            assertArrayEquals(new int[]{0, 0, 2560, 1441},
+                mindustry.core.ForkQoL.computeDwmBorderlessRect(0, new int[][]{{0, 0, 2560, 1440}}));
+            assertArrayEquals(new int[]{0, -1, 2560, 1441},
+                mindustry.core.ForkQoL.computeDwmBorderlessRect(0, new int[][]{{0, 0, 2560, 1440}, {0, 1440, 2560, 1440}}));
+            assertArrayEquals(new int[]{0, 0, 2561, 1440},
+                mindustry.core.ForkQoL.computeDwmBorderlessRect(0, new int[][]{{0, 0, 2560, 1440}, {0, 1440, 2560, 1440}, {0, -1440, 2560, 1440}}));
+            assertArrayEquals(new int[]{-1, 0, 2561, 1440},
+                mindustry.core.ForkQoL.computeDwmBorderlessRect(0, new int[][]{{0, 0, 2560, 1440}, {0, 1440, 2560, 1440}, {0, -1440, 2560, 1440}, {2560, 0, 1920, 1080}}));
+
+            b.remove();
+            u.remove();
+            interp.reset();
+        }finally{
+            mindustry.core.ForkQoL.simTickCap = prevCap;
+            Core.settings.put("qol.simtickcap", mindustry.core.SimTickPacer.SLIDER_UNCAPPED_VALUE);
+        }
+    }
+
+    @Test
+    void testRainbowStickerHuesSchematicBreakdownBloomResAndZoomLod(){
+        int prevBloomRes = mindustry.core.ForkQoL.bloomResolution;
+        boolean prevZoomLod = mindustry.core.ForkQoL.zoomLod;
+        try{
+            // 1. Rainbow Sticker Largest-Gap Hue Allocator (existing hues never shift; freed gap is reclaimed!)
+            var hues = new arc.struct.FloatSeq();
+            float h0 = mindustry.ui.sidebar.StickersPanel.pickNextHue(hues);
+            hues.add(h0);
+            float h1 = mindustry.ui.sidebar.StickersPanel.pickNextHue(hues);
+            assertEquals(180f, Math.abs(h1 - h0), 0.1f, "2nd sticker hue must be exact opposite on 360° wheel");
+            hues.add(h1);
+            float h2 = mindustry.ui.sidebar.StickersPanel.pickNextHue(hues);
+            hues.add(h2);
+            float h3 = mindustry.ui.sidebar.StickersPanel.pickNextHue(hues);
+            hues.add(h3);
+            // Delete h1 (opposite of h0) -> largest gap becomes [h0..h2] or [h2..h3] centered on h1, reclaiming h1!
+            hues.removeValue(h1);
+            float reclaimed = mindustry.ui.sidebar.StickersPanel.pickNextHue(hues);
+            assertEquals(h1, reclaimed, 0.5f, "Removing a sticker must let the next pin reclaim the exact largest empty arc");
+
+            var cBlue = mindustry.ui.sidebar.StickersPanel.hueToColor(240f, new arc.graphics.Color());
+            assertTrue(cBlue.r > 0.2f && cBlue.b > 0.9f, "Blue hues must be lifted for dark-background readability");
+
+            // 2. SchematicBreakdown: building counts, material costs, net power, and item/liquid rates
+            var plans = new arc.struct.Seq<mindustry.entities.units.BuildPlan>();
+            plans.add(new mindustry.entities.units.BuildPlan(0, 0, 0, Blocks.siliconCrucible));
+            plans.add(new mindustry.entities.units.BuildPlan(4, 0, 0, Blocks.siliconCrucible));
+            plans.add(new mindustry.entities.units.BuildPlan(8, 0, 0, Blocks.titaniumConveyor));
+            plans.add(new mindustry.entities.units.BuildPlan(9, 0, 0, Blocks.titaniumConveyor));
+            plans.add(new mindustry.entities.units.BuildPlan(10, 0, 0, Blocks.titaniumConveyor));
+            plans.add(new mindustry.entities.units.BuildPlan(12, 0, 0, Blocks.impactReactor));
+
+            var bd = mindustry.ui.SchematicBreakdown.fromPlans(plans);
+            assertEquals(6, bd.totalBuildings);
+            assertEquals(3, bd.buildings.size);
+            // Impact Reactor has highest unit cost weight, so it sorts first
+            assertEquals(Blocks.impactReactor, bd.buildings.get(0).block);
+            assertEquals(1, bd.buildings.get(0).count);
+            assertTrue(bd.powerProductionPerSec > 0f && bd.powerConsumptionPerSec > 0f);
+            assertTrue(bd.netPowerPerSec() > 0f, "Impact Reactor + 2 Silicon Crucibles must have positive net power");
+            assertTrue(bd.costs.contains(s -> s.item == Items.silicon && s.amount > 0));
+            assertTrue(bd.itemRates.contains(r -> r.content == Items.silicon && r.perSecond > 0f), "Silicon Crucible must report positive Silicon/s");
+            assertTrue(bd.liquidRates.contains(r -> r.content == Liquids.cryofluid && r.perSecond < 0f), "Impact Reactor must report negative Cryofluid/s");
+
+            // Landing Pad uses a per-pod batch liquid cost (1500 water per landing, update=false) — must NOT report -90,000/s water;
+            // Thorium Reactor (NuclearReactor, update=false per-tick coolant) must still report negative cryofluid/s.
+            Seq<mindustry.entities.units.BuildPlan> padPlans = new Seq<>();
+            padPlans.add(new mindustry.entities.units.BuildPlan(0, 0, 0, Blocks.landingPad));
+            var padBd = mindustry.ui.SchematicBreakdown.fromPlans(padPlans);
+            assertEquals(1, padBd.totalBuildings);
+            assertTrue(padBd.liquidRates.isEmpty(), "Landing Pad batch liquid cost must not be treated as a per-tick -90,000/s stream");
+
+            Seq<mindustry.entities.units.BuildPlan> reactorPlans = new Seq<>();
+            reactorPlans.add(new mindustry.entities.units.BuildPlan(0, 0, 0, Blocks.thoriumReactor));
+            var reactorBd = mindustry.ui.SchematicBreakdown.fromPlans(reactorPlans);
+            assertTrue(reactorBd.liquidRates.contains(r -> r.content == Liquids.cryofluid && r.perSecond < 0f && r.perSecond > -10f),
+                "Thorium Reactor must still report its continuous cryofluid cooling rate");
+
+            // 3. Bloom Resolution 3-way divisor (default Full = 1, Half = 2, Quarter = 4)
+            mindustry.core.ForkQoL.bloomResolution = mindustry.core.ForkQoL.BLOOM_RES_FULL;
+            assertEquals(1, mindustry.core.ForkQoL.bloomResolutionDivisor());
+            mindustry.core.ForkQoL.bloomResolution = mindustry.core.ForkQoL.BLOOM_RES_HALF;
+            assertEquals(2, mindustry.core.ForkQoL.bloomResolutionDivisor());
+            mindustry.core.ForkQoL.bloomResolution = mindustry.core.ForkQoL.BLOOM_RES_QUARTER;
+            assertEquals(4, mindustry.core.ForkQoL.bloomResolutionDivisor());
+
+            // 4. Sub-Pixel Zoom LOD toggle cleanly gates Lod.l1/l2/l3
+            mindustry.core.ForkQoL.zoomLod = true;
+            mindustry.graphics.Lod.disable = false;
+            mindustry.graphics.Lod.updateScale(0.20f);
+            assertFalse(mindustry.graphics.Lod.l2, "Zoom LOD ON at 0.20 scale must cull sub-pixel L2 belt items");
+            assertFalse(mindustry.graphics.Lod.l3, "Zoom LOD ON at 0.20 scale must cull sub-pixel L3 cracks/extras");
+
+            mindustry.core.ForkQoL.zoomLod = false;
+            mindustry.graphics.Lod.updateScale(0.20f);
+            assertTrue(mindustry.graphics.Lod.l1 && mindustry.graphics.Lod.l2 && mindustry.graphics.Lod.l3,
+                "Zoom LOD OFF must keep all LOD tiers active even at extreme zoom-out");
+
+            // 5. TileForensics rolling history, max cap per tile, and clean reset
+            mindustry.game.TileForensics.clear();
+            int tilePos = arc.math.geom.Point2.pack(12, 34);
+            mindustry.game.TileForensics.record(tilePos, "BuilderA", mindustry.game.TileForensics.Action.built, "Thorium Reactor", null);
+            mindustry.game.TileForensics.record(tilePos, "Griefer99", mindustry.game.TileForensics.Action.configured, "Unloader", "Blast Compound");
+            var hist = mindustry.game.TileForensics.getHistory(tilePos);
+            assertNotNull(hist);
+            assertEquals(2, hist.size);
+            assertEquals("Griefer99", hist.get(0).actor, "Newest action must be first");
+            assertEquals("Blast Compound", hist.get(0).detail);
+            assertEquals("BuilderA", hist.get(1).actor);
+            mindustry.game.TileForensics.clear();
+            assertNull(mindustry.game.TileForensics.getHistory(tilePos));
+        }finally{
+            mindustry.core.ForkQoL.bloomResolution = prevBloomRes;
+            mindustry.core.ForkQoL.zoomLod = prevZoomLod;
+            mindustry.graphics.Lod.updateScale(2.0f);
+        }
+    }
+
+    @Test
+    public void windowsBorderlessViewportSyncDetectsStartupDesyncAndPreservesHiDpi(){
+        int[] target1x = {0, 0, 2560, 1601};
+        assertTrue(mindustry.core.ForkQoL.needsBorderlessRectReapply(900, 700, target1x, false, false),
+            "Undersized restored drawable must trigger borderless rect reapply");
+        assertTrue(mindustry.core.ForkQoL.needsBorderlessRectReapply(2560, 1504, target1x, true, false),
+            "Still-maximized window must trigger borderless rect reapply");
+        assertFalse(mindustry.core.ForkQoL.needsBorderlessRectReapply(2560, 1601, target1x, false, false),
+            "Settled 1:1 borderless drawable should not reapply");
+        assertFalse(mindustry.core.ForkQoL.needsBorderlessRectReapply(0, 0, target1x, false, true),
+            "Minimized window must never be forced out of minimize");
+
+        // 2x HiDPI borderless target (logical 1280x801, drawable 2560x1602)
+        int[] target2x = {0, 0, 1280, 801};
+        assertFalse(mindustry.core.ForkQoL.needsBorderlessRectReapply(2560, 1602, target2x, false, false));
+        int[] syncedHiDpi = mindustry.core.ForkQoL.computeSyncedLogicalSize(2560, 1602, 900, 700, 2560, 1504, target2x);
+        assertNotNull(syncedHiDpi);
+        assertEquals(1280, syncedHiDpi[0]);
+        assertEquals(801, syncedHiDpi[1]);
+
+        // Non-uniform Arc startup desync (900x700 logical vs 2560x1504 backbuffer) must snap to drawable size in windowed mode
+        int[] syncedDesync = mindustry.core.ForkQoL.computeSyncedLogicalSize(2560, 1504, 900, 700, 2560, 1504, null);
+        assertNotNull(syncedDesync);
+        assertEquals(2560, syncedDesync[0]);
+        assertEquals(1504, syncedDesync[1]);
+
+        // Uniform 2x HiDPI windowed mode preserves scale
+        int[] syncedWindowedHiDpi = mindustry.core.ForkQoL.computeSyncedLogicalSize(2000, 1200, 800, 500, 1600, 1000, null);
+        assertNotNull(syncedWindowedHiDpi);
+        assertEquals(1000, syncedWindowedHiDpi[0]);
+        assertEquals(600, syncedWindowedHiDpi[1]);
+
+        // Minimized 0x0 drawable returns null
+        assertNull(mindustry.core.ForkQoL.computeSyncedLogicalSize(0, 0, 2560, 1601, 2560, 1601, target1x));
+    }
+
+    @Test
+    public void netTelemetryAndHighPingMotionSmoothingClampJitterAndLoss(){
+        mindustry.net.NetTelemetry.reset();
+        boolean prevSmooth = mindustry.core.ForkQoL.mpMotionSmoothing;
+        try{
+            mindustry.core.ForkQoL.mpMotionSmoothing = true;
+
+            // 1. Steady 20Hz snapshots (50ms) -> 0% loss, ~20Hz, healthy grade, no notable HUD telemetry row
+            long t = 10_000L;
+            for(int i = 0; i < 12; i++){
+                mindustry.net.NetTelemetry.recordEntitySnapshot(t);
+                t += 50L;
+            }
+            mindustry.net.NetTelemetry.recordPingSample(42L);
+            mindustry.net.NetTelemetry.recordPingSample(44L);
+            mindustry.net.NetTelemetry.recordStateSnapshot(60);
+            mindustry.net.NetTelemetry.recordStateSnapshot(60);
+            assertEquals(0f, mindustry.net.NetTelemetry.estimatedLossPct(), 0.01f);
+            assertTrue(mindustry.net.NetTelemetry.snapshotHz() >= 18f && mindustry.net.NetTelemetry.snapshotHz() <= 22f);
+            assertEquals(mindustry.net.NetTelemetry.HealthGrade.good, mindustry.net.NetTelemetry.healthGrade());
+            assertFalse(mindustry.net.NetTelemetry.hasNotableTelemetry(), "Clean connection must hide extra HUD telemetry row");
+            assertEquals("", mindustry.net.NetTelemetry.formatTelemetryRowHud());
+            assertFalse(mindustry.net.NetTelemetry.formatCompactPingHud(240).contains("["), "Top-right ping HUD must have no extra color tags");
+            assertFalse(mindustry.net.NetTelemetry.formatCompactTpsHud(30).contains("["), "Top-right TPS HUD must have no extra color tags");
+
+            // 2. Packet bunching: raw spacing collapsed to 5ms while baseline is 50ms -> must NOT explode to 2.0x overshoot!
+            float bunchedAlpha = mindustry.net.NetTelemetry.computeSmoothedAlpha(16f, 5f, 50f, 20f, 2f);
+            assertTrue(bunchedAlpha < 0.5f, "Bunched 5ms packet spacing must be buffered against 50ms baseline (got " + bunchedAlpha + ")");
+
+            // 3. Dropped packet long stall -> damped soft extrapolation stays well below vanilla's 2.0x wall-clip overshoot
+            float longStallLowJitter = mindustry.net.NetTelemetry.computeSmoothedAlpha(400f, 50f, 50f, 5f, 0f);
+            float longStallHighJitter = mindustry.net.NetTelemetry.computeSmoothedAlpha(400f, 50f, 50f, 65f, 15f);
+            assertTrue(longStallLowJitter > 1.0f && longStallLowJitter < 1.36f, "Low-jitter overshoot must be softly capped <= 1.35");
+            assertTrue(longStallHighJitter > 1.0f && longStallHighJitter < longStallLowJitter, "High-jitter/loss overshoot must damp tighter than clean connection");
+
+            // 4. Dropped UDP gaps register packet loss -> triggers plain-text telemetry row & server TPS dip flags serverLag
+            t += 250L; // 5x normal 50ms interval -> ~4 missed snapshots
+            mindustry.net.NetTelemetry.recordEntitySnapshot(t);
+            assertTrue(mindustry.net.NetTelemetry.estimatedLossPct() > 5f, "Large snapshot gap must register estimated packet loss");
+            assertTrue(mindustry.net.NetTelemetry.hasNotableTelemetry(), "Packet loss must activate extra HUD telemetry row");
+            String telRow = mindustry.net.NetTelemetry.formatTelemetryRowHud();
+            assertTrue(telRow.contains("%") && !telRow.contains("["), "Telemetry HUD row must show plain loss % without color markup: " + telRow);
+
+            mindustry.net.NetTelemetry.recordStateSnapshot(38);
+            assertEquals(38, mindustry.net.NetTelemetry.minServerTps());
+            assertEquals(mindustry.net.NetTelemetry.HealthGrade.serverLag, mindustry.net.NetTelemetry.healthGrade());
+            assertTrue(mindustry.net.NetTelemetry.formatPerfMetricsLine(140).contains("SRV-LAG"));
+        }finally{
+            mindustry.net.NetTelemetry.reset();
+            mindustry.core.ForkQoL.mpMotionSmoothing = prevSmooth;
+        }
+    }
+
+    @Test
+    public void modFaultQuarantineIsolatesRepeatedErrorsLinkageErrorsAndRecoversOnRetry(){
+        mindustry.mod.ModFaultQuarantine.clearAll();
+        boolean prevEnabled = mindustry.core.ForkQoL.modFaultQuarantine;
+        try{
+            mindustry.core.ForkQoL.modFaultQuarantine = true;
+
+            // 1. Wrapped mod event listener quarantines on 3rd strike and stops invoking delegate
+            int[] calls = {0};
+            arc.func.Cons<String> wrapped = mindustry.mod.ModFaultQuarantine.wrapEventListener(s -> {
+                calls[0]++;
+                throw new IllegalStateException("mod boom " + calls[0]);
+            }, "broken-mod", "Trigger.update");
+
+            wrapped.get("tick1");
+            assertEquals(1, calls[0]);
+            assertEquals(0, mindustry.mod.ModFaultQuarantine.quarantinedCount(), "1st strike should log without quarantining");
+
+            wrapped.get("tick2");
+            assertEquals(2, calls[0]);
+            assertEquals(0, mindustry.mod.ModFaultQuarantine.quarantinedCount(), "2nd strike should still allow recovery");
+
+            wrapped.get("tick3");
+            assertEquals(3, calls[0]);
+            assertEquals(1, mindustry.mod.ModFaultQuarantine.quarantinedCount(), "3rd strike within 5s must quarantine hook");
+            assertTrue(mindustry.mod.ModFaultQuarantine.hasAnyQuarantined);
+
+            wrapped.get("tick4");
+            assertEquals(3, calls[0], "Quarantined hook must be skipped with zero re-execution");
+
+            // 2. Retry un-quarantines and lets hook run again
+            var recs = mindustry.mod.ModFaultQuarantine.getRecords();
+            assertEquals(1, recs.size);
+            assertTrue(mindustry.mod.ModFaultQuarantine.retry(recs.first().key));
+            assertEquals(0, mindustry.mod.ModFaultQuarantine.quarantinedCount());
+            assertFalse(mindustry.mod.ModFaultQuarantine.hasAnyQuarantined);
+
+            // 3. Binary LinkageError quarantines immediately on strike 1
+            int[] linkCalls = {0};
+            arc.func.Cons<String> linkWrapped = mindustry.mod.ModFaultQuarantine.wrapEventListener(s -> {
+                linkCalls[0]++;
+                throw new NoSuchMethodError("old.mod.Api.missing()");
+            }, "outdated-mod", "Trigger.draw");
+            linkWrapped.get("f1");
+            linkWrapped.get("f2");
+            assertEquals(1, linkCalls[0], "LinkageError must quarantine immediately on strike 1");
+            assertEquals(1, mindustry.mod.ModFaultQuarantine.quarantinedCount());
+
+            // 4. Fatal OutOfMemoryError must NEVER be swallowed
+            assertTrue(mindustry.mod.ModFaultQuarantine.isFatalJvmError(new OutOfMemoryError("oom")));
+            assertFalse(mindustry.mod.ModFaultQuarantine.isFatalJvmError(new NullPointerException("npe")));
+        }finally{
+            mindustry.mod.ModFaultQuarantine.clearAll();
+            mindustry.core.ForkQoL.modFaultQuarantine = prevEnabled;
+        }
+    }
+
+    @Test
+    public void drillBoostMultipliersMatchQuadraticVsLinearEngineMath(){
+        var laser = (mindustry.world.blocks.production.Drill)mindustry.content.Blocks.laserDrill;
+        assertEquals(laser.liquidBoostIntensity * laser.liquidBoostIntensity, laser.maxBoostMultiplier(), 0.001f,
+            "Standard Drill booster must use squared liquidBoostIntensity matching DrillBuild steady-state math");
+
+        var burst = (mindustry.world.blocks.production.BurstDrill)mindustry.content.Blocks.eruptionDrill;
+        assertEquals(burst.liquidBoostIntensity, burst.maxBoostMultiplier(), 0.001f,
+            "BurstDrill booster must use linear liquidBoostIntensity matching BurstDrillBuild math");
+
+        var beam = (mindustry.world.blocks.production.BeamDrill)mindustry.content.Blocks.plasmaBore;
+        assertEquals(beam.optionalBoostIntensity, beam.maxBoostMultiplier(), 0.001f,
+            "BeamDrill booster must use linear optionalBoostIntensity");
+
+        var crusher = (mindustry.world.blocks.production.WallCrafter)mindustry.content.Blocks.cliffCrusher;
+        assertEquals(1f, crusher.maxBoostMultiplier(), 0.001f,
+            "Unboostable WallCrafter (Cliff Crusher) must report 1.0x boost multiplier");
+    }
+
+    @Test
+    public void unitOutlineShaderSourcesPassArcPreprocessorRules(){
+        // Arc's Shader.preprocess() throws ArcRuntimeException if #ifdef GL_ES or #version appears in shader source
+        try{
+            var vertField = mindustry.graphics.OverlayRenderer.class.getDeclaredField("UNIT_OUTLINE_VERT");
+            var fragField = mindustry.graphics.OverlayRenderer.class.getDeclaredField("UNIT_OUTLINE_FRAG");
+            vertField.setAccessible(true);
+            fragField.setAccessible(true);
+            String vert = (String)vertField.get(null);
+            String frag = (String)fragField.get(null);
+            assertNotNull(vert);
+            assertNotNull(frag);
+            assertFalse(vert.contains("#ifdef GL_ES"), "Vertex shader must not contain #ifdef GL_ES");
+            assertFalse(frag.contains("#ifdef GL_ES"), "Fragment shader must not contain #ifdef GL_ES");
+            assertFalse(vert.contains("#version"), "Vertex shader must not contain #version");
+            assertFalse(frag.contains("#version"), "Fragment shader must not contain #version");
+            assertTrue(frag.contains("u_color") && frag.contains("u_rimPx") && frag.contains("u_glowPx"));
+        }catch(Exception e){
+            fail("Failed to inspect unit outline shader sources: " + e);
+        }
+    }
+
+    @Test
+    public void hardeningChecksBorderlessClampQuarantineRemoveAndChatScripts(){
+        // 1. 1:1 DPI borderless +1px clamped by GPU (1920x1080 drawable vs 1920x1081 target) must NOT force 1081
+        int[] clampedTarget = {0, 0, 1920, 1081};
+        int[] syncedClamped = mindustry.core.ForkQoL.computeSyncedLogicalSize(1920, 1080, 1920, 1080, 1920, 1080, clampedTarget);
+        assertNotNull(syncedClamped);
+        assertEquals(1920, syncedClamped[0]);
+        assertEquals(1080, syncedClamped[1], "Clamped 1080 drawable must stay 1080 to avoid infinite resize loop");
+
+        // 2. QuarantinedEventCons supports Events.remove(originalListener) via QuarantineAwareSeq & equals()
+        arc.func.Cons<String> original = s -> {};
+        arc.func.Cons<String> wrapped = mindustry.mod.ModFaultQuarantine.wrapEventListener(original, "test-mod", "TestEvent");
+        assertEquals(wrapped, original);
+        arc.struct.Seq<arc.func.Cons<?>> rawSeq = new arc.struct.Seq<>();
+        rawSeq.add(wrapped);
+        var awareFieldSeq = new arc.struct.Seq<arc.func.Cons<?>>(rawSeq);
+        assertTrue(awareFieldSeq.size == 1);
+        try{
+            Class<?> seqCls = Class.forName("mindustry.mod.ModFaultQuarantine$QuarantineAwareSeq");
+            var ctor = seqCls.getDeclaredConstructor(arc.struct.Seq.class);
+            ctor.setAccessible(true);
+            @SuppressWarnings("unchecked")
+            arc.struct.Seq<arc.func.Cons<?>> qSeq = (arc.struct.Seq<arc.func.Cons<?>>)ctor.newInstance(rawSeq);
+            assertTrue(qSeq.remove(original), "Removing original delegate must remove its QuarantinedEventCons wrapper");
+            assertEquals(0, qSeq.size);
+        }catch(Exception e){
+            fail("QuarantineAwareSeq removal test failed: " + e);
+        }
+
+        // 3. ChatTranslator: Ukrainian script detection, short non-English Latin, and custom MP server formats
+        assertEquals("uk", mindustry.core.ChatTranslator.detectScriptLanguage("Привіт, потрібна допомога із залізом"));
+        assertFalse(mindustry.core.ChatTranslator.looksLikeEnglish("hola amigo"), "Short non-English Latin must not be falsely skipped as English");
+        var custom1 = mindustry.core.ChatTranslator.parseIncomingMessage("Alice » necesito silicio");
+        assertTrue(custom1.isPlayerMessage);
+        assertEquals("Alice", custom1.sender);
+        assertEquals("necesito silicio", custom1.body);
+        var custom2 = mindustry.core.ChatTranslator.parseIncomingMessage("[VIP] Bob: defend north");
+        assertTrue(custom2.isPlayerMessage);
+        assertEquals("[VIP] Bob", custom2.sender);
+        assertEquals("defend north", custom2.body);
+    }
 }

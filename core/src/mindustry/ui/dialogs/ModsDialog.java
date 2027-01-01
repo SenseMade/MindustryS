@@ -65,6 +65,15 @@ public class ModsDialog extends BaseDialog{
             buttons.button("@mods.openfolder", Icon.link, () -> Core.app.openFolder(modDirectory.absolutePath()));
         }
 
+        buttons.button("@modquarantine.open", Icon.warning, () -> new ModQuarantineDialog().show())
+            .visible(() -> ModFaultQuarantine.totalRecordCount() > 0)
+            .update(b -> {
+                int q = ModFaultQuarantine.quarantinedCount();
+                b.setText(q > 0
+                    ? "[scarlet]" + Core.bundle.format("modquarantine.open.count", q) + "[]"
+                    : Core.bundle.format("modquarantine.open.count", ModFaultQuarantine.totalRecordCount()));
+            });
+
         shown(() -> {
             setup();
 

@@ -15,9 +15,12 @@ import arc.struct.*;
 import arc.util.*;
 import mindustry.core.*;
 import mindustry.game.*;
+import mindustry.gen.*;
 import mindustry.graphics.*;
+import mindustry.input.*;
 import mindustry.ui.*;
 import mindustry.ui.fragments.*;
+import mindustry.world.*;
 
 import static mindustry.Vars.*;
 
@@ -36,18 +39,85 @@ public final class StickersPanel{
         void openStickersTab();
     }
 
+    private static final int VIEWPORT_FBO_W = 320;
+    private static final int VIEWPORT_FBO_H = 136;
+    private static final long VIEWPORT_FRAME_INTERVAL_MS = 33L; // ~30 FPS live update for viewable viewports only
+    private static final float VIEWPORT_MIN_ZOOM = 0.45f;
+    private static final float VIEWPORT_MAX_ZOOM = 2.80f;
+
+    /**
+     * Picks the next hue in {@code [0, 360)} at the midpoint of the largest empty angular gap
+     * around the hue circle, guaranteeing existing stickers never change color while freed colors
+     * are automatically reclaimed when stickers are deleted.
+     */
+    public static float pickNextHue(FloatSeq usedHues){
+        if(usedHues == null || usedHues.isEmpty()) return 8f;
+        if(usedHues.size == 1) return Mathf.mod(usedHues.get(0) + 180f, 360f);
+        FloatSeq sorted = new FloatSeq(usedHues.size);
+        for(int i = 0; i < usedHues.size; i++){
+            sorted.add(Mathf.mod(usedHues.get(i), 360f));
+        }
+        sorted.sort();
+        float bestGap = -1f;
+        float bestHue = 8f;
+        for(int i = 0; i < sorted.size; i++){
+            float a = sorted.get(i);
+            float b = (i + 1 < sorted.size) ? sorted.get(i + 1) : (sorted.get(0) + 360f);
+            float gap = b - a;
+            if(gap > bestGap){
+                bestGap = gap;
+                bestHue = Mathf.mod(a + gap * 0.5f, 360f);
+            }
+        }
+        return bestHue;
+    }
+
+    /** Converts a spectrum hue to a bright, dark-background-legible accent color. */
+    public static Color hueToColor(float hueDeg, Color out){
+        float h = Mathf.mod(hueDeg, 360f);
+        Color.HSVtoRGB(h, 82f, 98f, out);
+        // Lift deep blues slightly so they pop cleanly on dark terrain and dark sidebar glass
+        if(h >= 210f && h <= 275f){
+            out.lerp(Color.white, 0.24f);
+        }
+        out.a = 1f;
+        return out;
+    }
+
     private static final class WatchlistEntry{
         final Displayable target;
         final int unitId;
+        final float hueDeg;
+        final Color spectrumColor;
         boolean permanentlyLost;
         boolean lost;
+        boolean viewportOpen = false;
+        float viewportZoom = 1.15f;
+        @Nullable FrameBuffer viewportFbo;
+        @Nullable TextureRegion viewportRegion;
+        long lastViewportRenderMs = 0L;
+        @Nullable Element viewportWidget;
         SidebarStickerCard card;
         Table inner;
         float visualOffsetY = 0f;
 
-        WatchlistEntry(Displayable target, int unitId){
+        WatchlistEntry(Displayable target, int unitId, float hueDeg){
             this.target = target;
             this.unitId = unitId;
+            this.hueDeg = hueDeg;
+            this.spectrumColor = hueToColor(hueDeg, new Color());
+        }
+
+        void disposeViewport(){
+            if(viewportFbo != null){
+                try{
+                    viewportFbo.dispose();
+                }catch(Throwable ignored){
+                }
+                viewportFbo = null;
+                viewportRegion = null;
+            }
+            lastViewportRenderMs = 0L;
         }
     }
 
@@ -103,6 +173,21 @@ public final class StickersPanel{
         stickersScroll.setFadeScrollBars(true);
         stickersScroll.setFlickScroll(false);
         stickersScroll.setCancelTouchFocus(false);
+        // Prevent list scroll whenever the mouse wheel is rolling over an open live sticker viewport
+        stickersScroll.addCaptureListener(new InputListener(){
+            @Override
+            public boolean scrolled(InputEvent event, float x, float y, float amountX, float amountY){
+                WatchlistEntry hovered = findHoveredViewportEntry();
+                if(hovered != null && Math.abs(amountY) > 0.001f){
+                    hovered.viewportZoom = Mathf.clamp(hovered.viewportZoom + (amountY < 0f ? 0.2f : -0.2f), VIEWPORT_MIN_ZOOM, VIEWPORT_MAX_ZOOM);
+                    hovered.lastViewportRenderMs = 0L;
+                    viewportWheelConsumedFrame = Core.graphics.getFrameId();
+                    event.stop();
+                    return true;
+                }
+                return false;
+            }
+        });
         host.guardScrollFocus(stickersScroll);
 
         page.add(stickersScroll).width(SidebarTheme.DRAWER_WIDTH).growY().top().left();
@@ -131,9 +216,59 @@ public final class StickersPanel{
         };
     }
 
+    private long viewportWheelConsumedFrame = -1L;
+
+    /** Returns the open visible sticker entry whose live viewport is currently under the mouse cursor, or null. */
+    private @Nullable WatchlistEntry findHoveredViewportEntry(){
+        if(watchlist.isEmpty() || !host.isStickersTabVisible() || stickersScroll == null) return null;
+        float mx = Core.input.mouseX();
+        float my = Core.input.mouseY();
+        Vec2 scrollOrigin = stickersScroll.localToStageCoordinates(Tmp.v3.set(0f, 0f));
+        if(mx < scrollOrigin.x || mx > scrollOrigin.x + stickersScroll.getWidth()
+            || my < scrollOrigin.y || my > scrollOrigin.y + stickersScroll.getHeight()){
+            return null;
+        }
+        for(int i = 0; i < watchlist.size; i++){
+            WatchlistEntry e = watchlist.get(i);
+            if(!e.viewportOpen || e.viewportWidget == null || !e.viewportWidget.hasParent()) continue;
+            Vec2 o = e.viewportWidget.localToStageCoordinates(Tmp.v4.set(0f, 0f));
+            if(mx >= o.x && mx <= o.x + e.viewportWidget.getWidth()
+                && my >= o.y && my <= o.y + e.viewportWidget.getHeight()){
+                return e;
+            }
+        }
+        return null;
+    }
+
+    /** True when the mouse cursor is hovering over an open live sticker viewport (blocks main camera zoom). */
+    public boolean isMouseOverViewport(){
+        return findHoveredViewportEntry() != null;
+    }
+
+    private void toggleViewport(WatchlistEntry entry){
+        entry.viewportOpen = !entry.viewportOpen;
+        if(!entry.viewportOpen){
+            entry.disposeViewport();
+        }
+        if(Core.settings != null && !Core.settings.getBool("qol.sticker.viewport.seen", false)){
+            Core.settings.put("qol.sticker.viewport.seen", true);
+        }
+        rebuildList();
+    }
+
     public void updateFrame(){
         if((stickerPressed || draggingSticker) && !Core.input.isTouched()){
             resetDragState();
+        }
+        // Fallback direct wheel zoom when Stickers list is short (not scrollable) so main camera never steals zoom
+        WatchlistEntry hoveredVp = findHoveredViewportEntry();
+        if(hoveredVp != null && Core.graphics.getFrameId() != viewportWheelConsumedFrame){
+            float wheel = Core.input.axisTap(Binding.zoom);
+            if(Math.abs(wheel) > 0.001f){
+                hoveredVp.viewportZoom = Mathf.clamp(hoveredVp.viewportZoom + (wheel > 0f ? 0.2f : -0.2f), VIEWPORT_MIN_ZOOM, VIEWPORT_MAX_ZOOM);
+                hoveredVp.lastViewportRenderMs = 0L;
+                viewportWheelConsumedFrame = Core.graphics.getFrameId();
+            }
         }
         if(draggingSticker && draggedEntry != null && stickersScroll != null && host.isPointOverSidebar(stickerDragStageX, stickerDragStageY)){
             Vec2 scrollOrigin = stickersScroll.localToStageCoordinates(Tmp.v1.set(0f, 0f));
@@ -161,7 +296,12 @@ public final class StickersPanel{
             }
         }
         boolean wasVisible = host.isStickersTabVisible();
-        watchlist.add(new WatchlistEntry(target, unitId));
+        FloatSeq used = new FloatSeq(watchlist.size);
+        for(int i = 0; i < watchlist.size; i++){
+            used.add(watchlist.get(i).hueDeg);
+        }
+        float nextHue = pickNextHue(used);
+        watchlist.add(new WatchlistEntry(target, unitId, nextHue));
         rebuildList();
         host.openStickersTab();
         if(wasVisible){
@@ -208,8 +348,129 @@ public final class StickersPanel{
                 }
             }
         }
+        for(int i = 0; i < watchlist.size; i++){
+            watchlist.get(i).disposeViewport();
+        }
         watchlist.clear();
         rebuildList();
+    }
+
+    public void disposeViewports(){
+        for(int i = 0; i < watchlist.size; i++){
+            watchlist.get(i).disposeViewport();
+        }
+    }
+
+    /** Resolves target world center and highlight radius; returns false if target is dead/unpositioned. */
+    private static boolean resolveTargetWorld(WatchlistEntry entry, Vec2 outPos, float[] outRad){
+        if(entry == null || entry.lost || entry.target == null) return false;
+        Displayable t = entry.target;
+        if(t instanceof Building b){
+            if(!b.isAdded() || b.dead) return false;
+            outPos.set(b.x, b.y);
+            outRad[0] = Math.max(tilesize * 0.55f, b.block.size * tilesize * 0.5f);
+            return true;
+        }
+        if(t instanceof Unit u){
+            if(!u.isAdded() || u.dead) return false;
+            outPos.set(u.x, u.y);
+            outRad[0] = Math.max(tilesize * 0.75f, u.hitSize * 0.65f);
+            return true;
+        }
+        if(t instanceof Tile tile){
+            if(tile.build != null && tile.build.isAdded()){
+                outPos.set(tile.build.x, tile.build.y);
+                outRad[0] = Math.max(tilesize * 0.55f, tile.build.block.size * tilesize * 0.5f);
+                return true;
+            }
+            outPos.set(tile.worldx(), tile.worldy());
+            outRad[0] = tilesize * 0.6f;
+            return true;
+        }
+        return false;
+    }
+
+    private final Vec2 tmpTargetPos = new Vec2();
+    private final float[] tmpTargetRad = {8f};
+
+    /** Always-Highlight: reuses the existing glowing building halo & GPU unit silhouette highlight with each sticker's spectrum color. */
+    public boolean drawWorldHighlights(OverlayRenderer overlays){
+        if(watchlist.isEmpty() || overlays == null) return false;
+        boolean drew = false;
+        for(int i = 0; i < watchlist.size; i++){
+            WatchlistEntry entry = watchlist.get(i);
+            if(entry == null || entry.lost || entry.target == null) continue;
+            if(overlays.drawStickerTargetHighlight(entry.target, entry.spectrumColor)){
+                drew = true;
+            }
+        }
+        return drew;
+    }
+
+    /** Always-Highlight: draws a compact, screen-scaled spectrum dot on the minimap matching unit/ping scale. */
+    public void drawMinimapHighlights(float scaleFactor){
+        if(watchlist.isEmpty() || scaleFactor <= 0f) return;
+        float dotRad = Scl.scl(scaleFactor * 3.0f);
+        float rimRad = dotRad + Scl.scl(scaleFactor * 1.1f);
+
+        for(int i = 0; i < watchlist.size; i++){
+            WatchlistEntry entry = watchlist.get(i);
+            if(!resolveTargetWorld(entry, tmpTargetPos, tmpTargetRad)) continue;
+            float cx = tmpTargetPos.x, cy = tmpTargetPos.y;
+
+            Draw.color(0f, 0f, 0f, 0.72f);
+            Fill.circle(cx, cy, rimRad);
+
+            Draw.color(entry.spectrumColor, 0.98f);
+            Fill.circle(cx, cy, dotRad);
+        }
+        Draw.reset();
+    }
+
+    /**
+     * Renders live mini-viewports ONLY for stickers whose viewport is open AND currently visible
+     * inside the Stickers ScrollPane (viewable-only culling, ~30 FPS).
+     */
+    public void renderVisibleViewports(Renderer worldRenderer){
+        if(watchlist.isEmpty() || !host.isStickersTabVisible() || stickersScroll == null) return;
+        Vec2 scrollOrigin = stickersScroll.localToStageCoordinates(Tmp.v3.set(0f, 0f));
+        float visMinY = scrollOrigin.y;
+        float visMaxY = visMinY + stickersScroll.getHeight();
+        long nowMs = Time.millis();
+
+        for(int i = 0; i < watchlist.size; i++){
+            WatchlistEntry entry = watchlist.get(i);
+            if(!entry.viewportOpen || entry.lost || entry.viewportWidget == null) continue;
+            if(!entry.viewportWidget.hasParent()) continue;
+
+            // Strict viewable-only check against the Stickers ScrollPane stage bounds
+            Vec2 vpOrigin = entry.viewportWidget.localToStageCoordinates(Tmp.v4.set(0f, 0f));
+            float vpMinY = vpOrigin.y;
+            float vpMaxY = vpMinY + entry.viewportWidget.getHeight();
+            if(vpMaxY < visMinY || vpMinY > visMaxY) continue;
+
+            if(entry.viewportFbo != null && (nowMs - entry.lastViewportRenderMs) < VIEWPORT_FRAME_INTERVAL_MS){
+                continue;
+            }
+            if(!resolveTargetWorld(entry, tmpTargetPos, tmpTargetRad)) continue;
+
+            if(entry.viewportFbo == null){
+                entry.viewportFbo = new FrameBuffer(VIEWPORT_FBO_W, VIEWPORT_FBO_H);
+                entry.viewportRegion = new TextureRegion(entry.viewportFbo.getTexture());
+                entry.viewportRegion.flip(false, true);
+            }
+            worldRenderer.renderStickerViewport(entry.viewportFbo, tmpTargetPos.x, tmpTargetPos.y, entry.viewportZoom, entry.spectrumColor);
+            entry.lastViewportRenderMs = nowMs;
+        }
+    }
+
+    private void jumpCameraToEntry(WatchlistEntry entry){
+        if(!resolveTargetWorld(entry, tmpTargetPos, tmpTargetRad)) return;
+        if(control != null && control.input instanceof DesktopInput di){
+            di.panning = true;
+            di.spectating = null;
+        }
+        Core.camera.position.set(tmpTargetPos.x, tmpTargetPos.y);
     }
 
     public boolean isTargetActive(@Nullable Displayable target){
@@ -239,7 +500,9 @@ public final class StickersPanel{
             boolean nowLost = entry.permanentlyLost || !PlacementFragment.isTargetVisibleToTeam(entry.target, entry.unitId, team, ForkQoL.enemyHoverInfo);
             if(nowLost != entry.lost){
                 entry.lost = nowLost;
-                PlacementFragment.setBarsFrozen(entry.inner, nowLost);
+                if(entry.inner != null){
+                    PlacementFragment.setBarsFrozen(entry.inner, nowLost);
+                }
             }
         }
     }
@@ -254,32 +517,104 @@ public final class StickersPanel{
             return;
         }
 
+        boolean viewportHintNeeded = Core.settings == null || !Core.settings.getBool("qol.sticker.viewport.seen", false);
         for(int i = 0; i < watchlist.size; i++){
             WatchlistEntry entry = watchlist.get(i);
             SidebarStickerCard card = new SidebarStickerCard(entry);
+            entry.viewportWidget = null;
 
-            Table inner = new Table(){
-                @Override
-                public void act(float delta){
-                    if(!entry.lost){
-                        super.act(delta);
+            if(entry.viewportOpen){
+                // Camera View (Option 1): slim 1-row identity/HP header + live viewport (flips with full stats on Right-Click)
+                Table header = buildCompactViewportHeader(entry);
+                card.add(header).growX().padBottom(4f).row();
+
+                StickerViewportWidget vp = new StickerViewportWidget(entry);
+                entry.viewportWidget = vp;
+                card.add(vp).growX().height(106f).row();
+
+                entry.inner = null;
+            }else{
+                Table inner = new Table(){
+                    @Override
+                    public void act(float delta){
+                        if(!entry.lost){
+                            super.act(delta);
+                        }
+                    }
+                };
+                inner.top().left().margin(5f);
+                if(PlacementFragment.isTargetAlive(entry.target, entry.unitId)){
+                    entry.target.display(inner);
+                    if(entry.lost){
+                        PlacementFragment.setBarsFrozen(inner, true);
                     }
                 }
-            };
-            inner.top().left().margin(5f);
-            if(PlacementFragment.isTargetAlive(entry.target, entry.unitId)){
-                entry.target.display(inner);
-                if(entry.lost){
-                    PlacementFragment.setBarsFrozen(inner, true);
+
+                card.add(inner).growX().row();
+                if(viewportHintNeeded){
+                    attachHoverTooltip(card, "@sidebar.stickers.viewport.hint");
                 }
+                entry.inner = inner;
             }
 
-            card.add(inner).growX();
             entry.card = card;
-            entry.inner = inner;
 
             stickersList.add(card).width(SidebarTheme.DRAWER_WIDTH - 18f).left().padBottom(6f).row();
         }
+    }
+
+    private Table buildCompactViewportHeader(WatchlistEntry entry){
+        Table header = new Table();
+        header.left().margin(1f, 2f, 1f, 2f);
+
+        TextureRegion iconReg = null;
+        String nameText = "";
+        if(entry.target instanceof Building b && b.block != null){
+            iconReg = b.block.uiIcon;
+            nameText = b.block.localizedName;
+        }else if(entry.target instanceof Unit u && u.type != null){
+            iconReg = u.type.uiIcon;
+            nameText = u.type.localizedName;
+        }
+
+        if(iconReg != null){
+            header.image(iconReg).size(18f).padRight(5f).left();
+        }else{
+            header.image(Icon.eyeSmall).size(16f).color(entry.spectrumColor).padRight(5f).left();
+        }
+
+        Label title = header.add(nameText, Styles.outlineLabel).left().minWidth(0f).growX().padRight(6f).get();
+        title.setFontScale(0.86f);
+        title.setEllipsis(true);
+
+        // Compact live HP pill on the right edge of the slim header
+        Element hpPill = new Element(){
+            @Override
+            public void draw(){
+                float a = color.a * parentAlpha;
+                float frac = 0f;
+                if(!entry.lost){
+                    if(entry.target instanceof Building b){
+                        frac = Mathf.clamp(b.healthf());
+                    }else if(entry.target instanceof Unit u){
+                        frac = Mathf.clamp(u.healthf());
+                    }
+                }
+                Draw.color(0.07f, 0.07f, 0.07f, 0.90f * a);
+                Fill.crect(x, y, width, height);
+                if(frac > 0f){
+                    Color barCol = frac < 0.35f ? Pal.remove : Pal.health;
+                    Draw.color(barCol, 0.92f * a);
+                    Fill.crect(x + 1f, y + 1f, Math.max(1f, (width - 2f) * frac), Math.max(1f, height - 2f));
+                }
+                Draw.color(entry.lost ? Color.gray : entry.spectrumColor, 0.70f * a);
+                Lines.stroke(1f);
+                Lines.rect(x, y, width, height);
+                Draw.reset();
+            }
+        };
+        header.add(hpPill).size(42f, 8f).right();
+        return header;
     }
 
     private int computeDropIndex(WatchlistEntry dragged, float stageY){
@@ -369,6 +704,7 @@ public final class StickersPanel{
         if(control != null && control.input != null && control.input.spectating == entry.target){
             control.input.spectating = null;
         }
+        entry.disposeViewport();
         watchlist.remove(entry, true);
         for(int i = 0; i < watchlist.size; i++){
             watchlist.get(i).visualOffsetY = 0f;
@@ -398,7 +734,14 @@ public final class StickersPanel{
             addListener(new InputListener(){
                 @Override
                 public boolean touchDown(InputEvent event, float x, float y, int pointer, KeyCode button){
+                    if(button == KeyCode.mouseRight && pointer == 0){
+                        // Defer rebuildList() past touchDown so Arc's addTouchFocus never sees getScene() == null
+                        Core.app.post(() -> toggleViewport(entry));
+                        event.stop();
+                        return true;
+                    }
                     if(button == KeyCode.mouseLeft && pointer == 0){
+                        if(isInteractiveViewportControl(event.targetActor)) return false;
                         stickerPressed = true;
                         draggingSticker = false;
                         draggedEntry = entry;
@@ -440,6 +783,8 @@ public final class StickersPanel{
                         }
                     }else if(click != null){
                         click.run();
+                    }else if(entry.viewportOpen){
+                        jumpCameraToEntry(entry);
                     }
                 }
             });
@@ -493,7 +838,7 @@ public final class StickersPanel{
 
                 super.draw();
 
-                Draw.color(Pal.accent, (entry.lost ? 0.65f : 0.95f) * alpha);
+                Draw.color(entry.spectrumColor, (entry.lost ? 0.50f : 0.95f) * alpha);
                 PlacementFragment.drawChamferedDashedOutline(x, y, width, height, cut, Scl.scl(2.2f), Scl.scl(8f), Scl.scl(5f));
                 Draw.reset();
             }finally{
@@ -502,6 +847,103 @@ public final class StickersPanel{
                     Draw.shader();
                 }
             }
+        }
+    }
+
+    private static boolean isInteractiveViewportControl(@Nullable Element target){
+        Element cur = target;
+        while(cur != null){
+            if("__sticker_vp_btn__".equals(cur.name) || cur instanceof StickerViewportWidget){
+                return true;
+            }
+            cur = cur.parent;
+        }
+        return false;
+    }
+
+    private static void attachHoverTooltip(Element elem, String text){
+        elem.addListener(new Tooltip(tt -> {
+            tt.background(Styles.black8).margin(4f);
+            tt.add(text, Styles.smallLabel);
+        }));
+    }
+
+    /** In-sticker live camera viewport with scroll-to-zoom, +/- buttons, and click-to-jump. */
+    private final class StickerViewportWidget extends Table{
+        final WatchlistEntry entry;
+
+        StickerViewportWidget(WatchlistEntry entry){
+            this.entry = entry;
+            touchable = Touchable.enabled;
+            attachHoverTooltip(this, "@sidebar.stickers.viewport.controls");
+
+            // Zoom overlay controls in bottom-right corner
+            bottom().right();
+            table(Styles.black6, bar -> {
+                bar.margin(1f, 3f, 1f, 3f);
+                TextButton outBtn = bar.button("-", Styles.cleart, () -> adjustZoom(-0.25f)).size(20f, 18f).get();
+                outBtn.getLabel().setFontScale(0.85f);
+                outBtn.name = "__sticker_vp_btn__";
+                bar.label(() -> Strings.fixed(entry.viewportZoom, 1) + "x").style(Styles.outlineLabel).fontScale(0.76f).padLeft(3f).padRight(3f);
+                TextButton inBtn = bar.button("+", Styles.cleart, () -> adjustZoom(0.25f)).size(20f, 18f).get();
+                inBtn.getLabel().setFontScale(0.85f);
+                inBtn.name = "__sticker_vp_btn__";
+            }).pad(3f);
+
+            addListener(new InputListener(){
+                @Override
+                public boolean touchDown(InputEvent event, float x, float y, int pointer, KeyCode button){
+                    if(button == KeyCode.mouseRight && pointer == 0){
+                        // Defer rebuildList() past touchDown so Arc's addTouchFocus never sees getScene() == null
+                        Core.app.post(() -> toggleViewport(entry));
+                        event.stop();
+                        return true;
+                    }
+                    if(button == KeyCode.mouseLeft && pointer == 0){
+                        if(event.targetActor != null && "__sticker_vp_btn__".equals(event.targetActor.name)) return false;
+                        if(event.targetActor != null && event.targetActor.parent != null && "__sticker_vp_btn__".equals(event.targetActor.parent.name)) return false;
+                        jumpCameraToEntry(entry);
+                        event.stop();
+                        return true;
+                    }
+                    return false;
+                }
+
+                @Override
+                public boolean scrolled(InputEvent event, float x, float y, float amountX, float amountY){
+                    if(Math.abs(amountY) > 0.001f){
+                        adjustZoom(amountY < 0f ? 0.2f : -0.2f);
+                        viewportWheelConsumedFrame = Core.graphics.getFrameId();
+                        event.stop();
+                        return true;
+                    }
+                    return false;
+                }
+            });
+        }
+
+        private void adjustZoom(float delta){
+            entry.viewportZoom = Mathf.clamp(entry.viewportZoom + delta, VIEWPORT_MIN_ZOOM, VIEWPORT_MAX_ZOOM);
+            entry.lastViewportRenderMs = 0L; // refresh immediately on zoom
+        }
+
+        @Override
+        public void draw(){
+            float a = color.a * parentAlpha;
+            Draw.color(0.07f, 0.07f, 0.07f, 0.92f * a);
+            Fill.crect(x, y, width, height);
+
+            if(entry.viewportRegion != null && entry.viewportFbo != null){
+                Draw.color(Color.white, a);
+                Draw.rect(entry.viewportRegion, x + width * 0.5f, y + height * 0.5f, width, height);
+            }
+
+            Draw.color(entry.spectrumColor, 0.85f * a);
+            Lines.stroke(Scl.scl(1.5f));
+            Lines.rect(x, y, width, height);
+            Draw.reset();
+
+            super.draw();
         }
     }
 }

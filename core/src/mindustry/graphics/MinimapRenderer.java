@@ -548,6 +548,9 @@ public class MinimapRenderer{
         for(var marker : state.markers.mapMarkers){
             marker.draw(1);
         }
+        if(ui != null && ui.sidebarfrag != null && ui.sidebarfrag.hasAnyActiveWatchlistTarget()){
+            ui.sidebarfrag.drawStickerMinimapHighlights(scaleFactor);
+        }
         Draw.reset();
 
         Draw.trans(Tmp.m2);

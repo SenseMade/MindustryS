@@ -132,7 +132,7 @@ public class WatcherRuleDialog extends BaseDialog{
                 float h = hoverAnim[0];
                 float p = pressAnim[0];
 
-                Draw.color(0.03f, 0.035f, 0.05f, (0.80f + 0.14f * h) * parentAlpha);
+                Draw.color(0.04f, 0.04f, 0.04f, (0.80f + 0.14f * h) * parentAlpha);
                 SnapshotsDialog.fillOctagonRect(x, y, width, height, cut);
 
                 if(checked){
@@ -222,9 +222,9 @@ public class WatcherRuleDialog extends BaseDialog{
             @Override
             protected void drawBackground(float x, float y){
                 float cut = Scl.scl(7f);
-                Draw.color(0.025f, 0.03f, 0.045f, 0.86f * parentAlpha);
+                Draw.color(0.03f, 0.03f, 0.03f, 0.86f * parentAlpha);
                 SnapshotsDialog.fillOctagonRect(x, y, this.width, height, cut);
-                Draw.color(0.45f, 0.50f, 0.60f, 0.42f * parentAlpha);
+                Draw.color(0.50f, 0.50f, 0.50f, 0.42f * parentAlpha);
                 SnapshotsDialog.strokeOctagonRect(x, y, this.width, height, cut, Scl.scl(1.3f));
                 Draw.reset();
             }
@@ -619,7 +619,7 @@ public class WatcherRuleDialog extends BaseDialog{
                         Draw.color(Color.white, 0.65f * parentAlpha);
                         SnapshotsDialog.strokeOctagonRect(x, y, width, height, Scl.scl(5f), Scl.scl(1.3f));
                     }else{
-                        Draw.color(0.75f, 0.80f, 0.88f, 0.25f * parentAlpha);
+                        Draw.color(0.80f, 0.80f, 0.80f, 0.25f * parentAlpha);
                         SnapshotsDialog.strokeOctagonRect(x, y, width, height, Scl.scl(5f), Scl.scl(1.0f));
                     }
                     Draw.reset();
@@ -652,7 +652,7 @@ public class WatcherRuleDialog extends BaseDialog{
                 boolean isCustom = !mindustry.ui.sidebar.SidebarTheme.isPresetNotifHex(editing.resolvedNotifColorHex());
                 Color cur = editing.resolveNotifColor();
                 float cut = Scl.scl(5f);
-                Draw.color(isCustom ? cur : Color.valueOf("1b2230"), (isCustom ? (customHov[0] ? 0.34f : 0.24f) : (customHov[0] ? 0.92f : 0.72f)) * parentAlpha);
+                Draw.color(isCustom ? cur : Color.valueOf("242424"), (isCustom ? (customHov[0] ? 0.34f : 0.24f) : (customHov[0] ? 0.92f : 0.72f)) * parentAlpha);
                 SnapshotsDialog.fillOctagonRect(x, y, width, height, cut);
                 Draw.color(isCustom ? Color.white : (customHov[0] ? Pal.accent : Color.lightGray), (isCustom ? 0.95f : (customHov[0] ? 0.85f : 0.40f)) * parentAlpha);
                 SnapshotsDialog.strokeOctagonRect(x, y, width, height, cut, Scl.scl(isCustom ? 1.8f : 1.2f));
@@ -1170,7 +1170,7 @@ public class WatcherRuleDialog extends BaseDialog{
                     Draw.color(1f, 1f, 1f, 0.45f * parentAlpha);
                     SnapshotsDialog.strokeOctagonRect(x, y, width, height, cut, Scl.scl(1.1f));
                 }else{
-                    Draw.color(0.06f, 0.08f, 0.11f, 0.50f * parentAlpha);
+                    Draw.color(0.08f, 0.08f, 0.08f, 0.55f * parentAlpha);
                     SnapshotsDialog.fillOctagonRect(x, y, width, height, cut);
                 }
                 Draw.reset();
@@ -1481,7 +1481,7 @@ public class WatcherRuleDialog extends BaseDialog{
             @Override
             protected void drawBackground(float x, float y){
                 float cut = Scl.scl(5f);
-                Draw.color(0.015f, 0.02f, 0.03f, 0.92f * parentAlpha);
+                Draw.color(0.02f, 0.02f, 0.02f, 0.92f * parentAlpha);
                 SnapshotsDialog.fillOctagonRect(x, y, width, height, cut);
                 Draw.color(Pal.accent, 0.40f * parentAlpha);
                 SnapshotsDialog.strokeOctagonRect(x, y, width, height, cut, Scl.scl(1.1f));

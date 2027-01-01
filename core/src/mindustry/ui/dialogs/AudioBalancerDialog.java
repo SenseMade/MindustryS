@@ -267,9 +267,9 @@ public class AudioBalancerDialog extends BaseDialog{
             @Override
             protected void drawBackground(float x, float y){
                 float cut = Scl.scl(6f);
-                Draw.color(0.02f, 0.025f, 0.035f, 0.80f * parentAlpha);
+                Draw.color(0.03f, 0.03f, 0.03f, 0.80f * parentAlpha);
                 SnapshotsDialog.fillOctagonRect(x, y, width, height, cut);
-                Color border = AudioBalancer.isEntityModified(entity) ? Pal.accent : Color.valueOf("9aa6b8");
+                Color border = AudioBalancer.isEntityModified(entity) ? Pal.accent : Color.valueOf("a0a0a0");
                 Draw.color(border, 0.65f * parentAlpha);
                 SnapshotsDialog.strokeOctagonRect(x, y, width, height, cut, Scl.scl(1.2f));
                 Draw.reset();
@@ -325,7 +325,7 @@ public class AudioBalancerDialog extends BaseDialog{
         card.add(header).growX().left().row();
 
         if(isExpanded){
-            card.image().color(new Color(0.75f, 0.80f, 0.88f, 0.22f)).height(1f).growX().padTop(6f).padBottom(6f).row();
+            card.image().color(new Color(0.80f, 0.80f, 0.80f, 0.22f)).height(1f).growX().padTop(6f).padBottom(6f).row();
             for(int p = 0; p < entity.parts.size; p++){
                 PartEntry part = entity.parts.get(p);
                 if(filterModified && !AudioBalancer.isModified(part.partKey) && !AudioBalancer.isModified(entity.entityKey)) continue;
@@ -414,9 +414,9 @@ public class AudioBalancerDialog extends BaseDialog{
             protected void drawBackground(float x, float y){
                 if(!compactPart){
                     float cut = Scl.scl(5f);
-                    Draw.color(0.02f, 0.025f, 0.035f, 0.78f * parentAlpha);
+                    Draw.color(0.03f, 0.03f, 0.03f, 0.78f * parentAlpha);
                     SnapshotsDialog.fillOctagonRect(x, y, width, height, cut);
-                    Color border = AudioBalancer.isModified(nodeKey) ? Pal.accent : Color.valueOf("8e99aa");
+                    Color border = AudioBalancer.isModified(nodeKey) ? Pal.accent : Color.valueOf("969696");
                     Draw.color(border, 0.55f * parentAlpha);
                     SnapshotsDialog.strokeOctagonRect(x, y, width, height, cut, Scl.scl(1.1f));
                     Draw.reset();

@@ -55,6 +55,14 @@ public class BurstDrill extends Drill{
     }
 
     @Override
+    public float maxBoostMultiplier(){
+        if(liquidBoostIntensity > 1f && findConsumer(f -> f instanceof ConsumeLiquidBase && f.booster) != null){
+            return liquidBoostIntensity;
+        }
+        return 1f;
+    }
+
+    @Override
     public void setStats(){
         super.setStats();
 
@@ -71,6 +79,11 @@ public class BurstDrill extends Drill{
         //used so the lights don't fade out immediately
         public float smoothProgress = 0f;
         public float invertTime = 0f;
+
+        @Override
+        public float currentBoostMultiplier(){
+            return Mathf.lerp(1f, liquidBoostIntensity, optionalEfficiency);
+        }
 
         @Override
         public void updateTile(){

@@ -42,6 +42,7 @@ public class SaveIO{
     }
 
     public static void save(Fi file, SaveOptions options){
+        if(logic != null) logic.flushTimeSlicing();
         boolean exists = file.exists();
         if(exists) file.moveTo(backupFileFor(file));
         try{

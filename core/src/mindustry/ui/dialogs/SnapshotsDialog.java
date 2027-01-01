@@ -284,7 +284,7 @@ public class SnapshotsDialog extends BaseDialog{
                 float p = disabled ? 0f : pressAnim[0];
                 float aScale = disabled ? 0.35f : 1f;
 
-                Draw.color(0.03f, 0.035f, 0.05f, (0.78f + 0.14f * h) * parentAlpha * aScale);
+                Draw.color(0.04f, 0.04f, 0.04f, (0.78f + 0.14f * h) * parentAlpha * aScale);
                 fillOctagonRect(x, y, width, height, cut);
 
                 if(lit){
@@ -401,7 +401,7 @@ public class SnapshotsDialog extends BaseDialog{
                 float h = hoverAnim[0];
                 float p = pressAnim[0];
 
-                Draw.color(0.03f, 0.035f, 0.05f, (0.78f + 0.14f * h) * parentAlpha);
+                Draw.color(0.04f, 0.04f, 0.04f, (0.78f + 0.14f * h) * parentAlpha);
                 fillOctagonRect(x, y, width, height, cut);
 
                 if(lit){
@@ -660,7 +660,7 @@ public class SnapshotsDialog extends BaseDialog{
                     }
                 )).size(btnSize).row();
 
-                btnsCol.image().color(new Color(0.75f, 0.80f, 0.88f, 0.25f))
+                btnsCol.image().color(new Color(0.80f, 0.80f, 0.80f, 0.25f))
                     .height(1f).width(btnSize * 0.72f).padTop(bGap).padBottom(bGap).row();
 
                 btnsCol.add(createSnapshotIconButton(
@@ -722,7 +722,7 @@ public class SnapshotsDialog extends BaseDialog{
                     ));
                 }).growX().row();
 
-                btnsCol.image().color(new Color(0.75f, 0.80f, 0.88f, 0.25f))
+                btnsCol.image().color(new Color(0.80f, 0.80f, 0.80f, 0.25f))
                     .height(1f).growX().padTop(8f).padBottom(8f).row();
 
                 // Group 2: Save Slot + Delete side by side
@@ -859,8 +859,8 @@ public class SnapshotsDialog extends BaseDialog{
             if(pendingReplace && control != null && control.snapshots != null){
                 drawPendingReplaceCardBackground(x, y, width, height, cut, parentAlpha, control.snapshots.getAutoProgress());
             }else{
-                Color borderColor = entry.pinned ? Pal.accent : Color.valueOf("b8c4d4");
-                Draw.color(0.02f, 0.025f, 0.035f, 0.80f * parentAlpha);
+                Color borderColor = entry.pinned ? Pal.accent : Color.valueOf("c0c0c0");
+                Draw.color(0.03f, 0.03f, 0.03f, 0.80f * parentAlpha);
                 fillOctagonRect(x, y, width, height, cut);
                 if(cardHoverAnim > 0.01f){
                     Draw.color(1f, 1f, 1f, 0.05f * cardHoverAnim * parentAlpha);
@@ -873,7 +873,7 @@ public class SnapshotsDialog extends BaseDialog{
                 float padPx = pad * Scl.scl(1f);
                 float headerBottom = height - padPx - headerH * Scl.scl(1f);
                 float divY = y + headerBottom - dividerGap * Scl.scl(1f) * 0.5f;
-                Draw.color(0.75f, 0.80f, 0.88f, 0.24f * dividerAlpha * parentAlpha);
+                Draw.color(0.80f, 0.80f, 0.80f, 0.24f * dividerAlpha * parentAlpha);
                 Fill.crect(x + padPx, divY, Math.max(0f, width - padPx * 2f), Scl.scl(1f));
             }
             Draw.reset();
@@ -1067,7 +1067,7 @@ public class SnapshotsDialog extends BaseDialog{
         Color accent = gameOver ? Pal.health : Color.valueOf("52f2a8");
         Color glint = gameOver ? Color.valueOf("ffb0b0") : Color.valueOf("b8fff0");
 
-        Draw.color(0.02f, 0.03f, 0.04f, 0.86f * parentAlpha);
+        Draw.color(0.03f, 0.03f, 0.03f, 0.86f * parentAlpha);
         fillOctagonRect(x, y, w, h, cut);
         Draw.color(accent, (0.07f + 0.06f * pulse) * parentAlpha);
         fillOctagonRect(x, y, w, h, cut);
@@ -1082,7 +1082,7 @@ public class SnapshotsDialog extends BaseDialog{
     }
 
     public static void drawPendingReplaceCardBackground(float x, float y, float w, float h, float cut, float parentAlpha, float progress){
-        Draw.color(0.02f, 0.025f, 0.035f, 0.68f * parentAlpha);
+        Draw.color(0.03f, 0.03f, 0.03f, 0.68f * parentAlpha);
         fillOctagonRect(x, y, w, h, cut);
 
         Draw.color(Color.valueOf("ffb347"), 0.38f * parentAlpha);

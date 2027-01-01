@@ -321,9 +321,9 @@ public final class WatchersPanel{
                 if(pressed){
                     Draw.color(Tmp.c1.set(stripeCol).lerp(Color.white, 0.25f), 0.26f * parentAlpha);
                 }else if(hovered){
-                    Draw.color(0.14f, 0.17f, 0.23f, 0.92f * parentAlpha);
+                    Draw.color(0.16f, 0.16f, 0.16f, 0.92f * parentAlpha);
                 }else{
-                    Draw.color(0.03f, 0.035f, 0.05f, (effectiveOn ? 0.82f : 0.44f) * parentAlpha);
+                    Draw.color(0.04f, 0.04f, 0.04f, (effectiveOn ? 0.82f : 0.44f) * parentAlpha);
                 }
                 SidebarTheme.fillOctagonRect(x, y, width, height, cut);
                 Draw.color(stripeCol, (effectiveOn ? 0.95f : 0.35f) * parentAlpha);

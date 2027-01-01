@@ -47,6 +47,7 @@ packr-out/
 config/
 buildSrc/
 *.gif
+!docs/media/*.gif
 /tests/out
 
 /core/assets/basepartnames

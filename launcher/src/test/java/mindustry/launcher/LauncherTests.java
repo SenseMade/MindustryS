@@ -134,10 +134,10 @@ public class LauncherTests{
         assertEquals("1127400", steamAffinityPb.environment().get("SteamAppId"));
         assertEquals("1127400", steamAffinityPb.environment().get("SteamGameId"));
         assertEquals(Arrays.asList(
-            "cmd.exe", "/c", "start", "\"\"", "/b", "/affinity", "FF",
             javaExe.toString(),
             "-XX:+ShowCodeDetailsInExceptionMessages",
             "-XX:ErrorFile=" + steamDir.toAbsolutePath().resolve("saves").resolve("hs_err_pid%p.log"),
+            "-Dmindustry.multicore.affinity=FF",
             "-Dmindustry.steam=true",
             "-jar",
             gameJar.toAbsolutePath().toString()

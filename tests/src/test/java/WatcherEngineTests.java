@@ -24,7 +24,7 @@ public class WatcherEngineTests{
 
     @BeforeAll
     static void initApplication(){
-        ApplicationTests.launchApplication(false);
+        ApplicationTests.launchApplication(true);
     }
 
     @Test

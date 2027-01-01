@@ -36,7 +36,10 @@ public final class ParallelUnitUpdater{
         for(int i = 0; i < total; i++){
             Unit u = raw[i];
             if(u == null) continue;
-            if(u instanceof Segmentc || (u instanceof Payloadc p && p.hasPayload())){
+            boolean modUnit = (u.type != null && u.type.minfo.mod != null)
+                || mindustry.mod.ModFaultQuarantine.isModObject(u)
+                || (u.controller() != null && mindustry.mod.ModFaultQuarantine.isModObject(u.controller()));
+            if(modUnit || u instanceof Segmentc || (u instanceof Payloadc p && p.hasPayload())){
                 tail.add(u);
             }else{
                 snapshot.add(u);
@@ -51,7 +54,7 @@ public final class ParallelUnitUpdater{
                 for(int i = start; i < end; i++){
                     Unit u = items[i];
                     if(u != null){
-                        u.update();
+                        mindustry.mod.ModFaultQuarantine.runUnitUpdate(u);
                     }
                 }
             });
@@ -87,7 +90,7 @@ public final class ParallelUnitUpdater{
             for(int i = 0; i < tailSize; i++){
                 Unit u = tailItems[i];
                 if(u != null){
-                    u.update();
+                    mindustry.mod.ModFaultQuarantine.runUnitUpdate(u);
                     tailItems[i] = null;
                 }
             }

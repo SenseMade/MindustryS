@@ -41,6 +41,7 @@ public static class PCoreDetector {
             int minEff = int.MaxValue;
             int maxEff = int.MinValue;
             int totalGroup0Threads = 0;
+            bool hasOtherGroup = false;
 
             int offset = 0;
             while (offset + 32 <= len) {
@@ -63,6 +64,8 @@ public static class PCoreDetector {
                         ushort group = (ushort)Marshal.ReadInt16(rec, gOff + ptrSize);
                         if (group == 0) {
                             group0Mask |= gMask;
+                        } else if (gMask != 0) {
+                            hasOtherGroup = true;
                         }
                     }
 
@@ -80,7 +83,8 @@ public static class PCoreDetector {
                 offset += size;
             }
 
-            if (effList.Count == 0 || maxEff <= minEff) return "";
+            // Bail out on >64-thread multi-group CPUs or homogeneous CPUs
+            if (hasOtherGroup || effList.Count == 0 || maxEff <= minEff) return "";
 
             ulong pMask = 0;
             int pThreads = 0;
@@ -91,7 +95,8 @@ public static class PCoreDetector {
                 }
             }
 
-            if (pThreads >= 8 && pThreads < totalGroup0Threads && pMask != 0) {
+            // Support 4+ P-thread hybrid CPUs (e.g. Core Ultra 5 245K 6P/6T, Core Ultra 5 125H/225H 4P, i5-1235U 2P/4T)
+            if (pThreads >= 4 && pThreads < totalGroup0Threads && pMask != 0) {
                 return pMask.ToString("X");
             }
             return "";
