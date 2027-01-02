@@ -523,6 +523,7 @@ public class LeftSidebarFragment extends Table{
             @Override public boolean isPinned(){ return pinned; }
             @Override public void focusField(@Nullable TextField field){
                 if(field != null && scene != null){
+                    ImeInputGuard.clearImeState(field, false);
                     scene.setKeyboardFocus(field);
                     field.fireClick();
                 }
@@ -1977,7 +1978,9 @@ public class LeftSidebarFragment extends Table{
         // Enter (Binding.chat): when sidebar is open, focus active tab's prompt if any (else jump to chat);
         // when collapsed, always open chat (unless vanilla F8 Console is currently open).
         boolean vanillaConsoleShowing = !SidebarTools.isConsoleHostedInSidebar() && ui != null && ui.consolefrag != null && ui.consolefrag.shown();
-        if(input.keyTap(Binding.chat) && !vanillaConsoleShowing && !hasOtherFocus && !lastFrameHadOtherFocus && !Core.scene.hasDialog()){
+        TextField activePromptField = consoleFocused && consolePanel != null ? consolePanel.inputField()
+            : (chatFocused && chatPanel != null ? chatPanel.inputField() : null);
+        if(input.keyTap(Binding.chat) && !ImeInputGuard.isEnterBlockedByIme(activePromptField) && !vanillaConsoleShowing && !hasOtherFocus && !lastFrameHadOtherFocus && !Core.scene.hasDialog()){
             if(consoleFocused){
                 toggleConsoleInput();
             }else if(chatFocused){
@@ -2014,24 +2017,29 @@ public class LeftSidebarFragment extends Table{
         if(chatFocused && chatPanel != null && ui != null && ui.chatfrag != null){
             TextField chatField = chatPanel.inputField();
             if(input.keyTap(Binding.chatHistoryPrev)){
+                ImeInputGuard.clearImeState(chatField, false);
                 chatField.setText(ui.chatfrag.historyPrev(chatField.getText()));
                 chatField.setCursorPosition(chatField.getText().length());
             }
             if(input.keyTap(Binding.chatHistoryNext)){
+                ImeInputGuard.clearImeState(chatField, false);
                 chatField.setText(ui.chatfrag.historyNext());
                 chatField.setCursorPosition(chatField.getText().length());
             }
             if(input.keyTap(Binding.chatMode)){
+                ImeInputGuard.clearImeState(chatField, false);
                 chatField.setText(ui.chatfrag.cycleChatMode(chatField.getText()));
                 chatField.setCursorPosition(chatField.getText().length());
             }
         }else if(consoleFocused && consolePanel != null && ui != null && ui.consolefrag != null){
             TextField consoleField = consolePanel.inputField();
             if(input.keyTap(Binding.chatHistoryPrev)){
+                ImeInputGuard.clearImeState(consoleField, false);
                 consoleField.setText(ui.consolefrag.historyPrev(consoleField.getText()));
                 consoleField.setCursorPosition(consoleField.getText().length());
             }
             if(input.keyTap(Binding.chatHistoryNext)){
+                ImeInputGuard.clearImeState(consoleField, false);
                 consoleField.setText(ui.consolefrag.historyNext());
                 consoleField.setCursorPosition(consoleField.getText().length());
             }
@@ -2500,6 +2508,9 @@ public class LeftSidebarFragment extends Table{
         TextField schematicsField = schematicsPanel.searchField();
         boolean inPageHost = pageHost != null && focus.isDescendantOf(pageHost);
         if(focus == chatField || focus == consoleField || focus == schematicsField || inPageHost){
+            if(focus instanceof TextField tf){
+                ImeInputGuard.clearImeState(tf, true);
+            }
             scene.setKeyboardFocus(null);
             scene.setScrollFocus(null);
         }
@@ -2535,6 +2546,7 @@ public class LeftSidebarFragment extends Table{
             openTab(TabId.chat, true);
         }else if(chatPanel != null){
             TextField chatField = chatPanel.inputField();
+            ImeInputGuard.clearImeState(chatField, false);
             String text = chatField.getText();
             String prefix = (ui != null && ui.chatfrag != null) ? ui.chatfrag.getModePrefix() : "";
             boolean empty = isSubmittedChatEmpty(text, prefix);
@@ -2568,6 +2580,7 @@ public class LeftSidebarFragment extends Table{
 
     public void closeChatInput(){
         if(chatPanel != null){
+            ImeInputGuard.clearImeState(chatPanel.inputField(), false);
             chatPanel.inputField().setText("");
         }
         if(ui != null && ui.chatfrag != null){
@@ -2603,6 +2616,9 @@ public class LeftSidebarFragment extends Table{
     }
 
     public boolean handleEscape(){
+        if(ImeInputGuard.wasEscapeConsumedByIme()){
+            return true;
+        }
         if(ModHudMerger.isScreenPicking()){
             ModHudMerger.cancelScreenPick();
             return true;

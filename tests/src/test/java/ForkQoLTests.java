@@ -8136,4 +8136,144 @@ public class ForkQoLTests{
         // Explicit full rebuild -> start from oldest (total - 1)
         assertEquals(4, mindustry.ui.sidebar.ConsolePanel.computeAppendStartIndex(5, 3, true));
     }
+
+    private static class MockArcImeBase{
+        String lastSetText;
+        String realText;
+        int cursor;
+    }
+
+    private static class MockArcImeSub extends MockArcImeBase{
+        MockArcImeSub(String realText, int cursor, String lastSetText){
+            this.realText = realText;
+            this.cursor = cursor;
+            this.lastSetText = lastSetText;
+        }
+    }
+
+    @Test
+    void testImeInputGuardUnlocksDeadTextAndStrandedFocus(){
+        arc.scene.Scene prevScene = Core.scene;
+        arc.graphics.GL20 prevGl = Core.gl;
+        mindustry.ui.ImeInputGuard.resetForTests();
+        try{
+            Core.gl = (arc.graphics.GL20)java.lang.reflect.Proxy.newProxyInstance(
+                arc.graphics.GL20.class.getClassLoader(),
+                new Class<?>[]{arc.graphics.GL20.class},
+                (p, m, a) -> {
+                    Class<?> rt = m.getReturnType();
+                    if(rt == boolean.class) return false;
+                    if(rt == int.class) return 0;
+                    if(rt == float.class) return 0f;
+                    if(rt == String.class) return "";
+                    return null;
+                }
+            );
+            arc.scene.Scene testScene = new arc.scene.Scene();
+            Core.scene = testScene;
+
+            arc.scene.ui.TextField.TextFieldStyle style = new arc.scene.ui.TextField.TextFieldStyle();
+            style.font = new arc.graphics.g2d.Font(new arc.graphics.g2d.Font.FontData(), new arc.graphics.g2d.TextureRegion(), true);
+            style.fontColor = arc.graphics.Color.white;
+
+            arc.scene.ui.TextField fieldA = new arc.scene.ui.TextField("", style);
+            arc.scene.ui.TextField fieldB = new arc.scene.ui.TextField("", style);
+            fieldA.setOnlyFontChars(false);
+            fieldB.setOnlyFontChars(false);
+            testScene.add(fieldA);
+            testScene.add(fieldB);
+
+            final int[] nativeResetCalls = {0};
+            final boolean[] lastKeepActive = {false};
+            mindustry.ui.ImeInputGuard.setNativeImeResetCallback(keep -> {
+                nativeResetCalls[0]++;
+                lastKeepActive[0] = keep;
+            });
+
+            // 1. Committed text without trailing SDL_TEXTEDITING("") leaves stale imeData -> must auto-clear
+            testScene.setKeyboardFocus(fieldA);
+            fieldA.setText("hello nihao");
+            String preCommitRef = fieldA.getText();
+            fieldA.imeData = new MockArcImeSub("hello ", 6, preCommitRef);
+            assertTrue(mindustry.ui.ImeInputGuard.isActivelyComposing(fieldA));
+
+            // Simulate IME commit replacing text without clearing imeData (exact Arc bug)
+            fieldA.setText("hello \u4f60\u597d");
+            assertNotNull(fieldA.imeData);
+            mindustry.ui.ImeInputGuard.update(false);
+            assertNull(fieldA.imeData, "Stale imeData after IME commit must be cleared immediately so Backspace/arrows/clicks work");
+            assertEquals("hello \u4f60\u597d", fieldA.getText(), "Committed text must be preserved");
+
+            // 2. Focus lost while actively composing -> restore uncommitted ghost text and clear imeData
+            fieldA.setText("abc ");
+            fieldA.setCursorPosition(4);
+            fieldA.setText("abc pinyin");
+            fieldA.setSelection(4, 10);
+            fieldA.imeData = new MockArcImeSub("abc ", 4, fieldA.getText());
+            mindustry.ui.ImeInputGuard.update(false); // registers fieldA as lastFocusedField with active composition
+            assertNotNull(fieldA.imeData);
+
+            // Blur fieldA (clicking outside / closing sidebar / dialog opening)
+            testScene.setKeyboardFocus(null);
+            mindustry.ui.ImeInputGuard.update(false);
+            assertNull(fieldA.imeData, "Blur must clear imeData so fieldA can never be bricked on future clicks");
+            assertEquals("abc ", fieldA.getText(), "Uncommitted pre-edit ghost text must be rolled back on blur");
+            assertEquals(4, fieldA.getCursorPosition());
+            assertTrue(nativeResetCalls[0] >= 1);
+            assertFalse(lastKeepActive[0]);
+
+            // 3. Mouse click on an unfocused TextField with stranded imeData -> capture listener unbricks it BEFORE touchDown
+            fieldB.setText("stuck_ghost");
+            fieldB.setSelection(0, 11);
+            fieldB.imeData = new MockArcImeSub("", 0, fieldB.getText());
+            assertNull(testScene.getKeyboardFocus());
+
+            arc.scene.event.InputEvent clickEv = new arc.scene.event.InputEvent();
+            clickEv.type = arc.scene.event.InputEvent.InputEventType.touchDown;
+            clickEv.keyCode = arc.input.KeyCode.mouseLeft;
+            clickEv.targetActor = fieldB;
+            fieldB.fire(clickEv);
+            assertNull(fieldB.imeData, "Clicking a field with stranded imeData must clear imeData before TextFieldClickListener blocks it");
+            assertEquals("", fieldB.getText(), "Stranded uncommitted ghost text must be restored on click");
+
+            // 4. Enter during active IME composition blocks premature Chat/Console submission on that frame
+            testScene.setKeyboardFocus(fieldA);
+            fieldA.setText("ni");
+            fieldA.imeData = new MockArcImeSub("", 0, fieldA.getText());
+            mindustry.ui.ImeInputGuard.update(false);
+
+            arc.scene.event.InputEvent enterEv = new arc.scene.event.InputEvent();
+            enterEv.type = arc.scene.event.InputEvent.InputEventType.keyDown;
+            enterEv.keyCode = arc.input.KeyCode.enter;
+            enterEv.targetActor = fieldA;
+            fieldA.fire(enterEv);
+            assertTrue(mindustry.ui.ImeInputGuard.isEnterBlockedByIme(fieldA), "Enter during active IME composition must not prematurely submit chat");
+
+            // 5. Escape during active IME composition cancels only composition and restores pre-edit text
+            fieldA.setText("keep nihao");
+            fieldA.imeData = new MockArcImeSub("keep ", 5, fieldA.getText());
+            arc.scene.event.InputEvent escEv = new arc.scene.event.InputEvent();
+            escEv.type = arc.scene.event.InputEvent.InputEventType.keyDown;
+            escEv.keyCode = arc.input.KeyCode.escape;
+            escEv.targetActor = fieldA;
+            fieldA.fire(escEv);
+            assertNull(fieldA.imeData);
+            assertEquals("keep ", fieldA.getText(), "Escape during active IME must restore pre-edit text");
+            assertTrue(mindustry.ui.ImeInputGuard.wasEscapeConsumedByIme());
+
+            // 6. Alt+Tab (windowInBackground=true) clears active IME composition and restores cleanly on focus return
+            fieldA.setText("ok ghost");
+            fieldA.imeData = new MockArcImeSub("ok ", 3, fieldA.getText());
+            mindustry.ui.ImeInputGuard.update(true);
+            assertNull(fieldA.imeData);
+            assertEquals("ok ", fieldA.getText());
+            int beforeReturn = nativeResetCalls[0];
+            mindustry.ui.ImeInputGuard.update(false);
+            assertTrue(nativeResetCalls[0] > beforeReturn && lastKeepActive[0], "Returning from Alt+Tab must re-enable native text input");
+        }finally{
+            mindustry.ui.ImeInputGuard.resetForTests();
+            Core.scene = prevScene;
+            Core.gl = prevGl;
+        }
+    }
 }

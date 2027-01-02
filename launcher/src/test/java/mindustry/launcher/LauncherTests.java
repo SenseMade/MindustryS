@@ -718,4 +718,414 @@ public class LauncherTests{
         buf[off + 2] = (byte)((val >>> 16) & 0xFF);
         buf[off + 3] = (byte)((val >>> 24) & 0xFF);
     }
+
+    @Test
+    void testJarPatcherMultiVersionJumpModderForkAndTamperRejection(@TempDir Path tempDir) throws Exception{
+        // 1. Create a vanilla 160.9 base JAR with large untouched media + vanilla code
+        Path vanillaJar = tempDir.resolve("vanilla-160.9.jar");
+        byte[] audioBytes = new byte[4096];
+        new Random(42).nextBytes(audioBytes);
+        byte[] spriteBytes = new byte[2048];
+        new Random(99).nextBytes(spriteBytes);
+        Map<String, byte[]> vanillaEntries = new LinkedHashMap<String, byte[]>();
+        vanillaEntries.put("META-INF/MANIFEST.MF", "Manifest-Version: 1.0\nMain-Class: mindustry.desktop.DesktopLauncher\n".getBytes(StandardCharsets.UTF_8));
+        vanillaEntries.put("sounds/shoot.ogg", audioBytes);
+        vanillaEntries.put("sprites/sprites.png", spriteBytes);
+        vanillaEntries.put("mindustry/Core.class", "vanilla-core-v160.9".getBytes(StandardCharsets.UTF_8));
+        vanillaEntries.put("mindustry/OldOnly.class", "removed-in-fork".getBytes(StandardCharsets.UTF_8));
+        vanillaEntries.put("version.properties", "number=8\nbuild=160.9\nmodifier=release\n".getBytes(StandardCharsets.UTF_8));
+        writeTestJar(vanillaJar, vanillaEntries);
+
+        // 2. Create v0.6.1, v0.6.2, and v0.6.4 (or modder full fork) JARs evolving over multiple versions
+        Path v061Jar = tempDir.resolve("Mindustry-v0.6.1.jar");
+        Map<String, byte[]> v061Entries = new LinkedHashMap<String, byte[]>(vanillaEntries);
+        v061Entries.remove("mindustry/OldOnly.class");
+        v061Entries.put("mindustry/Core.class", "mdts-core-v0.6.1".getBytes(StandardCharsets.UTF_8));
+        v061Entries.put("mindustry/ForkV1.class", "fork-v1".getBytes(StandardCharsets.UTF_8));
+        v061Entries.put("version.properties", "number=8\nbuild=160.9\nmdtsVersion=v0.6.1\nmodifier=MindustryS\n".getBytes(StandardCharsets.UTF_8));
+        writeTestJar(v061Jar, v061Entries);
+
+        Path v063Jar = tempDir.resolve("Mindustry-v0.6.3.jar");
+        Map<String, byte[]> v063Entries = new LinkedHashMap<String, byte[]>(v061Entries);
+        v063Entries.put("mindustry/Core.class", "mdts-core-v0.6.3".getBytes(StandardCharsets.UTF_8));
+        v063Entries.put("mindustry/ForkV3.class", "fork-v3".getBytes(StandardCharsets.UTF_8));
+        v063Entries.put("version.properties", "number=8\nbuild=160.9\nmdtsVersion=v0.6.3\nmodifier=MindustryS\n".getBytes(StandardCharsets.UTF_8));
+        writeTestJar(v063Jar, v063Entries);
+
+        Path v064Jar = tempDir.resolve("Mindustry-v0.6.4.jar");
+        Map<String, byte[]> v064Entries = new LinkedHashMap<String, byte[]>(v063Entries);
+        v064Entries.remove("mindustry/ForkV1.class"); // deleted entry between v0.6.1 and v0.6.4
+        v064Entries.put("mindustry/Core.class", "mdts-core-v0.6.4".getBytes(StandardCharsets.UTF_8));
+        v064Entries.put("mindustry/ModderForkFeature.class", "modder-fork-feature".getBytes(StandardCharsets.UTF_8));
+        v064Entries.put("version.properties", "number=8\nbuild=160.9\nmdtsVersion=v0.6.4\nmodifier=MindustryS\n".getBytes(StandardCharsets.UTF_8));
+        writeTestJar(v064Jar, v064Entries);
+
+        // Build Tier 1 delta (v0.6.3 -> v0.6.4) and Tier 2 universal patch (vanilla 160.9 -> v0.6.4)
+        Path deltaZip = tempDir.resolve("Mindustry-delta.zip");
+        JarPatcher.PatchStats deltaStats = JarPatcher.createPatch(v064Jar, v063Jar, deltaZip, "v0.6.4");
+        assertEquals(3, deltaStats.patchedEntries, "Delta should only pack Core.class, ModderForkFeature.class, version.properties");
+        assertTrue(deltaStats.reusedEntries >= 3, "Media and unchanged classes must be reused from donor");
+
+        Path universalPatchZip = tempDir.resolve("Mindustry-patch.zip");
+        JarPatcher.PatchStats univStats = JarPatcher.createPatch(v064Jar, vanillaJar, universalPatchZip, "v0.6.4");
+        assertTrue(univStats.reusedEntries >= 3, "Universal patch reuses untouched vanilla audio/sprites/manifest");
+
+        // Case A: Single-step Tier 1 delta (v0.6.3 -> v0.6.4)
+        Path assembledFrom063 = tempDir.resolve("assembled-from-063.jar");
+        JarPatcher.applyPatch(deltaZip, Collections.singletonList(v063Jar), assembledFrom063, null);
+        assertJarEntriesEqual(v064Entries, assembledFrom063);
+
+        // Case B: Skipped multi-version jump (v0.6.1 -> v0.6.4 using universal patch!)
+        Path assembledFrom061 = tempDir.resolve("assembled-from-061.jar");
+        JarPatcher.applyPatch(universalPatchZip, Collections.singletonList(v061Jar), assembledFrom061, null);
+        assertJarEntriesEqual(v064Entries, assembledFrom061);
+
+        // Case C: Brand-new Steam install or switching from vanilla 160.9 -> v0.6.4
+        Path assembledFromVanilla = tempDir.resolve("assembled-from-vanilla.jar");
+        JarPatcher.applyPatch(universalPatchZip, Collections.singletonList(vanillaJar), assembledFromVanilla, null);
+        assertJarEntriesEqual(v064Entries, assembledFromVanilla);
+
+        // Case D: Multi-donor assembly (modder fork JAR missing sprites + Steam vanilla JAR supplying sprites)
+        Path partialForkJar = tempDir.resolve("partial-fork.jar");
+        Map<String, byte[]> partialEntries = new LinkedHashMap<String, byte[]>(v061Entries);
+        partialEntries.remove("sprites/sprites.png");
+        writeTestJar(partialForkJar, partialEntries);
+        Path assembledMultiDonor = tempDir.resolve("assembled-multi-donor.jar");
+        JarPatcher.applyPatch(universalPatchZip, Arrays.asList(partialForkJar, vanillaJar), assembledMultiDonor, null);
+        assertJarEntriesEqual(v064Entries, assembledMultiDonor);
+
+        // Case E: Tampered/incompatible donor MUST fail cleanly and delete partial output
+        Path corruptDonor = tempDir.resolve("corrupt-donor.jar");
+        Map<String, byte[]> corruptEntries = new LinkedHashMap<String, byte[]>(vanillaEntries);
+        corruptEntries.put("sounds/shoot.ogg", "corrupted-audio".getBytes(StandardCharsets.UTF_8));
+        writeTestJar(corruptDonor, corruptEntries);
+        Path failedOut = tempDir.resolve("should-not-exist.jar");
+        assertThrows(java.io.IOException.class, () ->
+            JarPatcher.applyPatch(universalPatchZip, Collections.singletonList(corruptDonor), failedOut, null)
+        );
+        assertFalse(Files.exists(failedOut), "Failed patch assembly must clean up output file");
+    }
+
+    @Test
+    void testThreeTierPatchSelectionAndEndToEndHttpWaterfall(@TempDir Path tempDir) throws Exception{
+        Path vanillaJar = tempDir.resolve("steam").resolve("jre").resolve("desktop.jar");
+        Files.createDirectories(vanillaJar.getParent());
+        byte[] audioBytes = new byte[2048];
+        new Random(7).nextBytes(audioBytes);
+        Map<String, byte[]> baseEntries = new LinkedHashMap<String, byte[]>();
+        baseEntries.put("sounds/bg.ogg", audioBytes);
+        baseEntries.put("mindustry/App.class", "v160.9".getBytes(StandardCharsets.UTF_8));
+        baseEntries.put("version.properties", "number=8\nbuild=160.9\nmodifier=release\n".getBytes(StandardCharsets.UTF_8));
+        writeTestJar(vanillaJar, baseEntries);
+
+        Path v063Jar = tempDir.resolve("release-v063.jar");
+        Map<String, byte[]> v063Entries = new LinkedHashMap<String, byte[]>(baseEntries);
+        v063Entries.put("mindustry/App.class", "v0.6.3".getBytes(StandardCharsets.UTF_8));
+        v063Entries.put("version.properties", "number=8\nbuild=160.9\nmdtsVersion=v0.6.3\nmodifier=MindustryS\n".getBytes(StandardCharsets.UTF_8));
+        writeTestJar(v063Jar, v063Entries);
+
+        Path v064Jar = tempDir.resolve("release-v064.jar");
+        Map<String, byte[]> v064Entries = new LinkedHashMap<String, byte[]>(baseEntries);
+        v064Entries.put("mindustry/App.class", "v0.6.4".getBytes(StandardCharsets.UTF_8));
+        v064Entries.put("mindustry/NewFeature.class", "new-064".getBytes(StandardCharsets.UTF_8));
+        v064Entries.put("version.properties", "number=8\nbuild=160.9\nmdtsVersion=v0.6.4\nmodifier=MindustryS\n".getBytes(StandardCharsets.UTF_8));
+        writeTestJar(v064Jar, v064Entries);
+
+        Path deltaZip = tempDir.resolve("Mindustry-delta.zip");
+        Path patchZip = tempDir.resolve("Mindustry-patch.zip");
+        JarPatcher.createPatch(v064Jar, v063Jar, deltaZip, "v0.6.4");
+        JarPatcher.createPatch(v064Jar, vanillaJar, patchZip, "v0.6.4");
+
+        JarPatcher.PatchInfo patchInfo = new JarPatcher.PatchInfo("Mindustry-delta.zip", "v0.6.3", "Mindustry-patch.zip", "160.9");
+        String checksumsText = UpdateManager.sha256Hex(v064Jar) + "  Mindustry.jar\n"
+            + UpdateManager.sha256Hex(deltaZip) + "  Mindustry-delta.zip\n"
+            + UpdateManager.sha256Hex(patchZip) + "  Mindustry-patch.zip\n";
+
+        // Test candidate selection logic
+        Map<String, String> dummyAssets = new LinkedHashMap<String, String>();
+        dummyAssets.put("Mindustry.jar", "http://127.0.0.1/Mindustry.jar");
+        dummyAssets.put("Mindustry-delta.zip", "http://127.0.0.1/Mindustry-delta.zip");
+        dummyAssets.put("Mindustry-patch.zip", "http://127.0.0.1/Mindustry-patch.zip");
+        UpdateManager.ReleaseInfo dummyRel = new UpdateManager.ReleaseInfo("v0.6.4", dummyAssets);
+
+        Path dataTier1 = tempDir.resolve("data-tier1");
+        Files.createDirectories(dataTier1);
+        Files.copy(v063Jar, dataTier1.resolve("Mindustry.jar"));
+        LauncherConfig cfg1 = new LauncherConfig();
+        cfg1.mode = "standalone";
+        cfg1.installedTag = "v0.6.3";
+        assertEquals(Arrays.asList("Mindustry-delta.zip", "Mindustry-patch.zip"),
+            UpdateManager.selectPatchCandidateAssets(dummyRel, cfg1, dataTier1, Collections.singletonList(dataTier1.resolve("Mindustry.jar")), patchInfo));
+
+        // Skipped version (v0.6.1 -> v0.6.4) skips Tier 1 delta and selects Tier 2 universal patch directly
+        cfg1.installedTag = "v0.6.1";
+        assertEquals(Collections.singletonList("Mindustry-patch.zip"),
+            UpdateManager.selectPatchCandidateAssets(dummyRel, cfg1, dataTier1, Collections.singletonList(dataTier1.resolve("Mindustry.jar")), patchInfo));
+
+        // Zero donors -> skips patches completely (straight to Tier 3 full JAR)
+        assertTrue(UpdateManager.selectPatchCandidateAssets(dummyRel, cfg1, dataTier1, Collections.<Path>emptyList(), patchInfo).isEmpty());
+
+        // End-to-end HTTP test via local JDK HttpServer
+        final List<String> requestedPaths = Collections.synchronizedList(new ArrayList<String>());
+        com.sun.net.httpserver.HttpServer server = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+        try{
+            final Map<String, byte[]> files = new HashMap<String, byte[]>();
+            files.put("/Mindustry.jar", Files.readAllBytes(v064Jar));
+            files.put("/Mindustry-delta.zip", Files.readAllBytes(deltaZip));
+            files.put("/Mindustry-patch.zip", Files.readAllBytes(patchZip));
+            files.put("/patch-info.properties", patchInfo.format().getBytes(StandardCharsets.UTF_8));
+            files.put("/checksums.sha256", checksumsText.getBytes(StandardCharsets.UTF_8));
+
+            server.createContext("/", exchange -> {
+                String path = exchange.getRequestURI().getPath();
+                requestedPaths.add(path);
+                byte[] body = files.get(path);
+                if(body == null){
+                    exchange.sendResponseHeaders(404, -1);
+                }else{
+                    exchange.sendResponseHeaders(200, body.length);
+                    try(java.io.OutputStream os = exchange.getResponseBody()){
+                        os.write(body);
+                    }
+                }
+                exchange.close();
+            });
+            server.start();
+            int port = server.getAddress().getPort();
+            String baseUrl = "http://127.0.0.1:" + port;
+
+            Map<String, String> liveAssets = new LinkedHashMap<String, String>();
+            liveAssets.put("Mindustry.jar", baseUrl + "/Mindustry.jar");
+            liveAssets.put("Mindustry-delta.zip", baseUrl + "/Mindustry-delta.zip");
+            liveAssets.put("Mindustry-patch.zip", baseUrl + "/Mindustry-patch.zip");
+            liveAssets.put("patch-info.properties", baseUrl + "/patch-info.properties");
+            liveAssets.put("checksums.sha256", baseUrl + "/checksums.sha256");
+            UpdateManager.ReleaseInfo liveRel = new UpdateManager.ReleaseInfo("v0.6.4", liveAssets);
+
+            // 1. Tier 1 delta (v0.6.3 -> v0.6.4): full Mindustry.jar must NOT be downloaded
+            requestedPaths.clear();
+            cfg1.installedTag = "v0.6.3";
+            Path out1 = UpdateManager.resolveOrUpdateJar(cfg1, dataTier1, dataTier1.resolve("launcher.properties"), null, liveRel, null);
+            assertJarEntriesEqual(v064Entries, out1);
+            assertEquals("v0.6.4", cfg1.installedTag);
+            assertTrue(requestedPaths.contains("/Mindustry-delta.zip"));
+            assertFalse(requestedPaths.contains("/Mindustry.jar"), "Tier 1 delta must avoid downloading full Mindustry.jar");
+
+            // 2. Tier 2 fresh Steam install (donor = Steam vanilla jre/desktop.jar): full Mindustry.jar must NOT be downloaded
+            requestedPaths.clear();
+            Path dataSteamFresh = tempDir.resolve("data-steam-fresh");
+            LauncherConfig cfgSteam = new LauncherConfig();
+            cfgSteam.mode = "steam";
+            cfgSteam.steamDir = tempDir.resolve("steam").toString();
+            cfgSteam.installedTag = "";
+            Path out2 = UpdateManager.resolveOrUpdateJar(cfgSteam, dataSteamFresh, dataSteamFresh.resolve("launcher.properties"), null, liveRel, null);
+            assertJarEntriesEqual(v064Entries, out2);
+            assertEquals("v0.6.4", cfgSteam.installedTag);
+            assertTrue(requestedPaths.contains("/Mindustry-patch.zip"));
+            assertFalse(requestedPaths.contains("/Mindustry-delta.zip"));
+            assertFalse(requestedPaths.contains("/Mindustry.jar"), "Fresh Steam install should patch from Steam jre/desktop.jar");
+
+            // 3. Tier 3 fallback: fresh Standalone with zero local donors downloads full Mindustry.jar directly
+            requestedPaths.clear();
+            Path dataStandaloneFresh = tempDir.resolve("data-standalone-fresh");
+            LauncherConfig cfgFresh = new LauncherConfig();
+            cfgFresh.mode = "standalone";
+            cfgFresh.installedTag = "";
+            Path out3 = UpdateManager.resolveOrUpdateJar(cfgFresh, dataStandaloneFresh, dataStandaloneFresh.resolve("launcher.properties"), null, liveRel, null);
+            assertJarEntriesEqual(v064Entries, out3);
+            assertTrue(requestedPaths.contains("/Mindustry.jar"));
+            assertFalse(requestedPaths.contains("/Mindustry-patch.zip"), "With zero donors, should go straight to full Mindustry.jar");
+        }finally{
+            server.stop(0);
+        }
+    }
+
+    private static void writeTestJar(Path path, Map<String, byte[]> entries) throws Exception{
+        try(java.util.zip.ZipOutputStream zos = new java.util.zip.ZipOutputStream(Files.newOutputStream(path), StandardCharsets.UTF_8)){
+            for(Map.Entry<String, byte[]> e : entries.entrySet()){
+                zos.putNextEntry(new java.util.zip.ZipEntry(e.getKey()));
+                zos.write(e.getValue());
+                zos.closeEntry();
+            }
+        }
+    }
+
+    private static void assertJarEntriesEqual(Map<String, byte[]> expected, Path actualJar) throws Exception{
+        Map<String, byte[]> actual = new LinkedHashMap<String, byte[]>();
+        try(java.util.zip.ZipFile zf = new java.util.zip.ZipFile(actualJar.toFile(), StandardCharsets.UTF_8)){
+            Enumeration<? extends java.util.zip.ZipEntry> en = zf.entries();
+            while(en.hasMoreElements()){
+                java.util.zip.ZipEntry ze = en.nextElement();
+                if(ze.isDirectory()) continue;
+                java.io.ByteArrayOutputStream baos = new java.io.ByteArrayOutputStream();
+                byte[] buf = new byte[4096];
+                try(java.io.InputStream in = zf.getInputStream(ze)){
+                    int n;
+                    while((n = in.read(buf)) >= 0) baos.write(buf, 0, n);
+                }
+                actual.put(ze.getName(), baos.toByteArray());
+            }
+        }
+        assertEquals(expected.keySet(), actual.keySet(), "Assembled JAR entry set must match target exactly");
+        for(Map.Entry<String, byte[]> e : expected.entrySet()){
+            assertArrayEquals(e.getValue(), actual.get(e.getKey()), "Mismatch in entry " + e.getKey());
+        }
+    }
+
+    @Test
+    void testChainedMultiHopDeltaStackingAndSizeCapFallback(@TempDir Path tempDir) throws Exception{
+        byte[] sharedAudio = new byte[4096];
+        new Random(123).nextBytes(sharedAudio);
+
+        Map<String, byte[]> v063 = new LinkedHashMap<String, byte[]>();
+        v063.put("sounds/music.ogg", sharedAudio);
+        v063.put("mindustry/Core.class", "core-063".getBytes(StandardCharsets.UTF_8));
+        v063.put("mindustry/Legacy.class", "legacy-removed-in-065".getBytes(StandardCharsets.UTF_8));
+        v063.put("version.properties", "number=8\nbuild=160.9\nmdtsVersion=v0.6.3\nmodifier=MindustryS\n".getBytes(StandardCharsets.UTF_8));
+
+        Map<String, byte[]> v064 = new LinkedHashMap<String, byte[]>(v063);
+        v064.put("mindustry/Feat064.class", "added-in-064".getBytes(StandardCharsets.UTF_8));
+        v064.put("version.properties", "number=8\nbuild=160.9\nmdtsVersion=v0.6.4\nmodifier=MindustryS\n".getBytes(StandardCharsets.UTF_8));
+
+        Map<String, byte[]> v065 = new LinkedHashMap<String, byte[]>(v064);
+        v065.remove("mindustry/Legacy.class");
+        v065.put("mindustry/Feat065.class", "added-in-065".getBytes(StandardCharsets.UTF_8));
+        v065.put("version.properties", "number=8\nbuild=160.9\nmdtsVersion=v0.6.5\nmodifier=MindustryS\n".getBytes(StandardCharsets.UTF_8));
+
+        Map<String, byte[]> v066 = new LinkedHashMap<String, byte[]>(v065);
+        v066.put("mindustry/Core.class", "core-066".getBytes(StandardCharsets.UTF_8));
+        v066.put("mindustry/Feat066.class", "added-in-066".getBytes(StandardCharsets.UTF_8));
+        v066.put("version.properties", "number=8\nbuild=160.9\nmdtsVersion=v0.6.6\nmodifier=MindustryS\n".getBytes(StandardCharsets.UTF_8));
+
+        Path jar063 = tempDir.resolve("v063.jar");
+        Path jar064 = tempDir.resolve("v064.jar");
+        Path jar065 = tempDir.resolve("v065.jar");
+        Path jar066 = tempDir.resolve("v066.jar");
+        writeTestJar(jar063, v063);
+        writeTestJar(jar064, v064);
+        writeTestJar(jar065, v065);
+        writeTestJar(jar066, v066);
+
+        Path d064 = tempDir.resolve("delta-064.zip");
+        Path d065 = tempDir.resolve("delta-065.zip");
+        Path d066 = tempDir.resolve("delta-066.zip");
+        Path univ066 = tempDir.resolve("patch-066.zip");
+        JarPatcher.createPatch(jar064, jar063, d064, "v0.6.4");
+        JarPatcher.createPatch(jar065, jar064, d065, "v0.6.5");
+        JarPatcher.createPatch(jar066, jar065, d066, "v0.6.6");
+        JarPatcher.createPatch(jar066, jar063, univ066, "v0.6.6");
+
+        final List<String> requested = Collections.synchronizedList(new ArrayList<String>());
+        com.sun.net.httpserver.HttpServer server = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+        try{
+            final Map<String, byte[]> files = new HashMap<String, byte[]>();
+            files.put("/064/Mindustry-delta.zip", Files.readAllBytes(d064));
+            files.put("/064/patch-info.properties", new JarPatcher.PatchInfo("Mindustry-delta.zip", "v0.6.3", "", "160.9").format().getBytes(StandardCharsets.UTF_8));
+            files.put("/064/checksums.sha256", (UpdateManager.sha256Hex(d064) + "  Mindustry-delta.zip\n").getBytes(StandardCharsets.UTF_8));
+
+            files.put("/065/Mindustry-delta.zip", Files.readAllBytes(d065));
+            files.put("/065/patch-info.properties", new JarPatcher.PatchInfo("Mindustry-delta.zip", "v0.6.4", "", "160.9").format().getBytes(StandardCharsets.UTF_8));
+            files.put("/065/checksums.sha256", (UpdateManager.sha256Hex(d065) + "  Mindustry-delta.zip\n").getBytes(StandardCharsets.UTF_8));
+
+            files.put("/066/Mindustry.jar", Files.readAllBytes(jar066));
+            files.put("/066/Mindustry-delta.zip", Files.readAllBytes(d066));
+            files.put("/066/Mindustry-patch.zip", Files.readAllBytes(univ066));
+            files.put("/066/patch-info.properties", new JarPatcher.PatchInfo("Mindustry-delta.zip", "v0.6.5", "Mindustry-patch.zip", "160.9").format().getBytes(StandardCharsets.UTF_8));
+            files.put("/066/checksums.sha256", (
+                UpdateManager.sha256Hex(jar066) + "  Mindustry.jar\n"
+                + UpdateManager.sha256Hex(d066) + "  Mindustry-delta.zip\n"
+                + UpdateManager.sha256Hex(univ066) + "  Mindustry-patch.zip\n"
+            ).getBytes(StandardCharsets.UTF_8));
+
+            server.createContext("/", exchange -> {
+                String path = exchange.getRequestURI().getPath();
+                requested.add(path);
+                byte[] body = files.get(path);
+                if(body == null){
+                    exchange.sendResponseHeaders(404, -1);
+                }else{
+                    exchange.sendResponseHeaders(200, body.length);
+                    try(java.io.OutputStream os = exchange.getResponseBody()){
+                        os.write(body);
+                    }
+                }
+                exchange.close();
+            });
+            server.start();
+            String baseUrl = "http://127.0.0.1:" + server.getAddress().getPort();
+
+            Map<String, String> a066 = new LinkedHashMap<String, String>();
+            a066.put("Mindustry.jar", baseUrl + "/066/Mindustry.jar");
+            a066.put("Mindustry-delta.zip", baseUrl + "/066/Mindustry-delta.zip");
+            a066.put("Mindustry-patch.zip", baseUrl + "/066/Mindustry-patch.zip");
+            a066.put("patch-info.properties", baseUrl + "/066/patch-info.properties");
+            a066.put("checksums.sha256", baseUrl + "/066/checksums.sha256");
+            Map<String, Long> s066 = new LinkedHashMap<String, Long>();
+            s066.put("Mindustry-delta.zip", 1000L);
+            s066.put("Mindustry-patch.zip", 50000L); // larger than 3 chained deltas (3000L)
+
+            Map<String, String> a065 = new LinkedHashMap<String, String>();
+            a065.put("Mindustry.jar", baseUrl + "/066/Mindustry.jar");
+            a065.put("Mindustry-delta.zip", baseUrl + "/065/Mindustry-delta.zip");
+            a065.put("patch-info.properties", baseUrl + "/065/patch-info.properties");
+            a065.put("checksums.sha256", baseUrl + "/065/checksums.sha256");
+            Map<String, Long> s065 = Collections.singletonMap("Mindustry-delta.zip", 1000L);
+
+            Map<String, String> a064 = new LinkedHashMap<String, String>();
+            a064.put("Mindustry.jar", baseUrl + "/066/Mindustry.jar");
+            a064.put("Mindustry-delta.zip", baseUrl + "/064/Mindustry-delta.zip");
+            a064.put("patch-info.properties", baseUrl + "/064/patch-info.properties");
+            a064.put("checksums.sha256", baseUrl + "/064/checksums.sha256");
+            Map<String, Long> s064 = Collections.singletonMap("Mindustry-delta.zip", 1000L);
+
+            List<UpdateManager.ReleaseInfo> recent = Arrays.asList(
+                new UpdateManager.ReleaseInfo("v0.6.6", a066, s066),
+                new UpdateManager.ReleaseInfo("v0.6.5", a065, s065),
+                new UpdateManager.ReleaseInfo("v0.6.4", a064, s064)
+            );
+
+            // 1. 3-hop chained upgrade (v0.6.3 -> v0.6.4 -> v0.6.5 -> v0.6.6) in ONE pass!
+            Path dataChain = tempDir.resolve("data-chain");
+            Files.createDirectories(dataChain);
+            Files.copy(jar063, dataChain.resolve("Mindustry.jar"));
+            LauncherConfig cfg = new LauncherConfig();
+            cfg.mode = "standalone";
+            cfg.installedTag = "v0.6.3";
+
+            requested.clear();
+            Path assembled = UpdateManager.resolveOrUpdateJar(cfg, dataChain, dataChain.resolve("launcher.properties"), null, recent, null);
+            assertJarEntriesEqual(v066, assembled);
+            assertEquals("v0.6.6", cfg.installedTag);
+            assertTrue(requested.contains("/066/Mindustry-delta.zip"));
+            assertTrue(requested.contains("/065/Mindustry-delta.zip"));
+            assertTrue(requested.contains("/064/Mindustry-delta.zip"));
+            assertFalse(requested.contains("/066/Mindustry-patch.zip"), "3-hop chain smaller than universal patch must NOT download universal patch");
+            assertFalse(requested.contains("/066/Mindustry.jar"), "3-hop chain must NOT download full JAR");
+
+            // 2. Size cap guard: when sum of chained deltas >= universal patch size, jump directly to Tier 2 universal patch
+            Map<String, Long> s066SmallUniv = new LinkedHashMap<String, Long>();
+            s066SmallUniv.put("Mindustry-delta.zip", 1000L);
+            s066SmallUniv.put("Mindustry-patch.zip", 2500L); // smaller than 3x1000L = 3000L
+            List<UpdateManager.ReleaseInfo> recentSmallUniv = Arrays.asList(
+                new UpdateManager.ReleaseInfo("v0.6.6", a066, s066SmallUniv),
+                new UpdateManager.ReleaseInfo("v0.6.5", a065, s065),
+                new UpdateManager.ReleaseInfo("v0.6.4", a064, s064)
+            );
+            Path dataCap = tempDir.resolve("data-cap");
+            Files.createDirectories(dataCap);
+            Files.copy(jar063, dataCap.resolve("Mindustry.jar"));
+            LauncherConfig cfgCap = new LauncherConfig();
+            cfgCap.mode = "standalone";
+            cfgCap.installedTag = "v0.6.3";
+
+            requested.clear();
+            Path assembledCap = UpdateManager.resolveOrUpdateJar(cfgCap, dataCap, dataCap.resolve("launcher.properties"), null, recentSmallUniv, null);
+            assertJarEntriesEqual(v066, assembledCap);
+            assertTrue(requested.contains("/066/Mindustry-patch.zip"), "Must prefer universal patch when smaller than chained deltas");
+            assertFalse(requested.contains("/066/Mindustry-delta.zip"));
+            assertFalse(requested.contains("/066/Mindustry.jar"));
+        }finally{
+            server.stop(0);
+        }
+    }
 }

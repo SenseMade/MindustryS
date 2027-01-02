@@ -1176,12 +1176,16 @@ public final class LauncherFrame extends JFrame{
                     String ts = UpdateManager.formatJarTimestamp(gameJar);
                     updateProgress(LauncherI18n.trf("status.local.using", gameJar.getFileName() + (ts.isEmpty() ? "" : " (" + ts + ")")), 1, 1);
                 }else{
+                    List<UpdateManager.ReleaseInfo> recentReleases = null;
                     UpdateManager.ReleaseInfo sharedRelease = null;
                     String repo = config.githubRepo == null ? "" : config.githubRepo.trim();
                     if(!repo.isEmpty()){
                         try{
                             updateProgress(LauncherI18n.trf("status.check.checking", repo), -1, -1);
-                            sharedRelease = UpdateManager.fetchLatestReleaseForConfig(config);
+                            recentReleases = UpdateManager.fetchRecentReleasesForConfig(config);
+                            if(!recentReleases.isEmpty()){
+                                sharedRelease = recentReleases.get(0);
+                            }
                         }catch(IOException ignored){
                             // Offline or rate-limited; resolveOrUpdateJar will handle local fallback cleanly
                         }
@@ -1216,7 +1220,7 @@ public final class LauncherFrame extends JFrame{
                     }
                     skipSelfUpdateOnce = false;
 
-                    gameJar = UpdateManager.resolveOrUpdateJar(config, dataDir, configFile, launcherDir, sharedRelease, new UpdateManager.ProgressListener(){
+                    gameJar = UpdateManager.resolveOrUpdateJar(config, dataDir, configFile, launcherDir, recentReleases, new UpdateManager.ProgressListener(){
                         @Override
                         public void onProgress(String status, long bytesRead, long totalBytes){
                             updateProgress(status, bytesRead, totalBytes);

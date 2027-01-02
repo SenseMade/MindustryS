@@ -298,6 +298,8 @@ public abstract class ClientLauncher extends ApplicationCore implements Platform
                 EffectSizeProber.stepFrameSlice(EffectSizeProber.DEFAULT_SLICE_BUDGET_MS);
             }
 
+            ImeInputGuard.update(inBackground);
+
             asyncCore.begin();
 
             super.update();

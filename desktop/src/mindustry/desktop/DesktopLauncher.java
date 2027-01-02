@@ -745,6 +745,15 @@ public class DesktopLauncher extends ClientLauncher{
     @Override
     public void setup(){
         borderlessHelper.applyStartupHints();
+        ImeInputGuard.setNativeImeResetCallback(keepActive -> {
+            try{
+                SDL.SDL_StopTextInput();
+                if(keepActive){
+                    SDL.SDL_StartTextInput();
+                }
+            }catch(Throwable ignored){
+            }
+        });
         super.setup();
     }
 

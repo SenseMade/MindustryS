@@ -40,10 +40,16 @@ public final class UpdateManager{
     public static final class ReleaseInfo{
         private final String tagName;
         private final Map<String, String> assets;
+        private final Map<String, Long> assetSizes;
 
         public ReleaseInfo(String tagName, Map<String, String> assets){
+            this(tagName, assets, Collections.<String, Long>emptyMap());
+        }
+
+        public ReleaseInfo(String tagName, Map<String, String> assets, Map<String, Long> assetSizes){
             this.tagName = tagName;
             this.assets = assets;
+            this.assetSizes = assetSizes != null ? assetSizes : Collections.<String, Long>emptyMap();
         }
 
         public String tagName(){
@@ -52,6 +58,21 @@ public final class UpdateManager{
 
         public Map<String, String> assets(){
             return assets;
+        }
+
+        public long assetSize(String assetName){
+            Long v = assetSizes.get(assetName);
+            return v != null ? v.longValue() : -1L;
+        }
+    }
+
+    static final class DeltaHop{
+        final ReleaseInfo release;
+        final String deltaAsset;
+
+        DeltaHop(ReleaseInfo release, String deltaAsset){
+            this.release = release;
+            this.deltaAsset = deltaAsset;
         }
     }
 
@@ -159,15 +180,24 @@ public final class UpdateManager{
     }
 
     /**
-     * Fetches the latest GitHub release metadata once for {@code config.githubRepo} so callers can
-     * reuse a single API request across launcher self-update and game JAR update checks.
+     * Fetches the recent non-draft GitHub releases (newest-first, up to 10) in a single API call
+     * so callers can reuse them for launcher self-update, chained multi-hop delta patching, and game updates.
      */
-    public static ReleaseInfo fetchLatestReleaseForConfig(LauncherConfig config) throws IOException{
+    public static List<ReleaseInfo> fetchRecentReleasesForConfig(LauncherConfig config) throws IOException{
         String repo = (config == null || config.githubRepo == null) ? "" : config.githubRepo.trim();
         if(repo.isEmpty()){
             throw new IOException("GitHub repo not configured.");
         }
-        return fetchLatestRelease(repo);
+        return fetchRecentReleases(repo);
+    }
+
+    /**
+     * Fetches the latest GitHub release metadata once for {@code config.githubRepo} so callers can
+     * reuse a single API request across launcher self-update and game JAR update checks.
+     */
+    public static ReleaseInfo fetchLatestReleaseForConfig(LauncherConfig config) throws IOException{
+        List<ReleaseInfo> list = fetchRecentReleasesForConfig(config);
+        return list.isEmpty() ? new ReleaseInfo("", Collections.<String, String>emptyMap()) : list.get(0);
     }
 
     /**
@@ -337,7 +367,7 @@ public final class UpdateManager{
         Path launcherDir,
         ProgressListener listener
     ) throws IOException{
-        return resolveOrUpdateJar(config, dataDir, configFile, launcherDir, null, listener);
+        return resolveOrUpdateJar(config, dataDir, configFile, launcherDir, (List<ReleaseInfo>)null, listener);
     }
 
     public static Path resolveOrUpdateJar(
@@ -348,11 +378,23 @@ public final class UpdateManager{
         ReleaseInfo preFetchedRelease,
         ProgressListener listener
     ) throws IOException{
+        List<ReleaseInfo> preList = preFetchedRelease != null ? Collections.singletonList(preFetchedRelease) : null;
+        return resolveOrUpdateJar(config, dataDir, configFile, launcherDir, preList, listener);
+    }
+
+    public static Path resolveOrUpdateJar(
+        LauncherConfig config,
+        Path dataDir,
+        Path configFile,
+        Path launcherDir,
+        List<ReleaseInfo> preFetchedReleases,
+        ProgressListener listener
+    ) throws IOException{
         Files.createDirectories(dataDir);
         Path fallback = findLocalFallbackJar(config, dataDir, launcherDir);
 
         String repo = config.githubRepo == null ? "" : config.githubRepo.trim();
-        if(repo.isEmpty() && preFetchedRelease == null){
+        if(repo.isEmpty() && (preFetchedReleases == null || preFetchedReleases.isEmpty())){
             if(fallback != null){
                 notify(listener, LauncherI18n.trf("update.local.ready", fallback.getFileName()), 1, 1);
                 return fallback;
@@ -361,11 +403,14 @@ public final class UpdateManager{
         }
 
         try{
-            ReleaseInfo release = preFetchedRelease;
-            if(release == null){
+            List<ReleaseInfo> recentReleases = preFetchedReleases;
+            if(recentReleases == null || recentReleases.isEmpty()){
                 notify(listener, LauncherI18n.trf("status.check.checking", repo), -1, -1);
-                release = fetchLatestRelease(repo);
+                recentReleases = fetchRecentReleases(repo);
             }
+            ReleaseInfo release = recentReleases.isEmpty()
+                ? new ReleaseInfo("", Collections.<String, String>emptyMap())
+                : recentReleases.get(0);
             String desiredAsset = config.targetAssetName();
             String assetName = release.assets().containsKey(desiredAsset) ? desiredAsset
                 : (release.assets().containsKey("Mindustry.jar") ? "Mindustry.jar" : null);
@@ -388,14 +433,76 @@ public final class UpdateManager{
                 return cachedJar;
             }
 
+            String checksumUrl = release.assets().get("checksums.sha256");
+            String checksumsText = null;
+            if(checksumUrl != null){
+                try{
+                    checksumsText = fetchText(checksumUrl, null);
+                }catch(IOException ignored){
+                    checksumsText = null;
+                }
+            }
+
+            // Tier 1 (1-step or chained multi-hop deltas) & Tier 2 (universal multi-version / Steam-base patch)
+            if(checksumsText != null){
+                List<Path> donors = collectDonorJars(config, dataDir, launcherDir);
+                if(!donors.isEmpty()){
+                    Map<String, JarPatcher.PatchInfo> patchInfoCache = new HashMap<String, JarPatcher.PatchInfo>();
+                    JarPatcher.PatchInfo latestPatchInfo = getPatchInfoCached(release, patchInfoCache);
+                    boolean triedAnyPatch = false;
+
+                    // Tier 1: Single-step or multi-hop chained deltas (assembled in ONE pass via donor stacking)
+                    List<DeltaHop> deltaChain = resolveDeltaChain(recentReleases, config, dataDir, patchInfoCache);
+                    if(!deltaChain.isEmpty()){
+                        triedAnyPatch = true;
+                        Path patched = tryDownloadAndApplyDeltaChain(
+                            deltaChain, checksumsText, donors, dataDir, cachedJar, listener
+                        );
+                        if(patched != null){
+                            config.installedTag = release.tagName() == null ? "" : release.tagName();
+                            if(configFile != null){
+                                config.save(configFile);
+                            }
+                            notify(listener, LauncherI18n.trf("update.updated", config.installedTag), 1, 1);
+                            return patched;
+                        }
+                    }
+
+                    // Tier 2: Universal patch (against vanilla base — fresh Steam installs, large skips, or modder forks)
+                    String universalAsset = (latestPatchInfo != null && !latestPatchInfo.patchAsset.isEmpty())
+                        ? latestPatchInfo.patchAsset : JarPatcher.PATCH_ASSET_NAME;
+                    if(release.assets().containsKey(universalAsset)
+                        && extractExpectedSha256(checksumsText, universalAsset) != null){
+                        triedAnyPatch = true;
+                        Path patched = tryDownloadAndApplyPatch(
+                            release, universalAsset, checksumsText, donors, dataDir, cachedJar, listener
+                        );
+                        if(patched != null){
+                            config.installedTag = release.tagName() == null ? "" : release.tagName();
+                            if(configFile != null){
+                                config.save(configFile);
+                            }
+                            notify(listener, LauncherI18n.trf("update.updated", config.installedTag), 1, 1);
+                            return patched;
+                        }
+                    }
+
+                    if(triedAnyPatch){
+                        notify(listener, LauncherI18n.trf("update.patch.fallback", assetName), -1, -1);
+                    }
+                }
+            }
+
+            // Tier 3: Full JAR download fallback (SHA-256 verified)
             String downloadUrl = release.assets().get(assetName);
             Path partFile = dataDir.resolve(assetName + ".part");
             downloadFile(downloadUrl, partFile, LauncherI18n.trf("update.downloading", assetName, release.tagName()), listener);
 
-            String checksumUrl = release.assets().get("checksums.sha256");
             if(checksumUrl != null){
                 notify(listener, LauncherI18n.tr("update.verifying"), -1, -1);
-                String checksumsText = fetchText(checksumUrl, null);
+                if(checksumsText == null){
+                    checksumsText = fetchText(checksumUrl, null);
+                }
                 if(!verifySha256(partFile, checksumsText, assetName)){
                     Files.deleteIfExists(partFile);
                     throw new IOException("SHA-256 checksum mismatch for " + assetName);
@@ -415,6 +522,295 @@ public final class UpdateManager{
                 return fallback;
             }
             throw e;
+        }
+    }
+
+    private static JarPatcher.PatchInfo fetchPatchInfo(ReleaseInfo release){
+        if(release == null) return null;
+        String url = release.assets().get(JarPatcher.PATCH_INFO_ASSET_NAME);
+        if(url == null || url.trim().isEmpty()) return null;
+        try{
+            return JarPatcher.PatchInfo.parse(fetchText(url, null));
+        }catch(IOException ignored){
+            return null;
+        }
+    }
+
+    /**
+     * Collects local donor JARs (cached game JAR, adjacent JAR, and Steam's vanilla {@code jre/desktop.jar})
+     * whose untouched assets can be cryptographically verified and reused during delta/universal patching.
+     */
+    static List<Path> collectDonorJars(LauncherConfig config, Path dataDir, Path launcherDir){
+        LinkedHashSet<Path> donors = new LinkedHashSet<Path>();
+        if(config != null && dataDir != null){
+            addIfRegularJar(donors, config.cachedGameJar(dataDir));
+            addIfRegularJar(donors, dataDir.resolve("Mindustry.jar"));
+        }
+        if(launcherDir != null){
+            if(config != null){
+                addIfRegularJar(donors, launcherDir.resolve(config.targetAssetName()));
+            }
+            addIfRegularJar(donors, launcherDir.resolve("Mindustry.jar"));
+        }
+        if(config != null){
+            Path steamDir = SteamLocator.safePath(config.steamDir);
+            if(steamDir != null){
+                addIfRegularJar(donors, steamDir.resolve("jre").resolve("desktop.jar"));
+                addIfRegularJar(donors, steamDir.resolve("Mindustry.app").resolve("Contents").resolve("Resources").resolve("jre").resolve("desktop.jar"));
+            }
+        }
+        return new ArrayList<Path>(donors);
+    }
+
+    private static void addIfRegularJar(Set<Path> dest, Path candidate){
+        if(candidate != null && isGameJar(candidate)){
+            dest.add(candidate.toAbsolutePath().normalize());
+        }
+    }
+
+    /**
+     * Selects ordered patch asset candidates to attempt before falling back to a full JAR download:
+     * <ol>
+     *   <li>Tier 1 ({@code Mindustry-delta.zip}): single-step incremental patch when the user's installed
+     *       tag matches {@code delta.fromTag} and a cached JAR exists locally.</li>
+     *   <li>Tier 2 ({@code Mindustry-patch.zip}): universal overlay patch against the vanilla base build,
+     *       supporting skipped multi-version jumps, fresh Steam installs, and modder forks.</li>
+     * </ol>
+     */
+    static List<String> selectPatchCandidateAssets(
+        ReleaseInfo release,
+        LauncherConfig config,
+        Path dataDir,
+        List<Path> donors,
+        JarPatcher.PatchInfo patchInfo
+    ){
+        List<String> candidates = new ArrayList<String>();
+        if(release == null || donors == null || donors.isEmpty()){
+            return candidates;
+        }
+
+        String deltaAsset = (patchInfo != null && !patchInfo.deltaAsset.isEmpty())
+            ? patchInfo.deltaAsset : JarPatcher.DELTA_ASSET_NAME;
+        String deltaFromTag = patchInfo != null ? patchInfo.deltaFromTag : "";
+        String installedTag = (config != null && config.installedTag != null) ? config.installedTag.trim() : "";
+        boolean hasCachedGameJar = config != null && dataDir != null
+            && (Files.isRegularFile(config.cachedGameJar(dataDir)) || Files.isRegularFile(dataDir.resolve("Mindustry.jar")));
+
+        if(!deltaFromTag.isEmpty()
+            && deltaFromTag.equals(installedTag)
+            && hasCachedGameJar
+            && release.assets().containsKey(deltaAsset)){
+            candidates.add(deltaAsset);
+        }
+
+        String patchAsset = (patchInfo != null && !patchInfo.patchAsset.isEmpty())
+            ? patchInfo.patchAsset : JarPatcher.PATCH_ASSET_NAME;
+        if(release.assets().containsKey(patchAsset) && !candidates.contains(patchAsset)){
+            candidates.add(patchAsset);
+        }
+        return candidates;
+    }
+
+    private static final int MAX_DELTA_CHAIN_HOPS = 8;
+
+    private static JarPatcher.PatchInfo getPatchInfoCached(ReleaseInfo release, Map<String, JarPatcher.PatchInfo> cache){
+        if(release == null) return null;
+        String key = release.tagName() != null ? release.tagName() : "";
+        if(cache != null && cache.containsKey(key)){
+            return cache.get(key);
+        }
+        JarPatcher.PatchInfo info = fetchPatchInfo(release);
+        if(cache != null){
+            cache.put(key, info);
+        }
+        return info;
+    }
+
+    /**
+     * Walks backward from {@code recentReleases.get(0)} through each release's {@code patch-info.properties}
+     * ({@code delta.fromTag}) to build a multi-hop delta chain reaching {@code config.installedTag}.
+     * Returns newest-first hops, or an empty list if no valid chain reaches {@code installedTag} or if
+     * the combined chained delta download size is not smaller than the universal {@code Mindustry-patch.zip}.
+     */
+    static List<DeltaHop> resolveDeltaChain(
+        List<ReleaseInfo> recentReleases,
+        LauncherConfig config,
+        Path dataDir,
+        Map<String, JarPatcher.PatchInfo> patchInfoCache
+    ){
+        List<DeltaHop> empty = Collections.emptyList();
+        if(recentReleases == null || recentReleases.isEmpty() || config == null || dataDir == null){
+            return empty;
+        }
+        String installedTag = config.installedTag == null ? "" : config.installedTag.trim();
+        if(installedTag.isEmpty()) return empty;
+
+        boolean hasCachedGameJar = Files.isRegularFile(config.cachedGameJar(dataDir))
+            || Files.isRegularFile(dataDir.resolve("Mindustry.jar"));
+        if(!hasCachedGameJar) return empty;
+
+        ReleaseInfo latest = recentReleases.get(0);
+        if(installedTag.equals(latest.tagName())) return empty;
+
+        Map<String, ReleaseInfo> byTag = new HashMap<String, ReleaseInfo>();
+        for(ReleaseInfo r : recentReleases){
+            if(r != null && r.tagName() != null && !r.tagName().trim().isEmpty()){
+                byTag.put(r.tagName().trim(), r);
+            }
+        }
+
+        List<DeltaHop> chain = new ArrayList<DeltaHop>();
+        Set<String> visited = new HashSet<String>();
+        long totalDeltaBytes = 0L;
+        boolean allSizesKnown = true;
+
+        ReleaseInfo cur = latest;
+        for(int hop = 0; hop < MAX_DELTA_CHAIN_HOPS && cur != null; hop++){
+            String curTag = cur.tagName() == null ? "" : cur.tagName().trim();
+            if(curTag.isEmpty() || !visited.add(curTag)) return empty;
+
+            JarPatcher.PatchInfo info = getPatchInfoCached(cur, patchInfoCache);
+            if(info == null || info.deltaFromTag.isEmpty()) return empty;
+
+            String deltaAsset = !info.deltaAsset.isEmpty() ? info.deltaAsset : JarPatcher.DELTA_ASSET_NAME;
+            if(!cur.assets().containsKey(deltaAsset) || !cur.assets().containsKey("checksums.sha256")){
+                return empty;
+            }
+
+            long sz = cur.assetSize(deltaAsset);
+            if(sz > 0L){
+                totalDeltaBytes += sz;
+            }else{
+                allSizesKnown = false;
+            }
+            chain.add(new DeltaHop(cur, deltaAsset));
+
+            if(info.deltaFromTag.equals(installedTag)){
+                // If combined chained delta size is >= universal patch size, let Tier 2 universal patch win.
+                JarPatcher.PatchInfo latestInfo = getPatchInfoCached(latest, patchInfoCache);
+                String univAsset = (latestInfo != null && !latestInfo.patchAsset.isEmpty())
+                    ? latestInfo.patchAsset : JarPatcher.PATCH_ASSET_NAME;
+                long univSize = latest.assetSize(univAsset);
+                if(allSizesKnown && univSize > 0L && totalDeltaBytes >= univSize){
+                    return empty;
+                }
+                return chain;
+            }
+
+            cur = byTag.get(info.deltaFromTag);
+        }
+        return empty;
+    }
+
+    /**
+     * Downloads and SHA-256 verifies every hop in a newest-first delta chain, then stacks the intermediate
+     * delta ZIPs ahead of the local donor JARs so {@link JarPatcher#applyPatch} assembles the final target
+     * JAR in a single verified pass without writing intermediate 87 MB JARs.
+     */
+    private static Path tryDownloadAndApplyDeltaChain(
+        List<DeltaHop> chainNewestFirst,
+        String latestChecksumsText,
+        List<Path> baseDonors,
+        Path dataDir,
+        Path targetCachedJar,
+        final ProgressListener listener
+    ){
+        if(chainNewestFirst == null || chainNewestFirst.isEmpty()) return null;
+        List<Path> downloadedParts = new ArrayList<Path>(chainNewestFirst.size());
+        Path assembledPart = dataDir.resolve(targetCachedJar.getFileName().toString() + ".assembled.part");
+        try{
+            for(int i = 0; i < chainNewestFirst.size(); i++){
+                DeltaHop hop = chainNewestFirst.get(i);
+                String url = hop.release.assets().get(hop.deltaAsset);
+                if(url == null || url.trim().isEmpty()) return null;
+
+                String hopChecksums = (i == 0 && latestChecksumsText != null)
+                    ? latestChecksumsText
+                    : fetchReleaseChecksums(hop.release);
+                if(hopChecksums == null || extractExpectedSha256(hopChecksums, hop.deltaAsset) == null){
+                    return null;
+                }
+
+                String safeTag = hop.release.tagName().replaceAll("[^A-Za-z0-9._-]", "_");
+                Path part = dataDir.resolve("delta-" + safeTag + "-" + i + ".part");
+                downloadedParts.add(part);
+
+                downloadFile(
+                    url,
+                    part,
+                    LauncherI18n.trf("update.patch.downloading", hop.deltaAsset, hop.release.tagName()),
+                    listener
+                );
+                notify(listener, LauncherI18n.tr("update.verifying"), -1, -1);
+                if(!verifySha256(part, hopChecksums, hop.deltaAsset)){
+                    return null;
+                }
+            }
+
+            // Stack intermediate delta ZIPs newest-to-oldest ahead of cached/Steam donor JARs -> 1-pass assembly!
+            Path newestDelta = downloadedParts.get(0);
+            List<Path> stackedDonors = new ArrayList<Path>(downloadedParts.size() - 1 + baseDonors.size());
+            for(int i = 1; i < downloadedParts.size(); i++){
+                stackedDonors.add(downloadedParts.get(i));
+            }
+            stackedDonors.addAll(baseDonors);
+
+            JarPatcher.applyPatch(newestDelta, stackedDonors, assembledPart, new JarPatcher.ApplyProgressListener(){
+                @Override
+                public void onEntryProgress(int completedEntries, int totalEntries){
+                    UpdateManager.notify(listener, LauncherI18n.trf("update.patch.applying", completedEntries, totalEntries), completedEntries, totalEntries);
+                }
+            });
+            Files.move(assembledPart, targetCachedJar, StandardCopyOption.REPLACE_EXISTING);
+            return targetCachedJar;
+        }catch(IOException ignored){
+            return null;
+        }finally{
+            for(Path p : downloadedParts){
+                try{ Files.deleteIfExists(p); }catch(IOException ignored){}
+            }
+            try{ Files.deleteIfExists(assembledPart); }catch(IOException ignored){}
+        }
+    }
+
+    private static Path tryDownloadAndApplyPatch(
+        ReleaseInfo release,
+        String patchAssetName,
+        String checksumsText,
+        List<Path> donors,
+        Path dataDir,
+        Path targetCachedJar,
+        final ProgressListener listener
+    ){
+        String patchUrl = release.assets().get(patchAssetName);
+        if(patchUrl == null || patchUrl.trim().isEmpty()) return null;
+
+        Path patchPart = dataDir.resolve(patchAssetName + ".part");
+        Path assembledPart = dataDir.resolve(targetCachedJar.getFileName().toString() + ".assembled.part");
+        try{
+            downloadFile(
+                patchUrl,
+                patchPart,
+                LauncherI18n.trf("update.patch.downloading", patchAssetName, release.tagName()),
+                listener
+            );
+            notify(listener, LauncherI18n.tr("update.verifying"), -1, -1);
+            if(!verifySha256(patchPart, checksumsText, patchAssetName)){
+                return null;
+            }
+            JarPatcher.applyPatch(patchPart, donors, assembledPart, new JarPatcher.ApplyProgressListener(){
+                @Override
+                public void onEntryProgress(int completedEntries, int totalEntries){
+                    UpdateManager.notify(listener, LauncherI18n.trf("update.patch.applying", completedEntries, totalEntries), completedEntries, totalEntries);
+                }
+            });
+            Files.move(assembledPart, targetCachedJar, StandardCopyOption.REPLACE_EXISTING);
+            return targetCachedJar;
+        }catch(IOException ignored){
+            return null;
+        }finally{
+            try{ Files.deleteIfExists(patchPart); }catch(IOException ignored){}
+            try{ Files.deleteIfExists(assembledPart); }catch(IOException ignored){}
         }
     }
 
@@ -538,18 +934,24 @@ public final class UpdateManager{
         }
     }
 
-    private static ReleaseInfo fetchLatestRelease(String repo) throws IOException{
+    private static List<ReleaseInfo> fetchRecentReleases(String repo) throws IOException{
         try{
             String listJson = fetchText("https://api.github.com/repos/" + repo + "/releases?per_page=10", "application/vnd.github+json");
-            ReleaseInfo fromList = parseGithubReleasesListJson(listJson);
-            if(fromList != null && !fromList.tagName().isEmpty() && !fromList.assets().isEmpty()){
+            List<ReleaseInfo> fromList = parseGithubReleasesListAll(listJson);
+            if(!fromList.isEmpty()){
                 return fromList;
             }
         }catch(IOException ignored){
             // Fall through to /releases/latest
         }
         String json = fetchText("https://api.github.com/repos/" + repo + "/releases/latest", "application/vnd.github+json");
-        return parseGithubReleaseJson(json);
+        ReleaseInfo single = parseGithubReleaseJson(json);
+        return Collections.singletonList(single);
+    }
+
+    private static ReleaseInfo fetchLatestRelease(String repo) throws IOException{
+        List<ReleaseInfo> list = fetchRecentReleases(repo);
+        return list.isEmpty() ? new ReleaseInfo("", Collections.<String, String>emptyMap()) : list.get(0);
     }
 
     private static String fetchText(String url, String accept) throws IOException{
@@ -669,40 +1071,49 @@ public final class UpdateManager{
     }
 
     /**
-     * Parses a GitHub {@code /releases} JSON array and picks the newest non-draft release
-     * (including pre-releases) that contains a game JAR asset.
+     * Parses a GitHub {@code /releases} JSON array and returns all non-draft releases (newest-first)
+     * that contain a game JAR asset (or all non-draft releases if none have a game JAR yet).
      */
-    public static ReleaseInfo parseGithubReleasesListJson(String json){
+    public static List<ReleaseInfo> parseGithubReleasesListAll(String json){
         if(json == null || json.trim().isEmpty()){
-            return new ReleaseInfo("", Collections.<String, String>emptyMap());
+            return Collections.emptyList();
         }
         Object parsed = new JsonScanner(json).parseValue();
         if(parsed instanceof Map<?, ?>){
-            return parseReleaseObject((Map<?, ?>)parsed);
+            return Collections.singletonList(parseReleaseObject((Map<?, ?>)parsed));
         }
         if(!(parsed instanceof List<?>)){
-            return new ReleaseInfo("", Collections.<String, String>emptyMap());
+            return Collections.emptyList();
         }
-        ReleaseInfo firstNonDraft = null;
+        List<ReleaseInfo> withJar = new ArrayList<ReleaseInfo>();
+        List<ReleaseInfo> allNonDraft = new ArrayList<ReleaseInfo>();
         for(Object entry : (List<?>)parsed){
             if(!(entry instanceof Map<?, ?>)) continue;
             Map<?, ?> obj = (Map<?, ?>)entry;
             if(Boolean.TRUE.equals(obj.get("draft"))) continue;
             ReleaseInfo info = parseReleaseObject(obj);
-            if(firstNonDraft == null){
-                firstNonDraft = info;
-            }
+            allNonDraft.add(info);
             if(info.assets().containsKey("Mindustry.jar") || info.assets().containsKey("Mindustry-steam.jar")){
-                return info;
+                withJar.add(info);
             }
         }
-        return firstNonDraft != null ? firstNonDraft : new ReleaseInfo("", Collections.<String, String>emptyMap());
+        return !withJar.isEmpty() ? withJar : allNonDraft;
+    }
+
+    /**
+     * Parses a GitHub {@code /releases} JSON array and picks the newest non-draft release
+     * (including pre-releases) that contains a game JAR asset.
+     */
+    public static ReleaseInfo parseGithubReleasesListJson(String json){
+        List<ReleaseInfo> all = parseGithubReleasesListAll(json);
+        return all.isEmpty() ? new ReleaseInfo("", Collections.<String, String>emptyMap()) : all.get(0);
     }
 
     private static ReleaseInfo parseReleaseObject(Map<?, ?> root){
         Object tagObj = root.get("tag_name");
         String tag = tagObj instanceof String ? (String)tagObj : "";
         Map<String, String> assets = new LinkedHashMap<>();
+        Map<String, Long> assetSizes = new LinkedHashMap<>();
         Object assetsObj = root.get("assets");
         if(assetsObj instanceof List<?>){
             for(Object item : (List<?>)assetsObj){
@@ -711,12 +1122,20 @@ public final class UpdateManager{
                     Object nameObj = assetMap.get("name");
                     Object urlObj = assetMap.get("browser_download_url");
                     if(nameObj instanceof String && urlObj instanceof String){
-                        assets.put((String)nameObj, (String)urlObj);
+                        String name = (String)nameObj;
+                        assets.put(name, (String)urlObj);
+                        Object sizeObj = assetMap.get("size");
+                        if(sizeObj instanceof String){
+                            try{
+                                assetSizes.put(name, Long.parseLong(((String)sizeObj).trim()));
+                            }catch(NumberFormatException ignored){
+                            }
+                        }
                     }
                 }
             }
         }
-        return new ReleaseInfo(tag, assets);
+        return new ReleaseInfo(tag, assets, assetSizes);
     }
 
     private static final class JsonScanner{

@@ -63,7 +63,7 @@ public class ChatFragment extends Table{
             if(ForkQoL.isLeftSidebarActive()) return;
             boolean hasOtherFocus = (scene.getKeyboardFocus() != null && !chatfield.hasKeyboard()) && !(ui.minimapfrag.shown() && !(scene.getKeyboardFocus() instanceof TextField));
 
-            if(net.active() && input.keyTap(Binding.chat) && !hasOtherFocus && !lastFrameHadFocus && !ui.consolefrag.shown()){
+            if(net.active() && input.keyTap(Binding.chat) && !ImeInputGuard.isEnterBlockedByIme(chatfield) && !hasOtherFocus && !lastFrameHadFocus && !ui.consolefrag.shown()){
                 toggle();
             }
 
@@ -331,6 +331,7 @@ public class ChatFragment extends Table{
             ui.sidebarfrag.closeChatInput();
             return;
         }
+        ImeInputGuard.clearImeState(chatfield, false);
         scene.setKeyboardFocus(null);
         shown = false;
         clearChatInput();
@@ -360,6 +361,7 @@ public class ChatFragment extends Table{
     public void clearChatInput(){
         historyPos = 0;
         history.set(0, "");
+        ImeInputGuard.clearImeState(chatfield, false);
         chatfield.setText(mode.normalizedPrefix());
         updateCursor();
     }

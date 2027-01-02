@@ -251,6 +251,7 @@ public final class ConsolePanel{
 
     /** Submits current input text if non-empty and resets scroll to bottom. Returns {@code true} if the input was empty. */
     public boolean submitInput(){
+        ImeInputGuard.clearImeState(inputField, false);
         String cmd = inputField.getText();
         boolean empty = cmd == null || cmd.trim().isEmpty();
         inputField.setText("");
@@ -265,6 +266,7 @@ public final class ConsolePanel{
     }
 
     public void clearInput(){
+        ImeInputGuard.clearImeState(inputField, false);
         inputField.setText("");
         if(ui != null && ui.consolefrag != null){
             ui.consolefrag.resetHistoryNav();

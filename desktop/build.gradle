@@ -212,3 +212,90 @@ platforms.each{ platform ->
 
     }
 }
+
+// Generates universal (Mindustry-patch.zip) and optional incremental (Mindustry-delta.zip) patch archives
+// plus patch-info.properties for fast multi-version updates and downstream modder full forks.
+// Usage:
+//   ./gradlew :desktop:buildPatch -PmdtsVersion=v0.6.4 -PpatchBaseJar=... [-PdeltaBaseJar=... -PdeltaFromTag=v0.6.3]
+tasks.register('buildPatch'){
+    dependsOn dist, ':launcher:jar'
+    doLast{
+        def launcherJar = project(':launcher').tasks.named('jar').get().archiveFile.get().asFile
+        def targetJar = tasks.named('dist').get().archiveFile.get().asFile
+        def outDir = project.hasProperty('patchOutDir') ? file(project.property('patchOutDir')) : file('build/patch')
+        outDir.mkdirs()
+
+        def tag = project.hasProperty('mdtsVersion') ? project.property('mdtsVersion').toString().trim() : 'dev'
+        def baseBuild = project.hasProperty('baseBuild') ? project.property('baseBuild').toString().trim() : '160.9'
+
+        File patchBase = null
+        if(project.hasProperty('patchBaseJar') && !project.property('patchBaseJar').toString().trim().isEmpty()){
+            patchBase = file(project.property('patchBaseJar').toString().trim())
+        }else{
+            def autoCandidates = [
+                new File('C:/Program Files (x86)/Steam/steamapps/common/Mindustry/jre/desktop.jar'),
+                new File('C:/Program Files/Steam/steamapps/common/Mindustry/jre/desktop.jar'),
+                new File(System.getProperty('user.home'), '.local/share/Steam/steamapps/common/Mindustry/jre/desktop.jar'),
+                new File(System.getProperty('user.home'), 'Library/Application Support/Steam/steamapps/common/Mindustry/Mindustry.app/Contents/Resources/jre/desktop.jar')
+            ]
+            patchBase = autoCandidates.find{ it.isFile() }
+        }
+
+        def patchAssetName = ''
+        if(patchBase != null && patchBase.isFile()){
+            def outPatch = new File(outDir, 'Mindustry-patch.zip')
+            project.services.get(ExecOperations).exec{
+                commandLine(
+                    org.gradle.internal.jvm.Jvm.current().javaExecutable.absolutePath,
+                    '-cp', launcherJar.absolutePath,
+                    'mindustry.launcher.JarPatcher', 'create',
+                    '--target', targetJar.absolutePath,
+                    '--base', patchBase.absolutePath,
+                    '--out', outPatch.absolutePath,
+                    '--tag', tag
+                )
+            }
+            patchAssetName = 'Mindustry-patch.zip'
+        }else{
+            logger.lifecycle('buildPatch: No universal base JAR found (pass -PpatchBaseJar=<vanilla-desktop.jar>); skipping Mindustry-patch.zip.')
+        }
+
+        def deltaAssetName = ''
+        def deltaFromTag = project.hasProperty('deltaFromTag') ? project.property('deltaFromTag').toString().trim() : ''
+        if(project.hasProperty('deltaBaseJar') && !project.property('deltaBaseJar').toString().trim().isEmpty()){
+            def deltaBase = file(project.property('deltaBaseJar').toString().trim())
+            if(deltaBase.isFile()){
+                def outDelta = new File(outDir, 'Mindustry-delta.zip')
+                project.services.get(ExecOperations).exec{
+                    commandLine(
+                        org.gradle.internal.jvm.Jvm.current().javaExecutable.absolutePath,
+                        '-cp', launcherJar.absolutePath,
+                        'mindustry.launcher.JarPatcher', 'create',
+                        '--target', targetJar.absolutePath,
+                        '--base', deltaBase.absolutePath,
+                        '--out', outDelta.absolutePath,
+                        '--tag', tag
+                    )
+                }
+                deltaAssetName = 'Mindustry-delta.zip'
+            }
+        }
+
+        if(!patchAssetName.isEmpty() || !deltaAssetName.isEmpty()){
+            def infoFile = new File(outDir, 'patch-info.properties')
+            def infoCmd = [
+                org.gradle.internal.jvm.Jvm.current().javaExecutable.absolutePath,
+                '-cp', launcherJar.absolutePath,
+                'mindustry.launcher.JarPatcher', 'info',
+                '--out', infoFile.absolutePath,
+                '--base-build', baseBuild
+            ]
+            if(!patchAssetName.isEmpty()) infoCmd += ['--patch', patchAssetName]
+            if(!deltaAssetName.isEmpty()) infoCmd += ['--delta', deltaAssetName]
+            if(!deltaFromTag.isEmpty()) infoCmd += ['--delta-from', deltaFromTag]
+            project.services.get(ExecOperations).exec{
+                commandLine infoCmd
+            }
+        }
+    }
+}
