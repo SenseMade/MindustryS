@@ -18,12 +18,45 @@ public final class SteamHandoffManager{
     public static final String PROP_RESTORE_PENDING = "mindustry.multicore.restore.pending";
     public static final String PROP_AFFINITY = "mindustry.multicore.affinity";
     public static final String PROP_STEAM = "mindustry.steam";
+    public static final String PROP_STEAM_DIR = "mindustry.steam.dir";
 
     public static final String BACKUP_FILE_NAME = "mindustry-json-vanilla.bak";
     public static final String PENDING_FILE_NAME = "steam-handoff-pending.properties";
     public static final String MARKER_FILE_NAME = "steam-handoff-active.marker";
 
     private SteamHandoffManager(){
+    }
+
+    static boolean isAsciiOnly(String s){
+        if(s == null) return true;
+        for(int i = 0; i < s.length(); i++){
+            if(s.charAt(i) > 127) return false;
+        }
+        return true;
+    }
+
+    /**
+     * Returns an ASCII-safe directory for Packr ({@code Mindustry.exe}) Steam handoff files on Windows.
+     * Packr passes {@code Mindustry.json} strings via ANSI {@code JNI_CreateJavaVM}, so non-ASCII Windows
+     * usernames under {@code %LOCALAPPDATA%} can break classpath/property lookup unless staged in an ASCII path.
+     */
+    public static Path resolveHandoffDir(Path dataDir){
+        if(dataDir == null || !SteamLocator.isWindows()) return dataDir;
+        String norm = dataDir.toAbsolutePath().normalize().toString();
+        if(isAsciiOnly(norm)) return dataDir;
+
+        String pub = System.getenv("PUBLIC");
+        Path pubPath = SteamLocator.safePath(pub);
+        if(pubPath == null) pubPath = SteamLocator.safePath("C:\\Users\\Public");
+        if(pubPath != null && isAsciiOnly(pubPath.toAbsolutePath().normalize().toString())){
+            Path candidate = pubPath.resolve("MindustryS-Handoff");
+            try{
+                Files.createDirectories(candidate);
+                return candidate;
+            }catch(IOException ignored){
+            }
+        }
+        return dataDir;
     }
 
     public static final class HandoffSession{
@@ -94,9 +127,19 @@ public final class SteamHandoffManager{
 
     public static boolean recoverPendingHandoff(Path dataDir){
         if(dataDir == null) return false;
-        Path pendingFile = dataDir.resolve(PENDING_FILE_NAME);
-        Path backupFile = dataDir.resolve(BACKUP_FILE_NAME);
-        Path markerFile = dataDir.resolve(MARKER_FILE_NAME);
+        boolean recovered = recoverPendingHandoffInDir(dataDir);
+        Path handoffDir = resolveHandoffDir(dataDir);
+        if(handoffDir != null && !handoffDir.equals(dataDir)){
+            recovered |= recoverPendingHandoffInDir(handoffDir);
+        }
+        return recovered;
+    }
+
+    private static boolean recoverPendingHandoffInDir(Path dir){
+        if(dir == null) return false;
+        Path pendingFile = dir.resolve(PENDING_FILE_NAME);
+        Path backupFile = dir.resolve(BACKUP_FILE_NAME);
+        Path markerFile = dir.resolve(MARKER_FILE_NAME);
 
         boolean recovered = false;
         if(Files.isRegularFile(pendingFile)){
@@ -105,11 +148,11 @@ public final class SteamHandoffManager{
                 props.load(reader);
             }catch(IOException ignored){
             }
-            String targetPath = props.getProperty("targetPath", "").trim();
-            if(!targetPath.isEmpty() && Files.isRegularFile(backupFile)){
+            Path targetPath = SteamLocator.safePath(props.getProperty("targetPath", ""));
+            if(targetPath != null && Files.isRegularFile(backupFile)){
                 try{
                     byte[] original = Files.readAllBytes(backupFile);
-                    Files.write(Paths.get(targetPath), original);
+                    Files.write(targetPath, original);
                     Files.deleteIfExists(backupFile);
                     recovered = true;
                 }catch(IOException ignored){
@@ -156,7 +199,8 @@ public final class SteamHandoffManager{
             throw new IOException("Steam Mindustry.json is not writable: " + targetJson);
         }
 
-        Files.createDirectories(dataDir);
+        Path handoffDir = resolveHandoffDir(dataDir);
+        Files.createDirectories(handoffDir);
         Path savesDir = steamDir.resolve("saves");
         Files.createDirectories(savesDir);
 
@@ -166,9 +210,9 @@ public final class SteamHandoffManager{
             throw new IOException("Steam Mindustry.json appears to be in an unrecovered patched state with no backup. Verify game files in Steam to restore it.");
         }
 
-        Path backupFile = dataDir.resolve(BACKUP_FILE_NAME).toAbsolutePath().normalize();
-        Path pendingFile = dataDir.resolve(PENDING_FILE_NAME).toAbsolutePath().normalize();
-        Path markerFile = dataDir.resolve(MARKER_FILE_NAME).toAbsolutePath().normalize();
+        Path backupFile = handoffDir.resolve(BACKUP_FILE_NAME).toAbsolutePath().normalize();
+        Path pendingFile = handoffDir.resolve(PENDING_FILE_NAME).toAbsolutePath().normalize();
+        Path markerFile = handoffDir.resolve(MARKER_FILE_NAME).toAbsolutePath().normalize();
         Path errorLogFile = savesDir.resolve("hs_err_pid%p.log").toAbsolutePath().normalize();
 
         String patchedJson = buildPatchedMindustryJson(
@@ -251,6 +295,9 @@ public final class SteamHandoffManager{
         }
         if(affinityHexMask != null && !affinityHexMask.trim().isEmpty()){
             extraVmArgs.add("-D" + PROP_AFFINITY + "=" + affinityHexMask.trim());
+        }
+        if(targetJson != null && targetJson.getParent() != null){
+            extraVmArgs.add("-D" + PROP_STEAM_DIR + "=" + targetJson.getParent().toAbsolutePath().normalize().toString());
         }
         extraVmArgs.add("-D" + PROP_STEAM + "=true");
 

@@ -17,7 +17,9 @@ import mindustry.gen.*;
 import mindustry.type.*;
 import mindustry.ui.*;
 import mindustry.world.blocks.defense.turrets.*;
+import mindustry.world.blocks.distribution.*;
 import mindustry.world.blocks.logic.*;
+import mindustry.world.blocks.payloads.*;
 import mindustry.world.blocks.production.*;
 import mindustry.world.blocks.units.*;
 
@@ -37,6 +39,8 @@ public final class ForkOverlayRenderer{
     private static Team curPlayerTeam = Team.sharded;
     private static boolean curShowAllUnitBars;
     private static boolean curUseFog;
+    private static final Seq<mindustry.world.Block> cachedDriverBlocks = new Seq<>();
+    private static int cachedDriverBlockCount = -1;
 
     // Deferred status timer text queue to avoid atlas <-> font SpriteBatch texture flushes per unit
     private static String[] statusLabelText = new String[128];
@@ -204,6 +208,10 @@ public final class ForkOverlayRenderer{
             drawBuildingOverlays(playerTeam, showBuildProgress);
         }
 
+        if(ForkQoL.driverLines){
+            drawAlwaysOnDriverLines(playerTeam);
+        }
+
         if(ForkQoL.logicLinks){
             drawHoveredLogicLinks(playerTeam);
         }
@@ -245,6 +253,68 @@ public final class ForkOverlayRenderer{
                     for(int i = 0; i < builds.size; i++){
                         progressOverlayDrawer.get(builds.get(i));
                     }
+                }
+            }
+        }
+    }
+
+    private static void ensureDriverBlocksCached(){
+        if(Vars.content == null) return;
+        Seq<mindustry.world.Block> all = Vars.content.blocks();
+        if(all.size == cachedDriverBlockCount) return;
+        cachedDriverBlockCount = all.size;
+        cachedDriverBlocks.clear();
+        for(int i = 0; i < all.size; i++){
+            mindustry.world.Block b = all.get(i);
+            if(b instanceof MassDriver || b instanceof PayloadMassDriver){
+                cachedDriverBlocks.add(b);
+            }
+        }
+    }
+
+    private static void drawAlwaysOnDriverLines(Team playerTeam){
+        ensureDriverBlocksCached();
+        if(cachedDriverBlocks.isEmpty() || Vars.state == null || Vars.state.teams == null) return;
+
+        Building configured = (Vars.control != null && Vars.control.input != null && Vars.control.input.config.isShown())
+            ? Vars.control.input.config.getSelected()
+            : null;
+        float alpha = Mathf.clamp(0.72f * ForkQoL.rangeOpacity, 0.15f, 1f);
+
+        var present = Vars.state.teams.present;
+        for(int t = 0; t < present.size; t++){
+            var td = present.get(t);
+            if(td == null || td.buildings.isEmpty()) continue;
+
+            for(int bi = 0; bi < cachedDriverBlocks.size; bi++){
+                var drivers = td.getBuildings(cachedDriverBlocks.get(bi));
+                if(drivers == null || drivers.isEmpty()) continue;
+
+                for(int i = 0; i < drivers.size; i++){
+                    Building driver = drivers.get(i);
+                    if(driver == null || !driver.isValid()) continue;
+
+                    Building target = null;
+                    if(driver instanceof MassDriver.MassDriverBuild md){
+                        target = md.linkedBuilding();
+                    }else if(driver instanceof PayloadMassDriver.PayloadDriverBuild pmd){
+                        target = pmd.linkedBuilding();
+                    }
+                    if(target == null || !target.isValid()) continue;
+                    if(driver == configured || target == configured) continue;
+                    if(curUseFog && driver.inFogTo(playerTeam) && target.inFogTo(playerTeam)) continue;
+
+                    float minX = Math.min(driver.x, target.x) - 8f;
+                    float minY = Math.min(driver.y, target.y) - 8f;
+                    float maxX = Math.max(driver.x, target.x) + 8f;
+                    float maxY = Math.max(driver.y, target.y) + 8f;
+                    if(!Tmp.r1.overlaps(minX, minY, maxX - minX, maxY - minY)) continue;
+
+                    float padStart = driver.block.size * Vars.tilesize * 0.5f + 2f;
+                    float padEnd = target.block.size * Vars.tilesize * 0.5f + 2f;
+                    Color base = driver.team == playerTeam ? Pal.accent : driver.team.color;
+                    Color lineCol = Tmp.c2.set(base).a(alpha);
+                    Drawf.flowingDashLine(lineCol, driver.x, driver.y, target.x, target.y, padStart, padEnd, 5f, 5f, 14f, 3.4f);
                 }
             }
         }

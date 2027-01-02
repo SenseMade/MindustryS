@@ -15,6 +15,15 @@ public final class LocalTestLauncher{
     }
 
     public static void main(String[] args){
+        Path dataDir = LauncherConfig.localTestDataDir();
+        try{
+            runLocalLauncher(args, dataDir);
+        }catch(Throwable t){
+            MultiCoreLauncher.reportStartupFailure(dataDir, t);
+        }
+    }
+
+    private static void runLocalLauncher(String[] args, final Path dataDir){
         boolean forceConfig = false;
         String modeOverride = null;
         String jarOverride = null;
@@ -37,12 +46,12 @@ public final class LocalTestLauncher{
         System.setProperty("awt.useSystemAAFontSettings", "lcd");
         System.setProperty("swing.aatext", "true");
 
-        Path dataDir = LauncherConfig.localTestDataDir();
-        Path configFile = dataDir.resolve("launcher.properties");
+        final Path configFile = dataDir.resolve("launcher.properties");
         LauncherConfig earlyCfg = LauncherConfig.load(configFile);
-        Path earlySteam = (earlyCfg.steamDir != null && !earlyCfg.steamDir.trim().isEmpty())
-            ? Paths.get(earlyCfg.steamDir.trim())
-            : SteamLocator.detectSteamMindustryDir().orElse(null);
+        Path earlySteam = SteamLocator.safePath(earlyCfg.steamDir);
+        if(earlySteam == null){
+            earlySteam = SteamLocator.detectSteamMindustryDir().orElse(null);
+        }
         if(GameProcessLauncher.tryRelaunchOnModernJava(LocalTestLauncher.class, earlySteam, args)){
             return;
         }
@@ -53,7 +62,7 @@ public final class LocalTestLauncher{
         }
 
         SteamHandoffManager.recoverPendingHandoff(dataDir);
-        Path launcherDir = resolveLauncherDir();
+        final Path launcherDir = resolveLauncherDir();
 
         LauncherConfig config = earlyCfg;
         config.githubRepo = "";
@@ -65,12 +74,10 @@ public final class LocalTestLauncher{
         }
 
         boolean steamUpdated = false;
-        Path currentSteamPath = (config.steamDir != null && !config.steamDir.trim().isEmpty())
-            ? Paths.get(config.steamDir.trim()) : null;
+        Path currentSteamPath = SteamLocator.safePath(config.steamDir);
         if(!SteamLocator.hasSteamMindustryJson(currentSteamPath)){
             LauncherConfig mainConfig = LauncherConfig.load(LauncherConfig.defaultDataDir().resolve("launcher.properties"));
-            Path mainSteamPath = (mainConfig.steamDir != null && !mainConfig.steamDir.trim().isEmpty())
-                ? Paths.get(mainConfig.steamDir.trim()) : null;
+            Path mainSteamPath = SteamLocator.safePath(mainConfig.steamDir);
             if(SteamLocator.hasSteamMindustryJson(mainSteamPath)){
                 config.steamDir = mainSteamPath.toAbsolutePath().normalize().toString();
                 steamUpdated = true;
@@ -84,19 +91,16 @@ public final class LocalTestLauncher{
         }
 
         if(steamUpdated && modeOverride == null){
-            Path resolved = Paths.get(config.steamDir.trim());
+            Path resolved = SteamLocator.safePath(config.steamDir);
             if(SteamLocator.hasSteamMindustryJson(resolved)){
                 config.mode = "steam";
             }else if(config.firstRun){
                 config.mode = "standalone";
             }
-        }else if(config.firstRun && (config.steamDir == null || config.steamDir.trim().isEmpty()) && modeOverride == null){
+        }else if(config.firstRun && SteamLocator.safePath(config.steamDir) == null && modeOverride == null){
             config.mode = "standalone";
         }
 
-        if(config.firstRun){
-            PCoreAffinity.resolveMask(config, dataDir, null);
-        }
         if(config.firstRun || steamUpdated){
             try{
                 config.save(configFile);
@@ -110,12 +114,17 @@ public final class LocalTestLauncher{
 
         LauncherI18n.applyConfigLanguage(finalConfig.language);
         SwingUtilities.invokeLater(() -> {
-            LauncherFrame frame = new LauncherFrame(finalConfig, dataDir, configFile, launcherDir, finalShowSettings, true);
-            frame.setVisible(true);
-            if(!finalShowSettings){
-                frame.startAutoLaunchSequence();
-            }else{
-                frame.setStatus(LauncherI18n.tr("status.ready.local"));
+            try{
+                LauncherFrame frame = new LauncherFrame(finalConfig, dataDir, configFile, launcherDir, finalShowSettings, true);
+                frame.setVisible(true);
+                frame.startBackgroundPCoreProbe();
+                if(!finalShowSettings){
+                    frame.startAutoLaunchSequence();
+                }else{
+                    frame.setStatus(LauncherI18n.tr("status.ready.local"));
+                }
+            }catch(Throwable t){
+                MultiCoreLauncher.reportStartupFailure(dataDir, t);
             }
         });
     }

@@ -7973,4 +7973,167 @@ public class ForkQoLTests{
             proc, proc.x + 0.3f * Vars.tilesize, proc.y + 6.5f * Vars.tilesize, null),
             "LogicProcessor drag should snap near valid building along tight angle cone");
     }
+
+    @Test
+    void testSidebarKeyboardShortcutBehavesLikeEnterChat(){
+        mindustry.ui.sidebar.SidebarTools.resetAllForTests();
+        try{
+            mindustry.ui.sidebar.SidebarTools.register(
+                new mindustry.ui.sidebar.SidebarTool(mindustry.ui.sidebar.SidebarTools.ID_CHAT).title("Chat").order(10));
+            mindustry.ui.sidebar.SidebarTools.register(
+                new mindustry.ui.sidebar.SidebarTool(mindustry.ui.sidebar.SidebarTools.ID_ALERTS).title("Watcher").order(20));
+            mindustry.ui.sidebar.SidebarTools.register(
+                new mindustry.ui.sidebar.SidebarTool(mindustry.ui.sidebar.SidebarTools.ID_CONSOLE).title("Console").order(30));
+
+            LeftSidebarFragment sidebar = new LeftSidebarFragment();
+            assertFalse(sidebar.isExpanded());
+            assertFalse(sidebar.isKeyboardSessionOpen());
+
+            // 1. Triggering a sidebar slot from keyboard shortcut while collapsed opens in Enter-style keyboard session
+            assertTrue(sidebar.triggerSidebarToolSlot(1));
+            assertTrue(sidebar.isExpanded());
+            assertTrue(sidebar.isKeyboardSessionOpen(), "Keyboard shortcut must enter Enter-style keyboard session");
+            assertEquals(mindustry.ui.sidebar.SidebarTools.ID_ALERTS, sidebar.activeToolId());
+
+            // 2. Switching to another slot via keyboard shortcut preserves the keyboard session (does not auto-collapse)
+            assertTrue(sidebar.triggerSidebarToolSlot(0));
+            assertTrue(sidebar.isExpanded());
+            assertTrue(sidebar.isKeyboardSessionOpen(), "Switching slots via keyboard must preserve keyboard session");
+            assertEquals(mindustry.ui.sidebar.SidebarTools.ID_CHAT, sidebar.activeToolId());
+
+            // 3. Pressing the same slot shortcut again collapses the keyboard-opened sidebar cleanly
+            assertTrue(sidebar.triggerSidebarToolSlot(0));
+            assertFalse(sidebar.isExpanded(), "Pressing active slot shortcut again should collapse keyboard-opened sidebar");
+            assertFalse(sidebar.isKeyboardSessionOpen());
+
+            // 4. Console shortcut (F8 / toggleConsoleInput) while collapsed also enters keyboard session
+            sidebar.toggleConsoleInput();
+            assertTrue(sidebar.isExpanded());
+            assertTrue(sidebar.isKeyboardSessionOpen(), "Console shortcut while collapsed must enter Enter-style keyboard session");
+            assertEquals(mindustry.ui.sidebar.SidebarTools.ID_CONSOLE, sidebar.activeToolId());
+
+            // 5. Mouse-wheel stepping on the rail does not treat the session as keyboard-opened
+            assertTrue(sidebar.stepSidebarToolSlot(-1));
+            assertTrue(sidebar.isExpanded());
+            assertFalse(sidebar.isKeyboardSessionOpen(), "Rail mouse wheel stepping should clear keyboard session");
+            assertEquals(mindustry.ui.sidebar.SidebarTools.ID_ALERTS, sidebar.activeToolId());
+
+            sidebar.collapseSidebar();
+            assertFalse(sidebar.isExpanded());
+        }finally{
+            mindustry.ui.sidebar.SidebarTools.resetAllForTests();
+        }
+    }
+
+    @Test
+    void testDriverLinesToggleAndPerformancePresetTiers(){
+        boolean prevDriverLines = ForkQoL.driverLines;
+        boolean prevMulticore = mindustry.async.MultiCoreConfig.enabled;
+        boolean prevInstancing = mindustry.async.MultiCoreConfig.gpuInstancing;
+        int prevDedup = mindustry.async.MultiCoreConfig.effectDedupMode;
+        boolean prevZoomLod = ForkQoL.zoomLod;
+        int prevSimCap = ForkQoL.simTickCap;
+        int prevLightRes = ForkQoL.lightResolution;
+        int prevBloomRes = ForkQoL.bloomResolution;
+        int prevMinimap = ForkQoL.minimapQuality;
+        boolean prevBloom = Core.settings.getBool("bloom", true);
+        boolean prevLight = Core.settings.getBool("drawlight", true);
+        boolean prevWeather = Core.settings.getBool("showweather", true);
+        boolean prevAnimWater = Core.settings.getBool("animatedwater", true);
+
+        try{
+            // 1. Always-on driver lines toggle syncs with Core.settings & hasAnyWorldOverlay()
+            Core.settings.put("qol.driverlines", false);
+            ForkQoL.syncFromSettings();
+            assertFalse(ForkQoL.driverLines);
+            Core.settings.put("qol.driverlines", true);
+            ForkQoL.syncFromSettings();
+            assertTrue(ForkQoL.driverLines);
+            assertTrue(ForkQoL.hasAnyWorldOverlay());
+
+            // Verify MassDriverBuild.linkedBuilding() returns valid linked target and null when unlinked
+            Vars.world.resize(20, 20);
+            for(int x = 0; x < 20; x++){
+                for(int y = 0; y < 20; y++){
+                    Vars.world.tiles.set(x, y, new mindustry.world.Tile(x, y, mindustry.content.Blocks.stone, mindustry.content.Blocks.air, mindustry.content.Blocks.air));
+                }
+            }
+            Vars.world.tile(4, 4).setBlock(mindustry.content.Blocks.massDriver, Team.sharded);
+            Vars.world.tile(12, 4).setBlock(mindustry.content.Blocks.massDriver, Team.sharded);
+            var d1 = (mindustry.world.blocks.distribution.MassDriver.MassDriverBuild)Vars.world.build(4, 4);
+            var d2 = (mindustry.world.blocks.distribution.MassDriver.MassDriverBuild)Vars.world.build(12, 4);
+            assertNull(d1.linkedBuilding());
+            d1.link = d2.pos();
+            assertSame(d2, d1.linkedBuilding());
+
+            // 2. All 4 Performance Preset tiers apply cleanly and round-trip detectActivePerformancePreset()
+            for(ForkQoL.PerformancePreset preset : ForkQoL.PerformancePreset.all){
+                ForkQoL.applyPerformancePreset(preset);
+                assertEquals(preset, ForkQoL.detectActivePerformancePreset(), "Preset must detect cleanly right after apply: " + preset);
+                assertEquals(preset.lightResolution, ForkQoL.lightResolution);
+                assertEquals(preset.bloomResolution, ForkQoL.bloomResolution);
+                assertEquals(preset.effectDedupMode, mindustry.async.MultiCoreConfig.effectDedupMode);
+                assertEquals(preset.effectiveSimTickCap(), ForkQoL.simTickCap);
+                assertEquals(preset.minimapQuality, ForkQoL.minimapQuality);
+                assertEquals(preset.bloom, Core.settings.getBool("bloom", true));
+                assertEquals(preset.drawLight, Core.settings.getBool("drawlight", true));
+                assertEquals(preset.showWeather, Core.settings.getBool("showweather", true));
+                assertEquals(preset.animatedWater, Core.settings.getBool("animatedwater", true));
+            }
+
+            // 3. Ultra uses 60 TPS time-slicing and Quality restores Uncapped + full visuals
+            ForkQoL.applyPerformancePreset(ForkQoL.PerformancePreset.ultra);
+            assertEquals(SimTickPacer.MIN_CAP_TPS, ForkQoL.simTickCap);
+            assertFalse(Core.settings.getBool("bloom", true));
+            assertFalse(Core.settings.getBool("drawlight", true));
+
+            ForkQoL.applyPerformancePreset(ForkQoL.PerformancePreset.quality);
+            assertEquals(SimTickPacer.TPS_UNCAPPED, ForkQoL.simTickCap);
+            assertTrue(Core.settings.getBool("bloom", true));
+            assertTrue(Core.settings.getBool("drawlight", true));
+
+            // 4. Modifying a single knob switches detection to Custom (null)
+            ForkQoL.lightResolution = ForkQoL.LIGHT_RES_MEDIUM;
+            Core.settings.put("qol.lightresolution", ForkQoL.LIGHT_RES_MEDIUM);
+            assertNull(ForkQoL.detectActivePerformancePreset(), "Tweaking one knob must report Custom (null)");
+        }finally{
+            ForkQoL.driverLines = prevDriverLines;
+            Core.settings.put("qol.driverlines", prevDriverLines);
+            mindustry.async.MultiCoreConfig.enabled = prevMulticore;
+            Core.settings.put("multicore", prevMulticore);
+            mindustry.async.MultiCoreConfig.gpuInstancing = prevInstancing;
+            Core.settings.put("gpuinstancing", prevInstancing);
+            mindustry.async.MultiCoreConfig.setEffectDedupMode(prevDedup);
+            Core.settings.put("effectdedupmode", prevDedup);
+            ForkQoL.zoomLod = prevZoomLod;
+            Core.settings.put("qol.zoomlod", prevZoomLod);
+            ForkQoL.simTickCap = prevSimCap;
+            Core.settings.put("qol.simtickcap", prevSimCap <= 0 ? SimTickPacer.SLIDER_UNCAPPED_VALUE : prevSimCap);
+            ForkQoL.lightResolution = prevLightRes;
+            Core.settings.put("qol.lightresolution", prevLightRes);
+            ForkQoL.bloomResolution = prevBloomRes;
+            Core.settings.put("qol.bloomresolution", prevBloomRes);
+            ForkQoL.minimapQuality = prevMinimap;
+            Core.settings.put("qol.minimapquality", prevMinimap);
+            Core.settings.put("bloom", prevBloom);
+            Core.settings.put("drawlight", prevLight);
+            Core.settings.put("showweather", prevWeather);
+            Core.settings.put("animatedwater", prevAnimWater);
+        }
+    }
+
+    @Test
+    void testConsolePanelIncrementalAppendIndices(){
+        assertEquals(-1, mindustry.ui.sidebar.ConsolePanel.computeAppendStartIndex(0, 0, false));
+        // Initial population: 3 messages -> append indices 2, 1, 0 (oldest to newest)
+        assertEquals(2, mindustry.ui.sidebar.ConsolePanel.computeAppendStartIndex(3, 0, false));
+        // No new messages -> -1 (skip work)
+        assertEquals(-1, mindustry.ui.sidebar.ConsolePanel.computeAppendStartIndex(3, 3, false));
+        // 2 new profiler messages inserted at front (total 5, rendered 3) -> append only indices 1, 0
+        assertEquals(1, mindustry.ui.sidebar.ConsolePanel.computeAppendStartIndex(5, 3, false));
+        // After clear & 1 new message (total 1 < rendered 5) -> full rebuild starting at 0
+        assertEquals(0, mindustry.ui.sidebar.ConsolePanel.computeAppendStartIndex(1, 5, false));
+        // Explicit full rebuild -> start from oldest (total - 1)
+        assertEquals(4, mindustry.ui.sidebar.ConsolePanel.computeAppendStartIndex(5, 3, true));
+    }
 }

@@ -491,6 +491,32 @@ public class Vars implements Loadable{
         loadedFileLogger = true;
     }
 
+    /**
+     * Resolves the Steam Mindustry {@code saves/} directory using explicit handoff properties or the bundled
+     * {@code java.home} parent so Steam saves still load even if the OS launches with an unexpected CWD.
+     */
+    public static @Nullable Fi resolveSteamSavesDirectory(){
+        String explicitDir = System.getProperty("mindustry.steam.dir");
+        if(explicitDir != null && !explicitDir.trim().isEmpty()){
+            Fi dir = Core.files != null ? Core.files.absolute(explicitDir.trim()) : new Fi(explicitDir.trim());
+            if(dir.exists()) return dir.child("saves");
+        }
+        String restoreTarget = System.getProperty("mindustry.multicore.restore.target");
+        if(restoreTarget != null && !restoreTarget.trim().isEmpty()){
+            Fi parent = (Core.files != null ? Core.files.absolute(restoreTarget.trim()) : new Fi(restoreTarget.trim())).parent();
+            if(parent != null && parent.exists()) return parent.child("saves");
+        }
+        String javaHome = System.getProperty("java.home");
+        if(javaHome != null && !javaHome.trim().isEmpty()){
+            Fi jreDir = Core.files != null ? Core.files.absolute(javaHome.trim()) : new Fi(javaHome.trim());
+            Fi steamRoot = jreDir.parent();
+            if(steamRoot != null && (steamRoot.child("Mindustry.json").exists() || steamRoot.child("steam_api64.dll").exists() || steamRoot.child("libsteam_api.so").exists() || steamRoot.child("libsteam_api.dylib").exists())){
+                return steamRoot.child("saves");
+            }
+        }
+        return null;
+    }
+
     public static void loadSettings(){
         settings.setJson(JsonIO.json);
         settings.setAppName(appName);
@@ -500,7 +526,8 @@ public class Vars implements Loadable{
         if(customDataDir != null && !customDataDir.trim().isEmpty()){
             settings.setDataDirectory(Core.files.absolute(customDataDir));
         }else if(steam || (Version.isSteam && !noSteam)){
-            settings.setDataDirectory(Core.files.local("saves/"));
+            Fi steamSaves = resolveSteamSavesDirectory();
+            settings.setDataDirectory(steamSaves != null ? steamSaves : Core.files.local("saves/"));
         }
 
         //needed to make sure binding values are correct

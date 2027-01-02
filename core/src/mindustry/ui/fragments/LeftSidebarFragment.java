@@ -632,8 +632,8 @@ public class LeftSidebarFragment extends Table{
             })
             .onUpdate((vis, ctx) -> {
                 if(chatPanel != null){
-                    chatPanel.sync(expanded && openAnim > 0.05f && ctx.isActive());
                     chatPanel.updateAutoScrollState(expanded && openAnim > 0.9f && ctx.isActive());
+                    chatPanel.sync(expanded && openAnim > 0.05f && ctx.isActive());
                 }
             })
             .onFocusInput(
@@ -700,8 +700,8 @@ public class LeftSidebarFragment extends Table{
             })
             .onUpdate((vis, ctx) -> {
                 if(consolePanel != null){
-                    consolePanel.sync(vis);
                     consolePanel.updateAutoScrollState(expanded && openAnim > 0.9f && ctx.isActive());
+                    consolePanel.sync(vis);
                 }
             })
             .onFocusInput(
@@ -1518,8 +1518,10 @@ public class LeftSidebarFragment extends Table{
 
         updateDrawerHeaderForActiveTool();
 
-        pageHost.clearChildren();
-        pageHost.add(host.page).width(DRAWER_WIDTH).growY().top().left();
+        if(pageHost != null){
+            pageHost.clearChildren();
+            pageHost.add(host.page).width(DRAWER_WIDTH).growY().top().left();
+        }
 
         if(SidebarTools.ID_CHAT.equals(activeToolId) && chatPanel != null){
             chatPanel.clearUnreadAndFollow();
@@ -1884,6 +1886,10 @@ public class LeftSidebarFragment extends Table{
     }
 
     public boolean triggerSidebarToolSlot(int index){
+        return triggerSidebarToolSlot(index, true);
+    }
+
+    private boolean triggerSidebarToolSlot(int index, boolean fromKeyboard){
         if(index < 0) return false;
         int cursor = 0;
         Seq<SidebarTools.ToolRecord> recs = SidebarTools.allRecords();
@@ -1891,7 +1897,15 @@ public class LeftSidebarFragment extends Table{
             SidebarTools.ToolRecord rec = recs.get(i);
             if(!rec.tool.showInRail || !SidebarTools.isToolCurrentlyVisible(rec)) continue;
             if(cursor == index){
-                openedByEnter = false;
+                if(fromKeyboard){
+                    if(expanded && openedByEnter && !pinned && rec.tool.id.equals(activeToolId)){
+                        collapseSidebar();
+                        return true;
+                    }
+                    enterKeyboardSessionIfNeeded();
+                }else{
+                    openedByEnter = false;
+                }
                 openTool(rec.tool.id, false);
                 return true;
             }
@@ -1901,8 +1915,19 @@ public class LeftSidebarFragment extends Table{
             Seq<String> pinnedTags = ForkQoL.getSidebarSchematicTags();
             int tagIdx = index - cursor;
             if(tagIdx >= 0 && tagIdx < pinnedTags.size){
-                openedByEnter = false;
-                openSchematicTag(pinnedTags.get(tagIdx));
+                String tag = pinnedTags.get(tagIdx);
+                if(fromKeyboard){
+                    if(expanded && openedByEnter && !pinned
+                        && SidebarTools.ID_SCHEMATICS.equals(activeToolId)
+                        && tag.equals(schematicsPanel.activeTag())){
+                        collapseSidebar();
+                        return true;
+                    }
+                    enterKeyboardSessionIfNeeded();
+                }else{
+                    openedByEnter = false;
+                }
+                openSchematicTag(tag);
                 return true;
             }
         }
@@ -1933,7 +1958,7 @@ public class LeftSidebarFragment extends Table{
         if(curIdx < 0) curIdx = 0;
         int next = Mathf.clamp(curIdx + delta, 0, total - 1);
         if(next == curIdx) return false;
-        return triggerSidebarToolSlot(next);
+        return triggerSidebarToolSlot(next, false);
     }
 
     private boolean isActiveTabTypeable(){
@@ -1960,6 +1985,7 @@ public class LeftSidebarFragment extends Table{
             }else if(anySidebarFocus){
                 // Active tool's own input field (e.g. Schematics search or mod search box) handles Enter itself.
             }else if(expanded && isActiveTabTypeable()){
+                enterKeyboardSessionIfNeeded();
                 openTool(activeToolId, true);
             }else{
                 openTabByEnter(TabId.chat);
@@ -2420,10 +2446,34 @@ public class LeftSidebarFragment extends Table{
         }
     }
 
+    private void enterKeyboardSessionIfNeeded(){
+        boolean hoveringExpanded = expanded && Core.input != null && isPointOverSidebar(Core.input.mouseX(), Core.input.mouseY());
+        if(!expanded || openedByEnter || !hoveringExpanded){
+            openedByEnter = true;
+            enterSessionHovered = false;
+        }
+        if(tempInfoAutoActive){
+            tempInfoAutoActive = false;
+            pendingTempInfoRestoreToolId = null;
+        }
+    }
+
     private void openTabByEnter(TabId id){
         openedByEnter = true;
         enterSessionHovered = false;
+        if(tempInfoAutoActive){
+            tempInfoAutoActive = false;
+            pendingTempInfoRestoreToolId = null;
+        }
         openTab(id, true);
+    }
+
+    public boolean isExpanded(){
+        return expanded;
+    }
+
+    public boolean isKeyboardSessionOpen(){
+        return expanded && openedByEnter;
     }
 
     public void collapseSidebar(){
@@ -2481,11 +2531,8 @@ public class LeftSidebarFragment extends Table{
 
     public void toggleChatInput(){
         if(!isChatFocused()){
-            if(!expanded){
-                openTabByEnter(TabId.chat);
-            }else{
-                openTab(TabId.chat, true);
-            }
+            enterKeyboardSessionIfNeeded();
+            openTab(TabId.chat, true);
         }else if(chatPanel != null){
             TextField chatField = chatPanel.inputField();
             String text = chatField.getText();
@@ -2534,6 +2581,7 @@ public class LeftSidebarFragment extends Table{
 
     public void toggleConsoleInput(){
         if(!isConsoleFocused()){
+            enterKeyboardSessionIfNeeded();
             openTab(TabId.console, true);
         }else if(consolePanel != null){
             boolean empty = consolePanel.submitInput();

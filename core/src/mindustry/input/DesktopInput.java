@@ -526,6 +526,12 @@ public class DesktopInput extends InputHandler{
                     Core.settings.put("lasersopacity", 0);
                 }
             }
+
+            if(Core.input.keyTap(Binding.toggleDriverLines)){
+                boolean next = !ForkQoL.driverLines;
+                ForkQoL.driverLines = next;
+                Core.settings.put("qol.driverlines", next);
+            }
         }
 
         RangeViewerOverlay.updateFromInput();

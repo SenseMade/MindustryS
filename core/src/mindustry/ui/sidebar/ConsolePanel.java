@@ -4,6 +4,8 @@ import arc.*;
 import arc.func.*;
 import arc.graphics.*;
 import arc.graphics.g2d.*;
+import arc.input.*;
+import arc.scene.event.*;
 import arc.scene.ui.*;
 import arc.scene.ui.TextField.*;
 import arc.scene.ui.layout.*;
@@ -41,6 +43,9 @@ public final class ConsolePanel{
     private boolean lastTabVisible = false;
     private int consoleVersion = 1;
     private int lastRenderedVersion = -1;
+    private int renderedCount = 0;
+    private boolean showingPlaceholder = false;
+    private boolean forceRebuild = false;
 
     public ConsolePanel(Host host){
         this.host = host;
@@ -55,6 +60,26 @@ public final class ConsolePanel{
         scroll.setScrollingDisabled(true, false);
         scroll.setFadeScrollBars(true);
         host.guardScrollFocus(scroll);
+        scroll.addCaptureListener(new InputListener(){
+            @Override
+            public boolean scrolled(InputEvent event, float x, float y, float amountX, float amountY){
+                // Scrolling up immediately disengages auto-scroll and cancels any queued snap-to-bottom
+                // so rapid profiler output can never yank the viewport back down.
+                if(amountY < 0f){
+                    disengageAutoScroll();
+                }
+                return false;
+            }
+
+            @Override
+            public boolean touchDown(InputEvent event, float x, float y, int pointer, KeyCode button){
+                if(button == KeyCode.mouseLeft){
+                    scrollTaskSeq++;
+                    scrollPendingLayout = false;
+                }
+                return false;
+            }
+        });
 
         Table consoleJump = host.createScrollBottomOverlay(scroll, () -> !autoScroll, () -> pendingBelow, () -> {
             pendingBelow = 0;
@@ -91,6 +116,12 @@ public final class ConsolePanel{
     public TextField inputField(){ return inputField; }
     public boolean autoScroll(){ return autoScroll; }
     public int pendingBelow(){ return pendingBelow; }
+
+    private void disengageAutoScroll(){
+        autoScroll = false;
+        scrollPendingLayout = false;
+        scrollTaskSeq++;
+    }
 
     public void snapScrollBottom(){
         scrollTaskSeq++;
@@ -143,11 +174,13 @@ public final class ConsolePanel{
         lastRenderedVersion = consoleVersion;
 
         boolean follow = autoScroll;
-        float prevScrollY = scroll.getScrollY();
-
-        messagesList.clearChildren();
         Seq<String> msgs = ui.consolefrag.getMessages();
+
         if(msgs.isEmpty()){
+            messagesList.clearChildren();
+            renderedCount = 0;
+            showingPlaceholder = true;
+            forceRebuild = false;
             messagesList.add("[lightgray]" + Core.bundle.get("sidebar.console.ready", "JS Console ready. Type an expression below.") + "[]", Styles.smallLabel)
                 .wrap().width(SidebarTheme.DRAWER_WIDTH - 24f).left();
             if(!consoleTabVisible){
@@ -156,38 +189,59 @@ public final class ConsolePanel{
             return;
         }
 
-        for(int i = msgs.size - 1; i >= 0; i--){
+        boolean needsFullRebuild = forceRebuild || showingPlaceholder || msgs.size < renderedCount;
+        int startNewestIdx = computeAppendStartIndex(msgs.size, renderedCount, needsFullRebuild);
+        if(needsFullRebuild){
+            messagesList.clearChildren();
+            renderedCount = 0;
+            showingPlaceholder = false;
+            forceRebuild = false;
+        }
+
+        int appended = 0;
+        for(int i = startNewestIdx; i >= 0; i--){
             messagesList.add(msgs.get(i), Styles.smallLabel)
                 .wrap().width(SidebarTheme.DRAWER_WIDTH - 24f).left().padBottom(3f);
             messagesList.row();
+            appended++;
         }
+        renderedCount = msgs.size;
+
         if(follow){
             pendingBelow = 0;
-            if(consoleTabVisible){
-                scheduleScrollBottom();
-            }else{
-                snapScrollBottom();
+            if(appended > 0 || needsFullRebuild){
+                if(consoleTabVisible){
+                    scheduleScrollBottom();
+                }else{
+                    snapScrollBottom();
+                }
             }
-        }else{
+        }else if(needsFullRebuild){
             scrollTaskSeq++;
             scroll.layout();
-            scroll.setScrollY(prevScrollY);
             scroll.updateVisualScroll();
-            if(scroll.getHeight() <= 1f){
-                int seq = scrollTaskSeq;
-                Time.runTask(0f, () -> {
-                    if(seq != scrollTaskSeq) return;
-                    scroll.layout();
-                    scroll.setScrollY(prevScrollY);
-                    scroll.updateVisualScroll();
-                });
-            }
         }
+        // When !follow and we incrementally appended at the bottom, existing rows at top remain untouched
+        // so scrollY and visualScrollY keep the exact lines in view with zero jump and intact wheel momentum.
+    }
+
+    /**
+     * Computes the starting index in {@code ConsoleFragment}'s newest-first message list to append to the bottom
+     * of {@code messagesList} in chronological order (oldest -> newest). Returns {@code -1} when nothing to append.
+     */
+    public static int computeAppendStartIndex(int totalMessages, int alreadyRendered, boolean fullRebuild){
+        if(totalMessages <= 0) return -1;
+        if(fullRebuild || alreadyRendered <= 0 || totalMessages < alreadyRendered){
+            return totalMessages - 1;
+        }
+        int delta = totalMessages - alreadyRendered;
+        return delta > 0 ? delta - 1 : -1;
     }
 
     public void onConsoleChanged(){
         consoleVersion++;
         if(ui != null && ui.consolefrag != null && ui.consolefrag.getMessages().isEmpty()){
+            forceRebuild = true;
             pendingBelow = 0;
             autoScroll = true;
         }else if(!autoScroll){

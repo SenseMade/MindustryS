@@ -121,8 +121,9 @@ public final class GameProcessLauncher{
                 }
             }
             Process child = new ProcessBuilder(cmd).start();
-            // Brief crash-guard: if the child dies immediately with non-zero status, fall back to current JVM.
-            if(child.waitFor(250, TimeUnit.MILLISECONDS) && child.exitValue() != 0){
+            // Crash-guard: if the relaunched modern JVM dies quickly with non-zero exit status,
+            // fall back cleanly to the current JVM instead of leaving the user with no window.
+            if(child.waitFor(900, TimeUnit.MILLISECONDS) && child.exitValue() != 0){
                 return false;
             }
             return true;
@@ -186,23 +187,30 @@ public final class GameProcessLauncher{
         }
 
         String javaHome = System.getenv("JAVA_HOME");
-        if(javaHome != null && !javaHome.trim().isEmpty()){
-            candidates.add(Paths.get(javaHome, "bin", binName));
+        Path javaHomePath = SteamLocator.safePath(javaHome);
+        if(javaHomePath != null){
+            candidates.add(javaHomePath.resolve("bin").resolve(binName));
         }
 
         if(SteamLocator.isWindows()){
+            String localAppData = System.getenv("LOCALAPPDATA");
             String[] roots = {
                 System.getenv("ProgramFiles"),
-                "C:\\Program Files"
+                "C:\\Program Files",
+                System.getenv("ProgramFiles(x86)"),
+                "C:\\Program Files (x86)",
+                localAppData != null ? localAppData + "\\Programs" : null
             };
             String[] vendors = {
-                "Eclipse Adoptium", "Java", "Microsoft", "Zulu", "BellSoft", "Amazon Corretto"
+                "Eclipse Adoptium", "Java", "Microsoft", "Zulu", "BellSoft", "Amazon Corretto",
+                "Oracle", "OpenJDK", "Semeru", "SapMachine", "AdoptOpenJDK"
             };
             Set<Path> seenRoots = new LinkedHashSet<Path>();
             for(String r : roots){
-                if(r == null || r.trim().isEmpty()) continue;
+                Path rootPath = SteamLocator.safePath(r);
+                if(rootPath == null) continue;
                 for(String vendor : vendors){
-                    Path vendorDir = Paths.get(r, vendor);
+                    Path vendorDir = rootPath.resolve(vendor);
                     if(!seenRoots.add(vendorDir) || !Files.isDirectory(vendorDir)) continue;
                     try(DirectoryStream<Path> ds = Files.newDirectoryStream(vendorDir)){
                         for(Path sub : ds){

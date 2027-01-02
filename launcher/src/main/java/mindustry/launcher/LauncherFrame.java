@@ -111,6 +111,11 @@ public final class LauncherFrame extends JFrame{
     private final AtomicBoolean handoffCancelled = new AtomicBoolean(false);
     private volatile SteamHandoffManager.HandoffSession activeHandoff;
     private volatile boolean busy = false;
+    private volatile boolean skipSelfUpdateOnce = false;
+
+    public void setSkipSelfUpdateOnce(boolean skip){
+        this.skipSelfUpdateOnce = skip;
+    }
 
     public LauncherFrame(LauncherConfig config, Path dataDir, Path configFile, Path launcherDir, boolean showSettingsImmediately){
         this(config, dataDir, configFile, launcherDir, showSettingsImmediately, false);
@@ -907,7 +912,7 @@ public final class LauncherFrame extends JFrame{
 
     private void refreshPathHints(){
         String steamText = steamDirField.getText().trim();
-        Path steamPath = steamText.isEmpty() ? null : Paths.get(steamText);
+        Path steamPath = SteamLocator.safePath(steamText);
         boolean steamOk = SteamLocator.hasSteamMindustryJson(steamPath);
         if(steamOk){
             steamInfoLabel.setForeground(LauncherTheme.GREEN);
@@ -941,15 +946,15 @@ public final class LauncherFrame extends JFrame{
             }
         }else{
             if(!probeCfg.localJarPath.isEmpty()){
-                Path p = Paths.get(probeCfg.localJarPath);
-                if(Files.isRegularFile(p)){
+                Path p = SteamLocator.safePath(probeCfg.localJarPath);
+                if(p != null && Files.isRegularFile(p)){
                     localJarInfoLabel.setForeground(LauncherTheme.GREEN);
                     localJarInfoLabel.setText(LauncherI18n.trf("hint.jar.override", p.getFileName()));
                 }else{
                     localJarInfoLabel.setForeground(LauncherTheme.RED);
                     localJarInfoLabel.setText(LauncherI18n.tr("hint.jar.notfound"));
                 }
-            }else if(launcherDir != null && Files.isRegularFile(launcherDir.resolve("Mindustry.jar"))){
+            }else if(launcherDir != null && UpdateManager.isMindustrySJar(launcherDir.resolve("Mindustry.jar"))){
                 localJarInfoLabel.setForeground(LauncherTheme.MUTED);
                 localJarInfoLabel.setText(LauncherI18n.tr("hint.jar.adjacent"));
             }else{
@@ -987,10 +992,10 @@ public final class LauncherFrame extends JFrame{
             }
         }else{
             String tag = config.installedTag == null ? "" : config.installedTag.trim();
-            if(!probeCfg.localJarPath.isEmpty() && Files.isRegularFile(Paths.get(probeCfg.localJarPath))){
-                Path p = Paths.get(probeCfg.localJarPath);
-                buildPill.setValue(p.getFileName().toString(), LauncherTheme.GREEN, p.toAbsolutePath().toString());
-            }else if(launcherDir != null && Files.isRegularFile(launcherDir.resolve("Mindustry.jar"))){
+            Path localOverride = SteamLocator.safePath(probeCfg.localJarPath);
+            if(localOverride != null && Files.isRegularFile(localOverride)){
+                buildPill.setValue(localOverride.getFileName().toString(), LauncherTheme.GREEN, localOverride.toAbsolutePath().toString());
+            }else if(launcherDir != null && UpdateManager.isMindustrySJar(launcherDir.resolve("Mindustry.jar"))){
                 buildPill.setValue("Mindustry.jar", LauncherTheme.GREEN, launcherDir.resolve("Mindustry.jar").toAbsolutePath().toString());
             }else if(!tag.isEmpty()){
                 buildPill.setValue(tag, LauncherTheme.GREEN, LauncherI18n.trf("pill.build.installed.tip", tag));
@@ -1044,6 +1049,18 @@ public final class LauncherFrame extends JFrame{
         }
     }
 
+    public void startBackgroundPCoreProbe(){
+        if(!SteamLocator.isWindows() || !config.preferPCores) return;
+        String cpuKey = PCoreAffinity.currentCpuKey();
+        if(cpuKey.equals(config.cachedCpuId) && config.cachedPCoreMask != null) return;
+        Thread probe = new Thread(() -> {
+            PCoreAffinity.resolveMask(config, dataDir, configFile);
+            SwingUtilities.invokeLater(this::refreshAllStatus);
+        }, "Launcher-PCoreProbe");
+        probe.setDaemon(true);
+        probe.start();
+    }
+
     public void startBackgroundUpdateCheck(final boolean userInitiated){
         if(localTestMode || busy) return;
         String repo = config.githubRepo == null ? "" : config.githubRepo.trim();
@@ -1069,7 +1086,8 @@ public final class LauncherFrame extends JFrame{
         });
 
         Thread checker = new Thread(() -> {
-            UpdateManager.UpdateCheckResult res = UpdateManager.checkForUpdate(config, dataDir);
+            Path selfJar = skipSelfUpdateOnce ? null : MultiCoreLauncher.resolveSelfJar();
+            UpdateManager.UpdateCheckResult res = UpdateManager.checkForUpdate(config, dataDir, selfJar);
             SwingUtilities.invokeLater(() -> {
                 if(!busy){
                     checkUpdateBtn.setEnabled(true);
@@ -1140,6 +1158,35 @@ public final class LauncherFrame extends JFrame{
                     String ts = UpdateManager.formatJarTimestamp(gameJar);
                     updateProgress(LauncherI18n.trf("status.local.using", gameJar.getFileName() + (ts.isEmpty() ? "" : " (" + ts + ")")), 1, 1);
                 }else{
+                    if(!skipSelfUpdateOnce){
+                        Path selfJar = MultiCoreLauncher.resolveSelfJar();
+                        if(selfJar != null){
+                            UpdateManager.LauncherSelfUpdateInfo selfUpdate = UpdateManager.checkLauncherSelfUpdate(config, selfJar);
+                            if(selfUpdate != null){
+                                try{
+                                    Path stagedLauncher = UpdateManager.downloadVerifiedLauncherUpdate(selfUpdate, dataDir, new UpdateManager.ProgressListener(){
+                                        @Override
+                                        public void onProgress(String status, long bytesRead, long totalBytes){
+                                            updateProgress(status, bytesRead, totalBytes);
+                                        }
+                                    });
+                                    updateProgress(LauncherI18n.trf("update.launcher.restarting", selfUpdate.tagName()), 1, 1);
+                                    if(MultiCoreLauncher.launchSelfUpdateSwap(stagedLauncher, selfJar, selfUpdate.tagName(), launchAfter)){
+                                        SwingUtilities.invokeLater(() -> {
+                                            progressBar.stopAnimation();
+                                            dispose();
+                                            System.exit(0);
+                                        });
+                                        return;
+                                    }
+                                }catch(IOException ignored){
+                                    // Non-fatal: continue with game update/launch if launcher self-update cannot complete
+                                }
+                            }
+                        }
+                    }
+                    skipSelfUpdateOnce = false;
+
                     gameJar = UpdateManager.resolveOrUpdateJar(config, dataDir, configFile, launcherDir, new UpdateManager.ProgressListener(){
                         @Override
                         public void onProgress(String status, long bytesRead, long totalBytes){
@@ -1218,14 +1265,19 @@ public final class LauncherFrame extends JFrame{
             return;
         }
 
-        Path steamPath = Paths.get(steamDirText);
+        Path steamPath = SteamLocator.safePath(steamDirText);
+        if(steamPath == null){
+            SwingUtilities.invokeLater(() -> showNoSteamFallbackPrompt(LauncherI18n.tr("status.steam.notconfigured"), gameJar, mask));
+            return;
+        }
         String affinityForHandoff = (SteamLocator.isWindows() && config.preferPCores && mask != null) ? mask : "";
         handoffCancelled.set(false);
         SteamHandoffManager.HandoffSession session = null;
 
         try{
             updateProgress(LauncherI18n.tr("status.steam.preparing"), -1, -1);
-            Path runtimeJar = GameProcessLauncher.stageRuntimeJar(gameJar, dataDir);
+            Path handoffDir = SteamHandoffManager.resolveHandoffDir(dataDir);
+            Path runtimeJar = GameProcessLauncher.stageRuntimeJar(gameJar, handoffDir);
             session = SteamHandoffManager.prepareHandoff(steamPath, runtimeJar, dataDir, affinityForHandoff);
             activeHandoff = session;
 
@@ -1334,8 +1386,8 @@ public final class LauncherFrame extends JFrame{
 
         JPanel btns = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 0));
         btns.setOpaque(false);
-        ModernButton cancelBtn = new ModernButton(cancelText, ModernButton.Style.SECONDARY);
-        ModernButton okBtn = new ModernButton(confirmText, ModernButton.Style.PRIMARY);
+        ModernButton cancelBtn = new ModernButton(cancelText, ModernButton.Style.PRIMARY);
+        ModernButton okBtn = new ModernButton(confirmText, ModernButton.Style.SECONDARY);
         cancelBtn.addActionListener(e -> dialog.dispose());
         okBtn.addActionListener(e -> {
             accepted.set(true);
@@ -1408,9 +1460,9 @@ public final class LauncherFrame extends JFrame{
         chooser.setDialogTitle(dialogTitle);
         chooser.setFileSelectionMode(JFileChooser.DIRECTORIES_ONLY);
         String current = target.getText().trim();
-        if(!current.isEmpty()){
-            Path p = Paths.get(current);
-            if(Files.isDirectory(p)) chooser.setCurrentDirectory(p.toFile());
+        Path p = SteamLocator.safePath(current);
+        if(p != null && Files.isDirectory(p)){
+            chooser.setCurrentDirectory(p.toFile());
         }
         if(chooser.showOpenDialog(this) == JFileChooser.APPROVE_OPTION){
             target.setText(chooser.getSelectedFile().getAbsolutePath());
@@ -1421,8 +1473,9 @@ public final class LauncherFrame extends JFrame{
         FileDialog fd = new FileDialog(this, LauncherI18n.tr("settings.choose.jar"), FileDialog.LOAD);
         fd.setFilenameFilter((dir, name) -> name.toLowerCase().endsWith(".jar"));
         String current = target.getText().trim();
-        if(!current.isEmpty()){
-            Path p = Paths.get(current).getParent();
+        Path curPath = SteamLocator.safePath(current);
+        if(curPath != null){
+            Path p = curPath.getParent();
             if(p != null && Files.isDirectory(p)) fd.setDirectory(p.toAbsolutePath().toString());
         }else if(launcherDir != null && Files.isDirectory(launcherDir)){
             fd.setDirectory(launcherDir.toAbsolutePath().toString());

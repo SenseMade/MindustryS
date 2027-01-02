@@ -7,6 +7,7 @@ import arc.math.*;
 import arc.struct.*;
 import arc.util.*;
 import mindustry.*;
+import mindustry.async.*;
 import mindustry.content.*;
 import mindustry.entities.bullet.*;
 import mindustry.game.*;
@@ -39,6 +40,7 @@ public final class ForkQoL{
     public static float rangeOpacity = 0.80f;
     public static boolean enemyHoverInfo = true;
     public static boolean buildProgress = true;
+    public static boolean driverLines = false;
     public static boolean logicLinks = true;
     public static int logicVarMaxRows = 12;
     public static float logicVarFontScale = 1.0f;
@@ -96,6 +98,157 @@ public final class ForkQoL{
 
     public static int lightResolutionDivisor(){
         return lightResolution == LIGHT_RES_LOW ? 8 : (lightResolution == LIGHT_RES_MEDIUM ? 6 : 4);
+    }
+
+    public enum PerformancePreset{
+        quality(
+            true, true, true,
+            MultiCoreConfig.DEDUP_DYNAMIC,
+            SimTickPacer.SLIDER_UNCAPPED_VALUE,
+            LIGHT_RES_HIGH, BLOOM_RES_FULL,
+            true, true, true, true,
+            MINIMAP_DETAILED_SPRITES
+        ),
+        balanced(
+            true, true, true,
+            MultiCoreConfig.DEDUP_BALANCED,
+            SimTickPacer.SLIDER_UNCAPPED_VALUE,
+            LIGHT_RES_MEDIUM, BLOOM_RES_HALF,
+            true, true, true, true,
+            MINIMAP_DETAILED_SPRITES
+        ),
+        performance(
+            true, true, true,
+            MultiCoreConfig.DEDUP_AGGRESSIVE,
+            SimTickPacer.SLIDER_UNCAPPED_VALUE,
+            LIGHT_RES_LOW, BLOOM_RES_QUARTER,
+            true, true, false, true,
+            MINIMAP_BLOCK_COLORS
+        ),
+        ultra(
+            true, true, true,
+            MultiCoreConfig.DEDUP_AGGRESSIVE,
+            SimTickPacer.MIN_CAP_TPS,
+            LIGHT_RES_LOW, BLOOM_RES_QUARTER,
+            false, false, false, false,
+            MINIMAP_VANILLA
+        );
+
+        public static final PerformancePreset[] all = values();
+
+        public final boolean multicore;
+        public final boolean gpuInstancing;
+        public final boolean zoomLod;
+        public final int effectDedupMode;
+        public final int simTickCapSlider;
+        public final int lightResolution;
+        public final int bloomResolution;
+        public final boolean bloom;
+        public final boolean drawLight;
+        public final boolean showWeather;
+        public final boolean animatedWater;
+        public final int minimapQuality;
+
+        PerformancePreset(
+            boolean multicore,
+            boolean gpuInstancing,
+            boolean zoomLod,
+            int effectDedupMode,
+            int simTickCapSlider,
+            int lightResolution,
+            int bloomResolution,
+            boolean bloom,
+            boolean drawLight,
+            boolean showWeather,
+            boolean animatedWater,
+            int minimapQuality
+        ){
+            this.multicore = multicore;
+            this.gpuInstancing = gpuInstancing;
+            this.zoomLod = zoomLod;
+            this.effectDedupMode = effectDedupMode;
+            this.simTickCapSlider = simTickCapSlider;
+            this.lightResolution = lightResolution;
+            this.bloomResolution = bloomResolution;
+            this.bloom = bloom;
+            this.drawLight = drawLight;
+            this.showWeather = showWeather;
+            this.animatedWater = animatedWater;
+            this.minimapQuality = minimapQuality;
+        }
+
+        public int effectiveSimTickCap(){
+            return simTickCapSlider > SimTickPacer.MAX_CAP_TPS ? SimTickPacer.TPS_UNCAPPED : simTickCapSlider;
+        }
+
+        public String labelKey(){
+            return "@setting.qol.perfpreset." + name();
+        }
+
+        public String summaryKey(){
+            return "setting.qol.perfpreset." + name() + ".summary";
+        }
+    }
+
+    public static void applyPerformancePreset(PerformancePreset preset){
+        if(preset == null) return;
+        int prevMinimapQuality = minimapQuality;
+
+        MultiCoreConfig.enabled = preset.multicore;
+        MultiCoreConfig.gpuInstancing = preset.gpuInstancing;
+        MultiCoreConfig.setEffectDedupMode(preset.effectDedupMode);
+        zoomLod = preset.zoomLod;
+        simTickCap = preset.effectiveSimTickCap();
+        lightResolution = preset.lightResolution;
+        bloomResolution = preset.bloomResolution;
+        minimapQuality = preset.minimapQuality;
+
+        if(Core.settings != null){
+            Core.settings.put("multicore", preset.multicore);
+            Core.settings.put("gpuinstancing", preset.gpuInstancing);
+            Core.settings.put("qol.zoomlod", preset.zoomLod);
+            Core.settings.put("effectdedupmode", preset.effectDedupMode);
+            Core.settings.put("qol.simtickcap", preset.simTickCapSlider);
+            Core.settings.put("qol.lightresolution", preset.lightResolution);
+            Core.settings.put("qol.bloomresolution", preset.bloomResolution);
+            Core.settings.put("bloom", preset.bloom);
+            Core.settings.put("drawlight", preset.drawLight);
+            Core.settings.put("showweather", preset.showWeather);
+            Core.settings.put("animatedwater", preset.animatedWater);
+            Core.settings.put("qol.minimapquality", preset.minimapQuality);
+        }
+
+        if(!Vars.headless && Vars.renderer != null){
+            Vars.renderer.toggleBloom(preset.bloom);
+            if(prevMinimapQuality != minimapQuality && Vars.renderer.minimap != null){
+                Vars.renderer.minimap.rebuildForQualityChange();
+            }
+        }
+    }
+
+    public static @Nullable PerformancePreset detectActivePerformancePreset(){
+        boolean bloomOn = Core.settings == null || Core.settings.getBool("bloom", true);
+        boolean drawLightOn = Core.settings == null || Core.settings.getBool("drawlight", true);
+        boolean weatherOn = Core.settings == null || Core.settings.getBool("showweather", true);
+        boolean animWaterOn = Core.settings == null || Core.settings.getBool("animatedwater", true);
+
+        for(PerformancePreset p : PerformancePreset.all){
+            if(MultiCoreConfig.enabled == p.multicore
+                && MultiCoreConfig.gpuInstancing == p.gpuInstancing
+                && zoomLod == p.zoomLod
+                && MultiCoreConfig.effectDedupMode == p.effectDedupMode
+                && simTickCap == p.effectiveSimTickCap()
+                && lightResolution == p.lightResolution
+                && bloomResolution == p.bloomResolution
+                && bloomOn == p.bloom
+                && drawLightOn == p.drawLight
+                && weatherOn == p.showWeather
+                && animWaterOn == p.animatedWater
+                && minimapQuality == p.minimapQuality){
+                return p;
+            }
+        }
+        return null;
     }
     public static boolean showHiddenContent = false;
     public static boolean chatAutoTranslate = false;
@@ -384,7 +537,7 @@ public final class ForkQoL{
     }
 
     public static boolean hasAnyWorldOverlay(){
-        return unitBars || unitStatusTimers || turretRanges || enemyTurretRanges || buildProgress || logicLinks || RangeViewerOverlay.isActive();
+        return unitBars || unitStatusTimers || turretRanges || enemyTurretRanges || buildProgress || driverLines || logicLinks || RangeViewerOverlay.isActive();
     }
 
     public static boolean isLeftSidebarActive(){
@@ -569,6 +722,7 @@ public final class ForkQoL{
         RangeViewerOverlay.syncFromSettings();
         enemyHoverInfo = Core.settings.getBool("qol.enemyhoverinfo", true);
         buildProgress = Core.settings.getBool("qol.buildprogress", true);
+        driverLines = Core.settings.getBool("qol.driverlines", false);
         logicLinks = Core.settings.getBool("qol.logiclinks", true);
         logicVarMaxRows = Mathf.clamp(Core.settings.getInt("qol.logicvarmaxrows", 12), 0, 40);
         logicVarFontScale = Mathf.clamp(Core.settings.getInt("qol.logicvarfontpct", 100), 50, 150) / 100f;

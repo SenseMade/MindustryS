@@ -721,10 +721,54 @@ public class SettingsMenuDialog extends BaseDialog{
                 @Override
                 public void add(SettingsTable t){
                     ForkQoL.syncFromSettings();
+                    MultiCoreConfig.enabled = Core.settings.getBool("multicore", true);
+                    MultiCoreConfig.gpuInstancing = Core.settings.getBool("gpuinstancing", true);
+                    MultiCoreConfig.setEffectDedupMode(Core.settings.getInt("effectdedupmode", MultiCoreConfig.DEDUP_DYNAMIC));
                 }
             });
 
             addQoLSection(table, "@setting.qol.section.performance");
+            table.pref(new SettingsTable.Setting("qol.perfpreset"){
+                @Override
+                public void add(SettingsTable t){
+                    Table block = new Table();
+                    block.left();
+
+                    Table row = new Table();
+                    row.left();
+                    row.add(title, Styles.outlineLabel).left().padRight(12f);
+
+                    Table btns = new Table();
+                    btns.left();
+                    for(ForkQoL.PerformancePreset preset : ForkQoL.PerformancePreset.all){
+                        TextButton btn = btns.button(preset.labelKey(), Styles.togglet, () -> {
+                            ForkQoL.applyPerformancePreset(preset);
+                            Core.app.post(() -> {
+                                t.rebuild();
+                                graphics.rebuild();
+                            });
+                        }).height(36f).minWidth(84f).padRight(4f).get();
+                        btn.marginLeft(10f).marginRight(10f);
+                        btn.getLabel().setWrap(false);
+                        btn.getLabel().setFontScale(0.88f);
+                        btn.update(() -> btn.setChecked(ForkQoL.detectActivePerformancePreset() == preset));
+                    }
+                    row.add(btns).left();
+                    block.add(row).left().row();
+
+                    Label summary = block.label(() -> {
+                        ForkQoL.PerformancePreset active = ForkQoL.detectActivePerformancePreset();
+                        if(active == null){
+                            return "[lightgray]" + Core.bundle.get("setting.qol.perfpreset.custom.summary", "Custom — modified individual performance or graphics settings.") + "[]";
+                        }
+                        return "[lightgray]" + Core.bundle.get(active.summaryKey(), "") + "[]";
+                    }).style(Styles.outlineLabel).left().wrap().width(Math.min(500f, Core.graphics.getWidth() / 1.2f / Scl.scl(1f))).padTop(4f).get();
+                    summary.setFontScale(0.84f);
+
+                    addDesc(t.add(block).minWidth(Math.min(500f, Core.graphics.getWidth() / 1.2f / Scl.scl(1f))).left().padTop(7f).padBottom(4f).get());
+                    t.row();
+                }
+            });
             table.checkPref("multicore", true, b -> MultiCoreConfig.enabled = b);
             table.checkPref("gpuinstancing", true, b -> MultiCoreConfig.gpuInstancing = b);
             table.checkPref("qol.zoomlod", true, b -> ForkQoL.zoomLod = b);
@@ -795,6 +839,7 @@ public class SettingsMenuDialog extends BaseDialog{
             table.checkPref("qol.placeitemranges", true, b -> ForkQoL.placeItemRanges = b);
             table.checkPref("qol.enemyhoverinfo", true, b -> ForkQoL.enemyHoverInfo = b);
             table.checkPref("qol.buildprogress", true, b -> ForkQoL.buildProgress = b);
+            table.checkPref("qol.driverlines", false, b -> ForkQoL.driverLines = b);
 
             addQoLSection(table, "@setting.qol.section.combatlogic");
             table.checkPref("qol.logiclinks", true, b -> ForkQoL.logicLinks = b);

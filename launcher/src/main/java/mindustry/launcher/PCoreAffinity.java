@@ -50,7 +50,7 @@ public final class PCoreAffinity{
             Files.copy(in, script, StandardCopyOption.REPLACE_EXISTING);
 
             Process proc = new ProcessBuilder(
-                "powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script.toAbsolutePath().toString()
+                "powershell", "-NoProfile", "-WindowStyle", "Hidden", "-ExecutionPolicy", "Bypass", "-File", script.toAbsolutePath().toString()
             ).redirectErrorStream(true).start();
 
             if(!proc.waitFor(8, TimeUnit.SECONDS)){

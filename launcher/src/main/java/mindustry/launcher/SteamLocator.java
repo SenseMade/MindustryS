@@ -24,6 +24,24 @@ public final class SteamLocator{
         return System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("mac");
     }
 
+    /**
+     * Parses a filesystem path safely, stripping stray surrounding quotes and returning {@code null}
+     * instead of throwing {@link InvalidPathException} on malformed registry/VDF/user input.
+     */
+    public static Path safePath(String raw){
+        if(raw == null) return null;
+        String trimmed = raw.trim();
+        if(trimmed.length() >= 2 && ((trimmed.startsWith("\"") && trimmed.endsWith("\"")) || (trimmed.startsWith("'") && trimmed.endsWith("'")))){
+            trimmed = trimmed.substring(1, trimmed.length() - 1).trim();
+        }
+        if(trimmed.isEmpty()) return null;
+        try{
+            return Paths.get(trimmed);
+        }catch(InvalidPathException e){
+            return null;
+        }
+    }
+
     public static boolean hasSteamMindustryJson(Path dir){
         return dir != null && Files.isRegularFile(dir.resolve("Mindustry.json"));
     }
@@ -46,7 +64,8 @@ public final class SteamLocator{
                 try{
                     String content = new String(Files.readAllBytes(vdf), StandardCharsets.UTF_8);
                     for(String lib : parseLibraryFoldersVdf(content)){
-                        libraryRoots.add(Paths.get(lib));
+                        Path libPath = safePath(lib);
+                        if(libPath != null) libraryRoots.add(libPath);
                     }
                 }catch(IOException ignored){
                 }
@@ -75,17 +94,18 @@ public final class SteamLocator{
         String home = System.getProperty("user.home", ".");
 
         if(isWindows()){
-            String regPath = queryWindowsRegValue("HKCU\\Software\\Valve\\Steam", "SteamPath");
-            if(regPath != null && !regPath.trim().isEmpty()){
-                candidates.add(Paths.get(regPath));
+            Path regPath = safePath(queryWindowsRegValue("HKCU\\Software\\Valve\\Steam", "SteamPath"));
+            if(regPath != null){
+                candidates.add(regPath);
             }
-            String regInstall = queryWindowsRegValue("HKLM\\SOFTWARE\\WOW6432Node\\Valve\\Steam", "InstallPath");
-            if(regInstall != null && !regInstall.trim().isEmpty()){
-                candidates.add(Paths.get(regInstall));
+            Path regInstall = safePath(queryWindowsRegValue("HKLM\\SOFTWARE\\WOW6432Node\\Valve\\Steam", "InstallPath"));
+            if(regInstall != null){
+                candidates.add(regInstall);
             }
             String pf86 = System.getenv("ProgramFiles(x86)");
             if(pf86 != null && !pf86.trim().isEmpty()){
-                candidates.add(Paths.get(pf86, "Steam"));
+                Path pf86Steam = safePath(pf86);
+                if(pf86Steam != null) candidates.add(pf86Steam.resolve("Steam"));
             }
             String[] drives = {"C:", "D:", "E:", "F:", "G:", "H:"};
             for(String d : drives){

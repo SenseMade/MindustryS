@@ -14,8 +14,25 @@ import java.util.jar.*;
  * using pure JDK 8 {@link HttpURLConnection} and SHA-256 verification.
  */
 public final class UpdateManager{
+    public static final String LAUNCHER_ASSET_NAME = "MindustryS-Launcher.jar";
     private static final String USER_AGENT = "Mindustry-MultiCore-Launcher/1.0";
     private static final int MAX_REDIRECTS = 5;
+
+    public static final class LauncherSelfUpdateInfo{
+        private final String tagName;
+        private final String downloadUrl;
+        private final String expectedSha256;
+
+        public LauncherSelfUpdateInfo(String tagName, String downloadUrl, String expectedSha256){
+            this.tagName = tagName == null ? "" : tagName;
+            this.downloadUrl = downloadUrl == null ? "" : downloadUrl;
+            this.expectedSha256 = expectedSha256 == null ? "" : expectedSha256;
+        }
+
+        public String tagName(){ return tagName; }
+        public String downloadUrl(){ return downloadUrl; }
+        public String expectedSha256(){ return expectedSha256; }
+    }
 
     private UpdateManager(){
     }
@@ -95,17 +112,121 @@ public final class UpdateManager{
      * Performs a lightweight read-only check against GitHub Releases without downloading the JAR.
      */
     public static UpdateCheckResult checkForUpdate(LauncherConfig config, Path dataDir){
+        return checkForUpdate(config, dataDir, null);
+    }
+
+    /**
+     * Performs a lightweight read-only check against GitHub Releases without downloading JARs.
+     * Also checks whether {@code MindustryS-Launcher.jar} has a newer SHA-256 in {@code checksums.sha256}
+     * when {@code selfJar} is provided.
+     */
+    public static UpdateCheckResult checkForUpdate(LauncherConfig config, Path dataDir, Path selfJar){
         String repo = (config == null || config.githubRepo == null) ? "" : config.githubRepo.trim();
         if(repo.isEmpty()){
             return new UpdateCheckResult(UpdateCheckResult.State.NO_REPO, "", "", LauncherI18n.tr("update.norepo"));
         }
         try{
             ReleaseInfo release = fetchLatestRelease(repo);
-            return evaluateUpdateCheck(config, dataDir, release);
+            UpdateCheckResult gameRes = evaluateUpdateCheck(config, dataDir, release);
+            if(gameRes.state() == UpdateCheckResult.State.UP_TO_DATE && selfJar != null){
+                LauncherSelfUpdateInfo launcherUpdate = evaluateLauncherSelfUpdate(release, selfJar, fetchReleaseChecksums(release));
+                if(launcherUpdate != null){
+                    String tag = launcherUpdate.tagName();
+                    return new UpdateCheckResult(
+                        UpdateCheckResult.State.UPDATE_AVAILABLE,
+                        tag,
+                        LAUNCHER_ASSET_NAME,
+                        tag.isEmpty() ? LauncherI18n.tr("update.available") : LauncherI18n.trf("update.available.tag", tag)
+                    );
+                }
+            }
+            return gameRes;
         }catch(IOException e){
             return new UpdateCheckResult(UpdateCheckResult.State.OFFLINE_OR_NONE, "", "",
                 LauncherI18n.trf("update.unavailable", e.getMessage()));
         }
+    }
+
+    private static String fetchReleaseChecksums(ReleaseInfo release){
+        if(release == null) return null;
+        String checksumUrl = release.assets().get("checksums.sha256");
+        if(checksumUrl == null || checksumUrl.trim().isEmpty()) return null;
+        try{
+            return fetchText(checksumUrl, null);
+        }catch(IOException ignored){
+            return null;
+        }
+    }
+
+    static LauncherSelfUpdateInfo evaluateLauncherSelfUpdate(ReleaseInfo release, Path selfJar, String checksumsText){
+        if(release == null || selfJar == null || !Files.isRegularFile(selfJar)) return null;
+        String fileName = selfJar.getFileName() == null ? "" : selfJar.getFileName().toString().toLowerCase(Locale.ROOT);
+        if(!fileName.endsWith(".jar")) return null;
+
+        String downloadUrl = release.assets().get(LAUNCHER_ASSET_NAME);
+        if(downloadUrl == null || downloadUrl.trim().isEmpty()) return null;
+
+        String expectedHash = extractExpectedSha256(checksumsText, LAUNCHER_ASSET_NAME);
+        if(expectedHash == null) return null;
+
+        try{
+            String currentHash = sha256Hex(selfJar);
+            if(expectedHash.equalsIgnoreCase(currentHash)){
+                return null;
+            }
+            return new LauncherSelfUpdateInfo(release.tagName(), downloadUrl, expectedHash);
+        }catch(IOException e){
+            return null;
+        }
+    }
+
+    /**
+     * Checks whether the latest GitHub release contains a newer SHA-256-verified {@code MindustryS-Launcher.jar}
+     * than the currently running {@code selfJar}. Returns {@code null} when up-to-date, offline, or not running from a JAR.
+     */
+    public static LauncherSelfUpdateInfo checkLauncherSelfUpdate(LauncherConfig config, Path selfJar){
+        String repo = (config == null || config.githubRepo == null) ? "" : config.githubRepo.trim();
+        if(repo.isEmpty() || selfJar == null || !Files.isRegularFile(selfJar)) return null;
+        try{
+            ReleaseInfo release = fetchLatestRelease(repo);
+            return evaluateLauncherSelfUpdate(release, selfJar, fetchReleaseChecksums(release));
+        }catch(IOException ignored){
+            return null;
+        }
+    }
+
+    /**
+     * Downloads and SHA-256-verifies a newer launcher JAR into {@code dataDir/launcher-updates/}.
+     */
+    public static Path downloadVerifiedLauncherUpdate(LauncherSelfUpdateInfo info, Path dataDir, ProgressListener listener) throws IOException{
+        if(info == null || info.downloadUrl().isEmpty() || info.expectedSha256().length() != 64){
+            throw new IOException("Invalid launcher update metadata.");
+        }
+        Path updatesDir = dataDir.resolve("launcher-updates");
+        Files.createDirectories(updatesDir);
+
+        String safeTag = info.tagName().replaceAll("[^A-Za-z0-9._-]", "_");
+        if(safeTag.isEmpty()) safeTag = "latest";
+        Path staged = updatesDir.resolve("MindustryS-Launcher-" + safeTag + ".jar");
+        Path part = updatesDir.resolve("MindustryS-Launcher-" + safeTag + ".jar.part");
+
+        if(Files.isRegularFile(staged) && info.expectedSha256().equalsIgnoreCase(sha256Hex(staged))){
+            return staged;
+        }
+
+        downloadFile(
+            info.downloadUrl(),
+            part,
+            LauncherI18n.trf("update.launcher.downloading", info.tagName().isEmpty() ? LAUNCHER_ASSET_NAME : info.tagName()),
+            listener
+        );
+        notify(listener, LauncherI18n.tr("update.verifying"), -1, -1);
+        if(!info.expectedSha256().equalsIgnoreCase(sha256Hex(part))){
+            Files.deleteIfExists(part);
+            throw new IOException("SHA-256 checksum mismatch for " + LAUNCHER_ASSET_NAME);
+        }
+        Files.move(part, staged, StandardCopyOption.REPLACE_EXISTING);
+        return staged;
     }
 
     public static Path resolveOrUpdateJar(
@@ -250,23 +371,42 @@ public final class UpdateManager{
 
     static Path findLocalFallbackJar(LauncherConfig config, Path dataDir, Path launcherDir){
         if(config.localJarPath != null && !config.localJarPath.trim().isEmpty()){
-            Path custom = Paths.get(config.localJarPath.trim());
+            Path custom = SteamLocator.safePath(config.localJarPath);
             if(isGameJar(custom)) return custom;
         }
         Path cachedTarget = config.cachedGameJar(dataDir);
-        if(isGameJar(cachedTarget)) return cachedTarget;
+        if(isGameJar(cachedTarget) && isMindustrySJar(cachedTarget)) return cachedTarget;
 
         Path cachedGeneric = dataDir.resolve("Mindustry.jar");
-        if(isGameJar(cachedGeneric)) return cachedGeneric;
+        if(isGameJar(cachedGeneric) && isMindustrySJar(cachedGeneric)) return cachedGeneric;
 
         if(launcherDir != null){
             Path adjTarget = launcherDir.resolve(config.targetAssetName());
-            if(isGameJar(adjTarget)) return adjTarget;
+            if(isGameJar(adjTarget) && isMindustrySJar(adjTarget)) return adjTarget;
 
             Path adjGeneric = launcherDir.resolve("Mindustry.jar");
-            if(isGameJar(adjGeneric)) return adjGeneric;
+            if(isGameJar(adjGeneric) && isMindustrySJar(adjGeneric)) return adjGeneric;
         }
         return null;
+    }
+
+    /**
+     * Verifies that a JAR is an actual MindustryS build (contains {@code mdtsVersion=} or
+     * {@code modifier=MindustryS} in {@code version.properties}) so an unrelated vanilla
+     * {@code Mindustry.jar} in Downloads can never silently hijack automatic fallback.
+     */
+    public static boolean isMindustrySJar(Path jar){
+        if(jar == null || !Files.isRegularFile(jar)) return false;
+        try(JarFile jf = new JarFile(jar.toFile())){
+            JarEntry entry = jf.getJarEntry("version.properties");
+            if(entry == null) return false;
+            try(InputStream in = jf.getInputStream(entry)){
+                String text = SteamLocator.readAllUtf8(in);
+                return text.contains("mdtsVersion=") || text.contains("modifier=MindustryS");
+            }
+        }catch(IOException e){
+            return false;
+        }
     }
 
     private static boolean isGameJar(Path path){
@@ -298,7 +438,7 @@ public final class UpdateManager{
     }
 
     private static String fetchText(String url, String accept) throws IOException{
-        HttpURLConnection conn = openWithRedirects(url, accept, 5000);
+        HttpURLConnection conn = openWithRedirects(url, accept, 15000);
         try(InputStream in = conn.getInputStream()){
             return SteamLocator.readAllUtf8(in);
         }finally{
@@ -329,7 +469,7 @@ public final class UpdateManager{
             URL url = new URL(current);
             HttpURLConnection conn = (HttpURLConnection)url.openConnection();
             conn.setInstanceFollowRedirects(false);
-            conn.setConnectTimeout(3000);
+            conn.setConnectTimeout(10000);
             conn.setReadTimeout(readTimeoutMs);
             conn.setRequestProperty("User-Agent", USER_AGENT);
             if(accept != null){
@@ -376,9 +516,8 @@ public final class UpdateManager{
         }
     }
 
-    public static boolean verifySha256(Path file, String checksumsText, String assetName) throws IOException{
-        if(checksumsText == null || assetName == null) return false;
-        String expected = null;
+    public static String extractExpectedSha256(String checksumsText, String assetName){
+        if(checksumsText == null || assetName == null) return null;
         for(String line : checksumsText.split("\\r?\\n")){
             String trimmed = line.trim();
             if(trimmed.isEmpty()) continue;
@@ -389,13 +528,17 @@ public final class UpdateManager{
                 if(name.startsWith("*")) name = name.substring(1);
                 int slash = Math.max(name.lastIndexOf('/'), name.lastIndexOf('\\'));
                 if(slash >= 0) name = name.substring(slash + 1);
-                if(assetName.equals(name)){
-                    expected = hash;
-                    break;
+                if(assetName.equals(name) && hash.length() == 64){
+                    return hash;
                 }
             }
         }
-        if(expected == null || expected.length() != 64) return false;
+        return null;
+    }
+
+    public static boolean verifySha256(Path file, String checksumsText, String assetName) throws IOException{
+        String expected = extractExpectedSha256(checksumsText, assetName);
+        if(expected == null) return false;
         return expected.equalsIgnoreCase(sha256Hex(file));
     }
 

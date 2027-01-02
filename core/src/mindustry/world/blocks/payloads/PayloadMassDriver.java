@@ -502,6 +502,10 @@ public class PayloadMassDriver extends PayloadBlock{
             return link != -1 && world.build(this.link) instanceof PayloadDriverBuild other && other.block == block && other.team == team && within(other, range);
         }
 
+        public @Nullable Building linkedBuilding(){
+            return linkValid() ? world.build(this.link) : null;
+        }
+
         @Override
         public Point2 config(){
             if(tile == null) return null;

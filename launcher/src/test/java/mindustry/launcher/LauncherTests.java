@@ -161,7 +161,11 @@ public class LauncherTests{
         Path launcherSelf = launcherDir.resolve("Mindustry-MultiCore-Launcher.jar");
         Files.write(launcherSelf, "launcher".getBytes(StandardCharsets.UTF_8));
         Path gameJar = launcherDir.resolve("Mindustry.jar");
-        Files.write(gameJar, "game".getBytes(StandardCharsets.UTF_8));
+        try(java.util.jar.JarOutputStream jos = new java.util.jar.JarOutputStream(Files.newOutputStream(gameJar))){
+            jos.putNextEntry(new java.util.jar.JarEntry("version.properties"));
+            jos.write("number=8\nbuild=160.9\nmdtsVersion=v0.6.1\nmodifier=MindustryS\ntype=official\n".getBytes(StandardCharsets.UTF_8));
+            jos.closeEntry();
+        }
 
         LauncherConfig cfg = new LauncherConfig();
         cfg.mode = "steam";
@@ -522,5 +526,104 @@ public class LauncherTests{
         cfg.language = LauncherI18n.LANG_RU;
         cfg.save(cfgFile);
         assertEquals(LauncherI18n.LANG_RU, LauncherConfig.load(cfgFile).language);
+    }
+
+    @Test
+    void testSafePathAndCrashLogResilience(@TempDir Path tempDir) throws Exception{
+        assertNull(SteamLocator.safePath(null));
+        assertNull(SteamLocator.safePath("   "));
+        assertNull(SteamLocator.safePath("\"\""));
+        assertNotNull(SteamLocator.safePath("  \"C:\\Games\\Steam\"  "));
+        if(SteamLocator.isWindows()){
+            assertNull(SteamLocator.safePath("C:\\bad|path*<>\0name"), "Malformed Windows path must return null instead of throwing");
+        }
+
+        RuntimeException boom = new RuntimeException("simulated startup error");
+        Path logFile = MultiCoreLauncher.writeCrashLog(tempDir, boom);
+        assertNotNull(logFile);
+        assertTrue(Files.isRegularFile(logFile));
+        String content = new String(Files.readAllBytes(logFile), StandardCharsets.UTF_8);
+        assertTrue(content.contains("simulated startup error"));
+        assertTrue(content.contains("Java Version:"));
+    }
+
+    @Test
+    void testFallbackRejectsVanillaJarAndHandoffSetsSteamDir(@TempDir Path tempDir) throws Exception{
+        Path dataDir = tempDir.resolve("data");
+        Path launcherDir = tempDir.resolve("downloads");
+        Files.createDirectories(dataDir);
+        Files.createDirectories(launcherDir);
+
+        // Create a vanilla Mindustry.jar (no mdtsVersion / modifier=MindustryS) in Downloads next to launcher
+        Path vanillaJar = launcherDir.resolve("Mindustry.jar");
+        try(java.util.jar.JarOutputStream jos = new java.util.jar.JarOutputStream(Files.newOutputStream(vanillaJar))){
+            jos.putNextEntry(new java.util.jar.JarEntry("version.properties"));
+            jos.write("number=7\nbuild=146\nmodifier=release\ntype=official\n".getBytes(StandardCharsets.UTF_8));
+            jos.closeEntry();
+        }
+        assertFalse(UpdateManager.isMindustrySJar(vanillaJar));
+
+        LauncherConfig cfg = new LauncherConfig();
+        assertNull(UpdateManager.findLocalFallbackJar(cfg, dataDir, launcherDir),
+            "Automatic fallback must NOT silently hijack an unrelated vanilla Mindustry.jar in Downloads");
+
+        // Create a genuine MindustryS cached JAR and verify fallback accepts it
+        Path mdtsJar = dataDir.resolve("Mindustry.jar");
+        try(java.util.jar.JarOutputStream jos = new java.util.jar.JarOutputStream(Files.newOutputStream(mdtsJar))){
+            jos.putNextEntry(new java.util.jar.JarEntry("version.properties"));
+            jos.write("number=8\nbuild=160.9\nmdtsVersion=v0.6.1\nmodifier=MindustryS\ntype=official\n".getBytes(StandardCharsets.UTF_8));
+            jos.closeEntry();
+        }
+        assertTrue(UpdateManager.isMindustrySJar(mdtsJar));
+        assertEquals(mdtsJar, UpdateManager.findLocalFallbackJar(cfg, dataDir, launcherDir));
+
+        // Verify SteamHandoffManager emits -Dmindustry.steam.dir and detects non-ASCII paths
+        assertTrue(SteamHandoffManager.isAsciiOnly("C:\\Users\\Alice\\AppData"));
+        assertFalse(SteamHandoffManager.isAsciiOnly("C:\\Users\\\u5F20\u4E09\\AppData"));
+
+        Path steamDir = tempDir.resolve("SteamMindustry");
+        Files.createDirectories(steamDir);
+        Path targetJson = steamDir.resolve("Mindustry.json");
+        String vanillaJson = "{\"jrePath\":\"jre\",\"classPath\":[\"jre/desktop.jar\"],\"mainClass\":\"mindustry.desktop.DesktopLauncher\",\"vmArgs\":[]}";
+        String patched = SteamHandoffManager.buildPatchedMindustryJson(
+            vanillaJson, mdtsJar, targetJson, dataDir.resolve("b.bak"), dataDir.resolve("m.marker"), dataDir.resolve("p.props"), null, ""
+        );
+        assertTrue(patched.contains("-Dmindustry.steam=true"));
+        assertTrue(patched.contains("-Dmindustry.steam.dir="));
+    }
+
+    @Test
+    void testLauncherSelfUpdateHashDetectionAndStagedCopy(@TempDir Path tempDir) throws Exception{
+        Path currentLauncher = tempDir.resolve("MindustryS-Launcher.jar");
+        Path newStagedLauncher = tempDir.resolve("MindustryS-Launcher-v0.6.2.jar");
+        Files.write(currentLauncher, "old-launcher-bytes".getBytes(StandardCharsets.UTF_8));
+        Files.write(newStagedLauncher, "new-launcher-bytes-v0.6.2".getBytes(StandardCharsets.UTF_8));
+
+        String oldHash = UpdateManager.sha256Hex(currentLauncher);
+        String newHash = UpdateManager.sha256Hex(newStagedLauncher);
+        assertNotEquals(oldHash, newHash);
+
+        Map<String, String> assets = new LinkedHashMap<>();
+        assets.put(UpdateManager.LAUNCHER_ASSET_NAME, "https://example.invalid/MindustryS-Launcher.jar");
+        assets.put("checksums.sha256", "https://example.invalid/checksums.sha256");
+        UpdateManager.ReleaseInfo rel = new UpdateManager.ReleaseInfo("v0.6.2", assets);
+
+        // Same hash -> already up to date (returns null, prevents update loops)
+        String sameChecksums = oldHash + "  MindustryS-Launcher.jar\n";
+        assertNull(UpdateManager.evaluateLauncherSelfUpdate(rel, currentLauncher, sameChecksums));
+
+        // Missing checksum -> refuses unverified self-update
+        assertNull(UpdateManager.evaluateLauncherSelfUpdate(rel, currentLauncher, ""));
+
+        // Newer hash -> detects self-update with expected SHA-256
+        String newerChecksums = newHash + "  MindustryS-Launcher.jar\n";
+        UpdateManager.LauncherSelfUpdateInfo info = UpdateManager.evaluateLauncherSelfUpdate(rel, currentLauncher, newerChecksums);
+        assertNotNull(info);
+        assertEquals("v0.6.2", info.tagName());
+        assertEquals(newHash, info.expectedSha256());
+
+        // Step 2 apply helper overwrites target JAR and verifies matching SHA-256
+        assertTrue(MultiCoreLauncher.applyStagedSelfUpdate(newStagedLauncher, currentLauncher));
+        assertEquals(newHash, UpdateManager.sha256Hex(currentLauncher));
     }
 }

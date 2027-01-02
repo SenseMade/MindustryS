@@ -66,9 +66,10 @@ public class DesktopLauncher extends ClientLauncher{
             Version.init();
             Vars.loadLogger();
             String customDataDir = System.getProperty("mindustry.data.dir", OS.env("MINDUSTRY_DATA_DIR"));
+            Fi steamSavesDir = (Version.isSteam && !isSteamDisabled()) ? Vars.resolveSteamSavesDirectory() : null;
             Fi logDir = (customDataDir != null && !customDataDir.trim().isEmpty())
                 ? new Fi(customDataDir)
-                : new Fi((Version.isSteam && !isSteamDisabled()) ? "saves" : OS.getAppDataDirectoryString(appName));
+                : (steamSavesDir != null ? steamSavesDir : new Fi((Version.isSteam && !isSteamDisabled()) ? "saves" : OS.getAppDataDirectoryString(appName)));
             Vars.loadFileLogger(logDir.child("last_log.txt"));
 
             check32Bit();
@@ -312,13 +313,16 @@ public class DesktopLauncher extends ClientLauncher{
             java.nio.file.Path tempDir = java.nio.file.Files.createTempDirectory("mindustrys-steam-");
             tempDir.toFile().deleteOnExit();
 
-            java.nio.file.Path steamApiPath = resolveExternalSteamApiLibrary(steamLib, tempDir);
+            List<File> searchDirs = collectSteamSearchDirs();
+            java.nio.file.Path steamApiPath = resolveExternalSteamApiLibrary(steamLib, searchDirs, tempDir);
             if(steamApiPath == null){
+                Log.err("Could not locate external Steam library '@' in @.", steamLib, searchDirs);
                 return false;
             }
 
-            java.nio.file.Path frogworksPath = extractResourceLibrary(frogLib, tempDir);
+            java.nio.file.Path frogworksPath = resolveExternalOrResourceLibrary(frogLib, searchDirs, tempDir);
             if(frogworksPath == null){
+                Log.err("Could not locate or extract '@'.", frogLib);
                 return false;
             }
 
@@ -326,15 +330,50 @@ public class DesktopLauncher extends ClientLauncher{
             System.load(frogworksPath.toAbsolutePath().toString());
             SteamAPI.skipLoadLibraries();
             return true;
-        }catch(Throwable ignored){
+        }catch(Throwable ex){
+            Log.err("External Steam library load failed: @", ex.toString());
             return false;
         }
     }
 
-    private static @Nullable java.nio.file.Path resolveExternalSteamApiLibrary(String steamLib, java.nio.file.Path tempDir){
-        File loose = new File(steamLib);
-        if(loose.isFile()){
-            return loose.toPath();
+    private static List<File> collectSteamSearchDirs(){
+        List<File> dirs = new ArrayList<>();
+        String explicitDir = System.getProperty("mindustry.steam.dir");
+        if(explicitDir != null && !explicitDir.trim().isEmpty()){
+            File f = new File(explicitDir.trim());
+            if(f.isDirectory()) dirs.add(f);
+        }
+        String restoreTarget = System.getProperty("mindustry.multicore.restore.target");
+        if(restoreTarget != null && !restoreTarget.trim().isEmpty()){
+            File p = new File(restoreTarget.trim()).getParentFile();
+            if(p != null && p.isDirectory() && !dirs.contains(p)) dirs.add(p);
+        }
+        String javaHome = System.getProperty("java.home");
+        if(javaHome != null && !javaHome.trim().isEmpty()){
+            File p = new File(javaHome.trim()).getParentFile();
+            if(p != null && p.isDirectory() && !dirs.contains(p)) dirs.add(p);
+        }
+        File cwd = new File(".").getAbsoluteFile();
+        if(cwd.isDirectory() && !dirs.contains(cwd)) dirs.add(cwd);
+        return dirs;
+    }
+
+    private static @Nullable java.nio.file.Path resolveExternalOrResourceLibrary(String libName, List<File> searchDirs, java.nio.file.Path tempDir){
+        for(File dir : searchDirs){
+            File loose = new File(dir, libName);
+            if(loose.isFile()){
+                return loose.toPath();
+            }
+        }
+        return extractResourceLibrary(libName, tempDir);
+    }
+
+    private static @Nullable java.nio.file.Path resolveExternalSteamApiLibrary(String steamLib, List<File> searchDirs, java.nio.file.Path tempDir){
+        for(File dir : searchDirs){
+            File loose = new File(dir, steamLib);
+            if(loose.isFile()){
+                return loose.toPath();
+            }
         }
 
         java.nio.file.Path selfJar = null;
@@ -347,22 +386,24 @@ public class DesktopLauncher extends ClientLauncher{
         }
 
         String[] candidateJars = {"jre/desktop.jar", "desktop.jar", "jre/Mindustry.jar", "Mindustry.jar"};
-        for(String candidate : candidateJars){
-            File jarFile = new File(candidate);
-            if(!jarFile.isFile()) continue;
-            java.nio.file.Path jarPath = jarFile.toPath().toAbsolutePath().normalize();
-            if(selfJar != null && jarPath.equals(selfJar)) continue;
+        for(File dir : searchDirs){
+            for(String candidate : candidateJars){
+                File jarFile = new File(dir, candidate);
+                if(!jarFile.isFile()) continue;
+                java.nio.file.Path jarPath = jarFile.toPath().toAbsolutePath().normalize();
+                if(selfJar != null && jarPath.equals(selfJar)) continue;
 
-            try(JarFile jf = new JarFile(jarFile)){
-                JarEntry entry = jf.getJarEntry(steamLib);
-                if(entry == null) continue;
-                java.nio.file.Path out = tempDir.resolve(steamLib);
-                try(InputStream in = jf.getInputStream(entry)){
-                    java.nio.file.Files.copy(in, out, StandardCopyOption.REPLACE_EXISTING);
+                try(JarFile jf = new JarFile(jarFile)){
+                    JarEntry entry = jf.getJarEntry(steamLib);
+                    if(entry == null) continue;
+                    java.nio.file.Path out = tempDir.resolve(steamLib);
+                    try(InputStream in = jf.getInputStream(entry)){
+                        java.nio.file.Files.copy(in, out, StandardCopyOption.REPLACE_EXISTING);
+                    }
+                    out.toFile().deleteOnExit();
+                    return out;
+                }catch(Throwable ignored){
                 }
-                out.toFile().deleteOnExit();
-                return out;
-            }catch(Throwable ignored){
             }
         }
         return null;
@@ -941,31 +982,9 @@ public class DesktopLauncher extends ClientLauncher{
             long pid = ProcessHandle.current().pid();
             Thread t = new Thread(() -> {
                 try{
-                    String cs = "using System; using System.Runtime.InteropServices; public static class TaskbarFlash { "
-                        + "[StructLayout(LayoutKind.Sequential)] public struct FLASHWINFO { public uint cbSize; public IntPtr hwnd; public uint dwFlags; public uint uCount; public uint dwTimeout; } "
-                        + "public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam); "
-                        + "[DllImport(\"user32.dll\")] public static extern bool FlashWindowEx(ref FLASHWINFO pwfi); "
-                        + "[DllImport(\"user32.dll\")] public static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam); "
-                        + "[DllImport(\"user32.dll\")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId); "
-                        + "[DllImport(\"user32.dll\")] public static extern bool IsWindowVisible(IntPtr hWnd); "
-                        + "[DllImport(\"user32.dll\")] public static extern IntPtr GetWindow(IntPtr hWnd, uint uCmd); "
-                        + "public static void FlashPid(uint pid) { "
-                        + "IntPtr target = IntPtr.Zero; "
-                        + "EnumWindows((h, l) => { uint p; GetWindowThreadProcessId(h, out p); if (p == pid && IsWindowVisible(h) && GetWindow(h, 4) == IntPtr.Zero) { target = h; return false; } return true; }, IntPtr.Zero); "
-                        + "if (target == IntPtr.Zero) { try { target = System.Diagnostics.Process.GetProcessById((int)pid).MainWindowHandle; } catch {} } "
-                        + "if (target != IntPtr.Zero) { FLASHWINFO fi = new FLASHWINFO(); fi.cbSize = (uint)Marshal.SizeOf(typeof(FLASHWINFO)); fi.hwnd = target; fi.dwFlags = 15; fi.uCount = 0; fi.dwTimeout = 0; FlashWindowEx(ref fi); } "
-                        + "} }";
-                    String script = "Add-Type -TypeDefinition '" + cs + "'; [TaskbarFlash]::FlashPid(" + pid + ")";
-                    String encoded = Base64.getEncoder().encodeToString(script.getBytes(StandardCharsets.UTF_16LE));
-                    Process proc = new ProcessBuilder("powershell", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-EncodedCommand", encoded)
-                        .redirectErrorStream(true)
-                        .start();
-                    try(InputStream in = proc.getInputStream()){
-                        in.readAllBytes();
-                    }
-                    if(!proc.waitFor(5, TimeUnit.SECONDS)){
-                        proc.destroyForcibly();
-                    }
+                    // Call Win32 user32.dll FlashWindowEx directly in-process via standard Java 22+ FFM
+                    // (no powershell.exe, no -EncodedCommand, no Add-Type/csc.exe -> zero anti-malware alerts).
+                    tryFlashWindowsTaskbarInProcess(pid);
                 }catch(Throwable ignored){
                 }finally{
                     flashingTaskbar.set(false);
@@ -984,6 +1003,137 @@ public class DesktopLauncher extends ClientLauncher{
             }catch(Throwable ignored){
             }
         }
+    }
+
+    /**
+     * Flashes the current process's Windows taskbar button orange until focused using Java 22+ Foreign Function
+     * &amp; Memory API ({@code java.lang.foreign}) in-process with {@code user32.dll}. Safely no-ops on Java 17-21.
+     */
+    private static boolean tryFlashWindowsTaskbarInProcess(long pid){
+        try{
+            Class<?> arenaCls = Class.forName("java.lang.foreign.Arena");
+            Class<?> linkerCls = Class.forName("java.lang.foreign.Linker");
+            Class<?> lookupCls = Class.forName("java.lang.foreign.SymbolLookup");
+            Class<?> descCls = Class.forName("java.lang.foreign.FunctionDescriptor");
+            Class<?> layoutCls = Class.forName("java.lang.foreign.MemoryLayout");
+            Class<?> valLayoutCls = Class.forName("java.lang.foreign.ValueLayout");
+            Class<?> segCls = Class.forName("java.lang.foreign.MemorySegment");
+            Class<?> optCls = Class.forName("java.lang.foreign.Linker$Option");
+
+            Object linker = linkerCls.getMethod("nativeLinker").invoke(null);
+            Object addrLayout = valLayoutCls.getField("ADDRESS").get(null);
+            Object intLayout = valLayoutCls.getField("JAVA_INT").get(null);
+            Object nullSeg = segCls.getField("NULL").get(null);
+            long addrSize = (Long)layoutCls.getMethod("byteSize").invoke(addrLayout);
+
+            java.lang.reflect.Method descOf = descCls.getMethod("of", layoutCls, java.lang.reflect.Array.newInstance(layoutCls, 0).getClass());
+            java.lang.reflect.Method downcall = linkerCls.getMethod("downcallHandle", segCls, descCls, java.lang.reflect.Array.newInstance(optCls, 0).getClass());
+            Object emptyOpts = java.lang.reflect.Array.newInstance(optCls, 0);
+
+            AutoCloseable arena = (AutoCloseable)arenaCls.getMethod("ofConfined").invoke(null);
+            try{
+                Object user32 = lookupCls.getMethod("libraryLookup", String.class, arenaCls).invoke(null, "user32.dll", arena);
+                java.lang.reflect.Method find = lookupCls.getMethod("find", String.class);
+
+                Object fnGetTopWindow = findSymbolHandle(user32, find, "GetTopWindow", linker, downcall, descOf, emptyOpts, addrLayout, layoutCls, addrLayout);
+                Object fnGetWindow = findSymbolHandle(user32, find, "GetWindow", linker, downcall, descOf, emptyOpts, addrLayout, layoutCls, addrLayout, intLayout);
+                Object fnGetWindowPid = findSymbolHandle(user32, find, "GetWindowThreadProcessId", linker, downcall, descOf, emptyOpts, intLayout, layoutCls, addrLayout, addrLayout);
+                Object fnIsVisible = findSymbolHandle(user32, find, "IsWindowVisible", linker, downcall, descOf, emptyOpts, intLayout, layoutCls, addrLayout);
+                Object fnGetForeground = findSymbolHandle(user32, find, "GetForegroundWindow", linker, downcall, descOf, emptyOpts, addrLayout, layoutCls);
+                Object fnFlashWindowEx = findSymbolHandle(user32, find, "FlashWindowEx", linker, downcall, descOf, emptyOpts, intLayout, layoutCls, addrLayout);
+                if(fnGetTopWindow == null || fnGetWindow == null || fnGetWindowPid == null || fnIsVisible == null || fnFlashWindowEx == null){
+                    return false;
+                }
+
+                java.lang.reflect.Method allocate = arenaCls.getMethod("allocate", long.class, long.class);
+                java.lang.reflect.Method segAddr = segCls.getMethod("address");
+                Class<?> ofIntCls = Class.forName("java.lang.foreign.ValueLayout$OfInt");
+                Class<?> addrLayoutCls = Class.forName("java.lang.foreign.AddressLayout");
+                java.lang.reflect.Method segGetInt = segCls.getMethod("get", ofIntCls, long.class);
+                java.lang.reflect.Method segSetInt = segCls.getMethod("set", ofIntCls, long.class, int.class);
+                java.lang.reflect.Method segSetAddr = segCls.getMethod("set", addrLayoutCls, long.class, segCls);
+
+                Object pidBuf = allocate.invoke(arena, 4L, 4L);
+                java.lang.invoke.MethodHandle mhTop = (java.lang.invoke.MethodHandle)fnGetTopWindow;
+                java.lang.invoke.MethodHandle mhGetWin = (java.lang.invoke.MethodHandle)fnGetWindow;
+                java.lang.invoke.MethodHandle mhGetPid = (java.lang.invoke.MethodHandle)fnGetWindowPid;
+                java.lang.invoke.MethodHandle mhVis = (java.lang.invoke.MethodHandle)fnIsVisible;
+                java.lang.invoke.MethodHandle mhFlash = (java.lang.invoke.MethodHandle)fnFlashWindowEx;
+
+                Object targetHwnd = null;
+                Object cur = mhTop.invokeWithArguments(nullSeg);
+                int safety = 0;
+                while(cur != null && ((Long)segAddr.invoke(cur)) != 0L && safety++ < 4096){
+                    int vis = (Integer)mhVis.invokeWithArguments(cur);
+                    if(vis != 0){
+                        Object owner = mhGetWin.invokeWithArguments(cur, 4); // GW_OWNER
+                        if(owner == null || ((Long)segAddr.invoke(owner)) == 0L){
+                            segSetInt.invoke(pidBuf, intLayout, 0L, 0);
+                            mhGetPid.invokeWithArguments(cur, pidBuf);
+                            int winPid = (Integer)segGetInt.invoke(pidBuf, intLayout, 0L);
+                            if(Integer.toUnsignedLong(winPid) == pid){
+                                targetHwnd = cur;
+                                break;
+                            }
+                        }
+                    }
+                    cur = mhGetWin.invokeWithArguments(cur, 2); // GW_HWNDNEXT
+                }
+
+                if(targetHwnd == null) return false;
+
+                if(fnGetForeground != null){
+                    Object fg = ((java.lang.invoke.MethodHandle)fnGetForeground).invokeWithArguments();
+                    if(fg != null && ((Long)segAddr.invoke(fg)).equals(segAddr.invoke(targetHwnd))){
+                        return true; // already in foreground
+                    }
+                }
+
+                // FLASHWINFO layout: 64-bit = 32 bytes (0:cbSize, 8:hwnd, 16:dwFlags, 20:uCount, 24:dwTimeout)
+                // 32-bit = 20 bytes (0:cbSize, 4:hwnd, 8:dwFlags, 12:uCount, 16:dwTimeout)
+                boolean is64 = addrSize >= 8L;
+                int structSize = is64 ? 32 : 20;
+                long offHwnd = is64 ? 8L : 4L;
+                long offFlags = is64 ? 16L : 8L;
+                long offCount = is64 ? 20L : 12L;
+                long offTimeout = is64 ? 24L : 16L;
+
+                Object fwi = allocate.invoke(arena, (long)structSize, addrSize);
+                segSetInt.invoke(fwi, intLayout, 0L, structSize);
+                segSetAddr.invoke(fwi, addrLayout, offHwnd, targetHwnd);
+                segSetInt.invoke(fwi, intLayout, offFlags, 15); // FLASHW_ALL (3) | FLASHW_TIMERNOFG (12)
+                segSetInt.invoke(fwi, intLayout, offCount, 0);
+                segSetInt.invoke(fwi, intLayout, offTimeout, 0);
+                mhFlash.invokeWithArguments(fwi);
+                return true;
+            }finally{
+                arena.close();
+            }
+        }catch(Throwable ignored){
+            return false;
+        }
+    }
+
+    private static @Nullable Object findSymbolHandle(
+        Object lookup,
+        java.lang.reflect.Method findMethod,
+        String symbolName,
+        Object linker,
+        java.lang.reflect.Method downcallMethod,
+        java.lang.reflect.Method descOfMethod,
+        Object emptyOpts,
+        Object retLayout,
+        Class<?> layoutCls,
+        Object... argLayouts
+    ) throws Throwable{
+        Optional<?> sym = (Optional<?>)findMethod.invoke(lookup, symbolName);
+        if(sym == null || sym.isEmpty()) return null;
+        Object argsArr = java.lang.reflect.Array.newInstance(layoutCls, argLayouts.length);
+        for(int i = 0; i < argLayouts.length; i++){
+            java.lang.reflect.Array.set(argsArr, i, argLayouts[i]);
+        }
+        Object desc = descOfMethod.invoke(null, retLayout, argsArr);
+        return downcallMethod.invoke(linker, sym.get(), desc, emptyOpts);
     }
 
     @Override
