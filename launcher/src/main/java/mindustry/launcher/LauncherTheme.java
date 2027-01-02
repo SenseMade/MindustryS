@@ -38,13 +38,13 @@ final class LauncherTheme{
     static final Color RED_BG = new Color(56, 26, 32);
     static final Color RED_BG_HOVER = new Color(78, 34, 42);
 
-    private static final String FONT_FAMILY = pickFontFamily();
+    private static final String FONT_FAMILY = pickFontFamily(new String[]{"Segoe UI", "SF Pro Display", "Inter", "Ubuntu", "SansSerif"});
+    private static final String CJK_FONT_FAMILY = pickFontFamily(new String[]{"Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", "WenQuanYi Micro Hei", "Dialog"});
 
     private LauncherTheme(){
     }
 
-    private static String pickFontFamily(){
-        String[] preferred = {"Segoe UI", "SF Pro Display", "Inter", "Ubuntu", "SansSerif"};
+    private static String pickFontFamily(String[] preferred){
         String[] available = GraphicsEnvironment.getLocalGraphicsEnvironment().getAvailableFontFamilyNames();
         for(String pref : preferred){
             for(String avail : available){
@@ -53,11 +53,12 @@ final class LauncherTheme{
                 }
             }
         }
-        return Font.SANS_SERIF;
+        return Font.DIALOG;
     }
 
     static Font font(int style, float size){
-        return new Font(FONT_FAMILY, style, Math.round(size)).deriveFont(size);
+        String fam = LauncherI18n.isChinese() ? CJK_FONT_FAMILY : FONT_FAMILY;
+        return new Font(fam, style, Math.round(size)).deriveFont(size);
     }
 
     static void applyHints(Graphics2D g){
@@ -173,6 +174,12 @@ final class LauncherTheme{
 
         void setButtonStyle(Style style){
             this.style = style;
+            repaint();
+        }
+
+        void refreshFont(){
+            setFont(style == Style.PRIMARY ? font(Font.BOLD, 13f) : font(Font.BOLD, 12f));
+            revalidate();
             repaint();
         }
 
@@ -324,8 +331,8 @@ final class LauncherTheme{
 
     /** Modern clickable Launch Mode card (replaces old JComboBox). */
     static final class ModeCard extends JPanel{
-        private final String title;
-        private final String subtitle;
+        private String title;
+        private String subtitle;
         private final boolean steamIcon;
         private boolean selected;
         private boolean hovered;
@@ -370,6 +377,12 @@ final class LauncherTheme{
         void setBadge(String text, Color color){
             this.badgeText = text == null ? "" : text;
             this.badgeColor = color == null ? MUTED : color;
+            repaint();
+        }
+
+        void setTexts(String title, String subtitle){
+            this.title = title == null ? "" : title;
+            this.subtitle = subtitle == null ? "" : subtitle;
             repaint();
         }
 
@@ -453,13 +466,14 @@ final class LauncherTheme{
 
             // Title & subtitle
             int tx = iconX + iconS + 11;
+            int maxTitleW = rx - tx - 8;
             g2.setFont(font(Font.BOLD, 13.5f));
             g2.setColor(selected ? FG : new Color(212, 220, 232));
-            g2.drawString(title, tx, 28);
+            g2.drawString(clipText(title, g2.getFontMetrics(), maxTitleW), tx, 28);
 
             g2.setFont(font(Font.PLAIN, 11f));
             g2.setColor(MUTED);
-            g2.drawString(subtitle, tx, 44);
+            g2.drawString(clipText(subtitle, g2.getFontMetrics(), w - tx - 12), tx, 44);
 
             // Bottom status pill line
             if(!badgeText.isEmpty()){
@@ -472,7 +486,7 @@ final class LauncherTheme{
                     (badgeColor.getGreen() * 2 + FG.getGreen()) / 3,
                     (badgeColor.getBlue() * 2 + FG.getBlue()) / 3
                 ));
-                g2.drawString(badgeText, 26, by);
+                g2.drawString(clipText(badgeText, g2.getFontMetrics(), w - 38), 26, by);
             }
 
             g2.dispose();
@@ -481,7 +495,7 @@ final class LauncherTheme{
 
     /** Compact rounded telemetry chip (Build / CPU / Runtime). */
     static final class TelemetryPill extends JPanel{
-        private final String label;
+        private String label;
         private String value = "";
         private Color dotColor = MUTED;
 
@@ -489,6 +503,11 @@ final class LauncherTheme{
             this.label = label;
             setOpaque(false);
             setPreferredSize(new Dimension(150, 44));
+        }
+
+        void setLabel(String label){
+            this.label = label == null ? "" : label;
+            repaint();
         }
 
         void setValue(String value, Color dotColor, String tooltip){
@@ -626,10 +645,12 @@ final class LauncherTheme{
         }
 
         void setTitleText(String text){
+            titleLabel.setFont(font(Font.BOLD, 12f));
             titleLabel.setText(text);
         }
 
         void setSubtitleText(String text, Color color){
+            subLabel.setFont(font(Font.PLAIN, 10.8f));
             subLabel.setText(text == null ? "" : text);
             if(color != null) subLabel.setForeground(color);
             subLabel.setVisible(text != null && !text.isEmpty());

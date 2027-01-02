@@ -20,6 +20,7 @@ public final class LauncherConfig{
     public boolean autoLaunch = true;
     public boolean firstRun = true;
     public boolean useSteamSavesWithoutSteam = false;
+    public String language = "";
 
     public boolean isSteamMode(){
         return "steam".equalsIgnoreCase(mode);
@@ -79,6 +80,7 @@ public final class LauncherConfig{
             cfg.cachedPCoreMask = props.containsKey("cachedPCoreMask") ? props.getProperty("cachedPCoreMask", "") : null;
             cfg.autoLaunch = Boolean.parseBoolean(props.getProperty("autoLaunch", "true"));
             cfg.useSteamSavesWithoutSteam = Boolean.parseBoolean(props.getProperty("useSteamSavesWithoutSteam", "false"));
+            cfg.language = props.getProperty("language", "");
         }catch(IOException ignored){
         }
         return cfg;
@@ -104,6 +106,7 @@ public final class LauncherConfig{
         props.setProperty("autoLaunch", Boolean.toString(autoLaunch));
         props.setProperty("firstRun", Boolean.toString(firstRun));
         props.setProperty("useSteamSavesWithoutSteam", Boolean.toString(useSteamSavesWithoutSteam));
+        props.setProperty("language", nonNull(language));
         try(Writer writer = Files.newBufferedWriter(file, StandardCharsets.UTF_8)){
             props.store(writer, "Mindustry Multi-Core Launcher Configuration");
         }

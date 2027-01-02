@@ -76,13 +76,14 @@ public final class MultiCoreLauncher{
         LauncherConfig finalConfig = config;
         boolean finalShowSettings = showSettings;
 
+        LauncherI18n.applyConfigLanguage(finalConfig.language);
         SwingUtilities.invokeLater(() -> {
             LauncherFrame frame = new LauncherFrame(finalConfig, dataDir, configFile, launcherDir, finalShowSettings);
             frame.setVisible(true);
             if(!finalShowSettings){
                 frame.startAutoLaunchSequence();
             }else{
-                frame.setStatus("Ready \u2014 pick a launch mode and click Launch MindustryS.");
+                frame.setStatus(LauncherI18n.tr("status.ready.home"));
                 frame.startBackgroundUpdateCheck(false);
             }
         });

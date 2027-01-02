@@ -546,6 +546,8 @@ public class SettingsMenuDialog extends BaseDialog{
                         settings.put(name, mode);
                         ForkQoL.lightResolution = mode;
                     }).height(36f).minWidth(86f).padRight(4f).get();
+                    btn.marginLeft(10f).marginRight(10f);
+                    btn.getLabel().setWrap(false);
                     btn.getLabel().setFontScale(0.88f);
                     btn.update(() -> btn.setChecked(ForkQoL.lightResolution == mode));
                 }
@@ -592,6 +594,8 @@ public class SettingsMenuDialog extends BaseDialog{
                             renderer.minimap.rebuildForQualityChange();
                         }
                     }).height(36f).minWidth(100f).padRight(4f).get();
+                    btn.marginLeft(10f).marginRight(10f);
+                    btn.getLabel().setWrap(false);
                     btn.getLabel().setFontScale(0.88f);
                     btn.update(() -> btn.setChecked(ForkQoL.minimapQuality == mode));
                 }
@@ -639,6 +643,8 @@ public class SettingsMenuDialog extends BaseDialog{
                         settings.put(name, mode);
                         ForkQoL.bloomResolution = mode;
                     }).height(36f).minWidth(86f).padRight(4f).get();
+                    btn.marginLeft(10f).marginRight(10f);
+                    btn.getLabel().setWrap(false);
                     btn.getLabel().setFontScale(0.88f);
                     btn.update(() -> btn.setChecked(ForkQoL.bloomResolution == mode));
                 }
@@ -747,6 +753,8 @@ public class SettingsMenuDialog extends BaseDialog{
                             settings.put(name, mode);
                             MultiCoreConfig.setEffectDedupMode(mode);
                         }).height(36f).minWidth(80f).padRight(4f).get();
+                        btn.marginLeft(10f).marginRight(10f);
+                        btn.getLabel().setWrap(false);
                         btn.getLabel().setFontScale(0.88f);
                         btn.update(() -> btn.setChecked(MultiCoreConfig.effectDedupMode == mode));
                     }

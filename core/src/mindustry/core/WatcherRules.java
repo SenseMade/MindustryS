@@ -246,6 +246,9 @@ public class WatcherRules{
             if(builtIn && !customName && triggerType != null){
                 return triggerType.localizedLabel();
             }
+            if(!customName && id != null && id.startsWith("example.") && Core.bundle != null && Core.bundle.has("watcher." + id)){
+                return Core.bundle.get("watcher." + id);
+            }
             if(name != null && !name.isEmpty()) return name;
             return triggerType != null ? triggerType.localizedLabel() : "";
         }
@@ -404,79 +407,94 @@ public class WatcherRules{
         public String conditionSummaryText(){
             return switch(triggerType){
                 case builtinPowerDeficit -> ForkQoL.powerAlertWarnSec <= 0
-                    ? "Blackout / brownout only"
-                    : "Warn " + Math.round(ForkQoL.powerAlertWarnSec) + "s before blackout";
-                case builtinCoreAttack -> "Core takes damage";
-                case builtinCoreItemEmpty -> "Core item hits 0";
-                case builtinReactorExplosion -> "Reactor explodes";
+                    ? tr("watcher.cond.blackoutonly", "Blackout / brownout only")
+                    : trf("watcher.cond.warnblackout", "Warn {0}s before blackout", Math.round(ForkQoL.powerAlertWarnSec));
+                case builtinCoreAttack -> tr("watcher.cond.coreattack", "Core takes damage");
+                case builtinCoreItemEmpty -> tr("watcher.cond.coreitemempty", "Core item hits 0");
+                case builtinReactorExplosion -> tr("watcher.cond.reactorexplosion", "Reactor explodes");
                 case builtinBlocksDestroyed -> {
                     int min = Math.max(0, Math.round(triggerValue));
-                    yield min > 0 ? ("Allied blocks destroyed > " + min) : "Allied blocks destroyed";
+                    yield min > 0
+                        ? trf("watcher.cond.blocksdestroyed.gt", "Allied blocks destroyed > {0}", min)
+                        : tr("watcher.cond.blocksdestroyed", "Allied blocks destroyed");
                 }
-                case builtinPlayerPing -> "Player location ping";
-                case builtinServerOverlayBlocked -> "Server overlay blocked";
-                case builtinEffectDedupEmergency -> "Effect dedup sustained";
+                case builtinPlayerPing -> tr("watcher.cond.playerping", "Player location ping");
+                case builtinServerOverlayBlocked -> tr("watcher.cond.overlayblocked", "Server overlay blocked");
+                case builtinEffectDedupEmergency -> tr("watcher.cond.dedupemergency", "Effect dedup sustained");
                 case coreItemAmount -> compareOp == CompareOp.always
-                    ? "Always \u00B7 " + displayItemNames(targetName)
+                    ? trf("watcher.cond.always", "Always \u00B7 {0}", displayItemNames(targetName))
                     : displayItemNames(targetName) + " " + compareOp.symbol + " " + fmtNum(triggerValue);
                 case coreItemRate -> compareOp == CompareOp.always
-                    ? "Always \u00B7 " + displayItemNames(targetName) + " rate"
-                    : displayItemNames(targetName) + " rate " + compareOp.symbol + " " + fmtNum(triggerValue) + "/s";
+                    ? trf("watcher.cond.itemrate.always", "Always \u00B7 {0} rate", displayItemNames(targetName))
+                    : trf("watcher.cond.itemrate", "{0} rate {1} {2}/s", displayItemNames(targetName), compareOp.symbol, fmtNum(triggerValue));
                 case powerBatteryPct -> compareOp == CompareOp.always
-                    ? "Always \u00B7 Battery %"
-                    : "Battery " + compareOp.symbol + " " + fmtNum(triggerValue) + "%";
+                    ? tr("watcher.cond.battery.always", "Always \u00B7 Battery %")
+                    : trf("watcher.cond.battery", "Battery {0} {1}%", compareOp.symbol, fmtNum(triggerValue));
                 case powerNetRate -> compareOp == CompareOp.always
-                    ? "Always \u00B7 Net power"
-                    : "Net power " + compareOp.symbol + " " + fmtNum(triggerValue) + "/s";
+                    ? tr("watcher.cond.netpower.always", "Always \u00B7 Net power")
+                    : trf("watcher.cond.netpower", "Net power {0} {1}/s", compareOp.symbol, fmtNum(triggerValue));
                 case powerSatisfactionPct -> compareOp == CompareOp.always
-                    ? "Always \u00B7 Satisfaction %"
-                    : "Satisfaction " + compareOp.symbol + " " + fmtNum(triggerValue) + "%";
-                case unitCount -> compareOp == CompareOp.always
-                    ? "Always \u00B7 " + (flagA ? "Enemy " : "Ally ") + displayUnitNames(targetName)
-                    : (flagA ? "Enemy " : "Ally ") + displayUnitNames(targetName) + " " + compareOp.symbol + " " + fmtNum(triggerValue);
-                case waveReached -> flagA ? ("Every " + Math.max(1, Math.round(triggerValue)) + " waves") : ("Wave >= " + Math.max(1, Math.round(triggerValue)));
+                    ? tr("watcher.cond.satisfaction.always", "Always \u00B7 Satisfaction %")
+                    : trf("watcher.cond.satisfaction", "Satisfaction {0} {1}%", compareOp.symbol, fmtNum(triggerValue));
+                case unitCount -> {
+                    String side = flagA ? tr("watcher.cond.enemy", "Enemy") : tr("watcher.cond.ally", "Ally");
+                    yield compareOp == CompareOp.always
+                        ? trf("watcher.cond.always", "Always \u00B7 {0}", side + " " + displayUnitNames(targetName))
+                        : side + " " + displayUnitNames(targetName) + " " + compareOp.symbol + " " + fmtNum(triggerValue);
+                }
+                case waveReached -> flagA
+                    ? trf("watcher.cond.everywaves", "Every {0} waves", Math.max(1, Math.round(triggerValue)))
+                    : trf("watcher.cond.wavegte", "Wave >= {0}", Math.max(1, Math.round(triggerValue)));
                 case waveTimer -> compareOp == CompareOp.always
-                    ? "Always \u00B7 Wave timer"
-                    : "Next wave <= " + fmtNum(triggerValue) + "s";
+                    ? tr("watcher.cond.wavetimer.always", "Always \u00B7 Wave timer")
+                    : trf("watcher.cond.wavetimer", "Next wave <= {0}s", fmtNum(triggerValue));
                 case reactorDanger -> {
                     boolean hasCryo = triggerValue > 0f;
                     boolean hasHeat = secondaryValue > 0f;
                     String op = matchAll ? " & " : " / ";
-                    if(hasCryo && hasHeat) yield "Cryo < " + fmtNum(triggerValue) + "%" + op + "Heat > " + fmtNum(secondaryValue) + "%";
-                    if(hasCryo) yield "Cryo < " + fmtNum(triggerValue) + "%";
-                    if(hasHeat) yield "Heat > " + fmtNum(secondaryValue) + "%";
-                    yield "Disabled (both 0%)";
+                    String cryoStr = trf("watcher.cond.cryo", "Cryo < {0}%", fmtNum(triggerValue));
+                    String heatStr = trf("watcher.cond.heat", "Heat > {0}%", fmtNum(secondaryValue));
+                    if(hasCryo && hasHeat) yield cryoStr + op + heatStr;
+                    if(hasCryo) yield cryoStr;
+                    if(hasHeat) yield heatStr;
+                    yield tr("watcher.cond.disabled0", "Disabled (both 0%)");
                 }
                 case explosiveHazard -> {
-                    if(flagA && flagB) yield "Blast fuel in gen / Oil+Slag clash";
-                    if(flagA) yield "Blast fuel in generator";
-                    if(flagB) yield "Flammable + hot liquid clash";
-                    yield "No hazards selected";
+                    if(flagA && flagB) yield tr("watcher.cond.hazard.both", "Blast fuel in gen / Oil+Slag clash");
+                    if(flagA) yield tr("watcher.cond.hazard.gen", "Blast fuel in generator");
+                    if(flagB) yield tr("watcher.cond.hazard.liquid", "Flammable + hot liquid clash");
+                    yield tr("watcher.cond.hazard.none", "No hazards selected");
                 }
-                case blockLowHp -> displayBlockNames(targetName) + " HP < " + fmtNum(triggerValue) + "%";
+                case blockLowHp -> trf("watcher.cond.blockhp", "{0} HP < {1}%", displayBlockNames(targetName), fmtNum(triggerValue));
                 case chatKeyword -> {
                     String kw = targetName == null ? "" : targetName.trim();
-                    if(kw.isEmpty()) yield flagA ? "Chat mentions my name" : "Chat keyword (none)";
-                    yield "Chat contains \"" + kw + "\"" + (flagA ? " or name" : "");
+                    if(kw.isEmpty()) yield flagA
+                        ? tr("watcher.cond.chat.mention", "Chat mentions my name")
+                        : tr("watcher.cond.chat.none", "Chat keyword (none)");
+                    yield flagA
+                        ? trf("watcher.cond.chat.containsorname", "Chat contains \"{0}\" or name", kw)
+                        : trf("watcher.cond.chat.contains", "Chat contains \"{0}\"", kw);
                 }
-                case mpMassDeconstruct -> "Break >= " + Math.max(1, Math.round(triggerValue)) + " / " + fmtNum(secondaryValue) + "s";
+                case mpMassDeconstruct -> trf("watcher.cond.breakrate", "Break >= {0} / {1}s", Math.max(1, Math.round(triggerValue)), fmtNum(secondaryValue));
                 case mpDangerousReactor -> {
                     StringBuilder sb = new StringBuilder();
-                    if(triggerValue > 0f) sb.append("<= ").append(fmtNum(triggerValue)).append("t from core");
-                    if(flagA) appendAct(sb, "reactor/no cryo");
-                    if(flagB && triggerValue > 0f) appendAct(sb, "volatile");
-                    if(flagC) appendAct(sb, "blast fuel");
-                    yield sb.length() > 0 ? sb.toString() : "Dangerous build";
+                    if(triggerValue > 0f) sb.append(trf("watcher.cond.nearcore", "<= {0}t from core", fmtNum(triggerValue)));
+                    if(flagA) appendAct(sb, tr("watcher.cond.reactornocryo", "reactor/no cryo"));
+                    if(flagB && triggerValue > 0f) appendAct(sb, tr("watcher.cond.volatile", "volatile"));
+                    if(flagC) appendAct(sb, tr("watcher.cond.blastfuel", "blast fuel"));
+                    yield sb.length() > 0 ? sb.toString() : tr("watcher.cond.dangerousbuild", "Dangerous build");
                 }
                 case mpMaliciousProcessor -> {
                     StringBuilder sb = new StringBuilder();
-                    if(flagA) appendAct(sb, "self-replicate");
-                    if(flagB) appendAct(sb, "build reactor");
-                    if(flagC) appendAct(sb, "deconstruct");
-                    yield sb.length() > 0 ? ("Logic: " + sb) : "Logic guard (none)";
+                    if(flagA) appendAct(sb, tr("watcher.cond.logic.selfrep", "self-replicate"));
+                    if(flagB) appendAct(sb, tr("watcher.cond.logic.reactor", "build reactor"));
+                    if(flagC) appendAct(sb, tr("watcher.cond.logic.deconstruct", "deconstruct"));
+                    yield sb.length() > 0
+                        ? trf("watcher.cond.logic.prefix", "Logic: {0}", sb.toString())
+                        : tr("watcher.cond.logic.none", "Logic guard (none)");
                 }
-                case mpWatchedPlayer -> "Player: " + (targetName == null || targetName.isEmpty() ? "any" : targetName);
-                case mpSuspiciousTamper -> "Tamper >= " + Math.max(1, Math.round(triggerValue)) + " / " + fmtNum(secondaryValue) + "s";
+                case mpWatchedPlayer -> trf("watcher.cond.player", "Player: {0}", (targetName == null || targetName.isEmpty() ? tr("watcher.cond.any", "any") : targetName));
+                case mpSuspiciousTamper -> trf("watcher.cond.tamperrate", "Tamper >= {0} / {1}s", Math.max(1, Math.round(triggerValue)), fmtNum(secondaryValue));
             };
         }
 
@@ -503,7 +521,7 @@ public class WatcherRules{
         }
 
         public static String displayItemNames(@Nullable String name){
-            if(name == null || name.trim().isEmpty()) return "Any item";
+            if(name == null || name.trim().isEmpty()) return tr("watcher.cond.anyitem", "Any item");
             Seq<Item> items = findItems(name);
             if(items.isEmpty()) return name.trim();
             StringBuilder sb = new StringBuilder();
@@ -520,7 +538,7 @@ public class WatcherRules{
         }
 
         public static String displayUnitNames(@Nullable String name){
-            if(name == null || name.trim().isEmpty()) return "units";
+            if(name == null || name.trim().isEmpty()) return tr("watcher.cond.anyunits", "units");
             Seq<UnitType> units = findUnitTypes(name);
             if(units.isEmpty()) return name.trim();
             StringBuilder sb = new StringBuilder();
@@ -537,7 +555,7 @@ public class WatcherRules{
         }
 
         public static String displayBlockNames(@Nullable String name){
-            if(name == null || name.trim().isEmpty()) return "Any block";
+            if(name == null || name.trim().isEmpty()) return tr("watcher.cond.anyblock", "Any block");
             Seq<Block> blocks = findBlocks(name);
             if(blocks.isEmpty()) return name.trim();
             StringBuilder sb = new StringBuilder();
@@ -786,7 +804,7 @@ public class WatcherRules{
         r.combineParam = 60f;
         switch(presetKey){
             case "reactor" -> {
-                r.name = "Thorium Meltdown";
+                r.name = tr("watcher.preset.reactor", "Thorium Meltdown");
                 r.triggerType = TriggerType.reactorDanger;
                 r.triggerValue = 20f;
                 r.reliefValue = 30f;
@@ -798,7 +816,7 @@ public class WatcherRules{
                 r.actionAutoPan = true;
             }
             case "silicon" -> {
-                r.name = "Low Silicon";
+                r.name = tr("watcher.preset.silicon", "Low Silicon");
                 r.triggerType = TriggerType.coreItemAmount;
                 r.targetName = "silicon";
                 r.compareOp = CompareOp.lt;
@@ -809,7 +827,7 @@ public class WatcherRules{
                 r.soundCue = SoundCue.chat;
             }
             case "wave" -> {
-                r.name = "Pre-Wave Snapshot";
+                r.name = tr("watcher.preset.wave", "Pre-Wave Snapshot");
                 r.triggerType = TriggerType.waveTimer;
                 r.compareOp = CompareOp.lte;
                 r.triggerValue = 15f;
@@ -819,7 +837,7 @@ public class WatcherRules{
                 r.actionNotify = true;
             }
             case "mention" -> {
-                r.name = "Chat Mention";
+                r.name = tr("watcher.preset.mention", "Chat Mention");
                 r.triggerType = TriggerType.chatKeyword;
                 r.targetName = "";
                 r.flagA = true;
@@ -830,7 +848,7 @@ public class WatcherRules{
                 r.combineMode = CombineMode.never;
             }
             case "griefer" -> {
-                r.name = "Griefer Watch";
+                r.name = tr("watcher.preset.griefer", "Griefer Watch");
                 r.triggerType = TriggerType.mpMassDeconstruct;
                 r.triggerValue = 6f;
                 r.secondaryValue = 10f;
@@ -840,7 +858,7 @@ public class WatcherRules{
                 r.combineMode = CombineMode.sameSource;
             }
             default -> {
-                r.name = "Low Silicon";
+                r.name = tr("watcher.preset.silicon", "Low Silicon");
                 r.triggerType = TriggerType.coreItemAmount;
                 r.targetName = "silicon";
                 r.compareOp = CompareOp.lt;

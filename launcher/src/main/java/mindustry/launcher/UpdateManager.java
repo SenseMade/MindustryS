@@ -70,13 +70,13 @@ public final class UpdateManager{
 
     static UpdateCheckResult evaluateUpdateCheck(LauncherConfig config, Path dataDir, ReleaseInfo release){
         if(release == null){
-            return new UpdateCheckResult(UpdateCheckResult.State.OFFLINE_OR_NONE, "", "", "No release information available.");
+            return new UpdateCheckResult(UpdateCheckResult.State.OFFLINE_OR_NONE, "", "", LauncherI18n.tr("update.norelease"));
         }
         String desiredAsset = config.targetAssetName();
         String assetName = release.assets().containsKey(desiredAsset) ? desiredAsset
             : (release.assets().containsKey("Mindustry.jar") ? "Mindustry.jar" : null);
         if(assetName == null){
-            return new UpdateCheckResult(UpdateCheckResult.State.OFFLINE_OR_NONE, release.tagName(), "", "Latest release has no JAR asset.");
+            return new UpdateCheckResult(UpdateCheckResult.State.OFFLINE_OR_NONE, release.tagName(), "", LauncherI18n.tr("update.nojar"));
         }
         Path cachedJar = dataDir != null ? dataDir.resolve(assetName) : null;
         String latestTag = release.tagName() == null ? "" : release.tagName().trim();
@@ -85,10 +85,10 @@ public final class UpdateManager{
             && cachedJar != null
             && Files.isRegularFile(cachedJar);
         if(upToDate){
-            return new UpdateCheckResult(UpdateCheckResult.State.UP_TO_DATE, latestTag, assetName, "Up to date (" + latestTag + ")");
+            return new UpdateCheckResult(UpdateCheckResult.State.UP_TO_DATE, latestTag, assetName, LauncherI18n.trf("update.uptodate", latestTag));
         }
         return new UpdateCheckResult(UpdateCheckResult.State.UPDATE_AVAILABLE, latestTag, assetName,
-            latestTag.isEmpty() ? "Update available" : "Update available: " + latestTag);
+            latestTag.isEmpty() ? LauncherI18n.tr("update.available") : LauncherI18n.trf("update.available.tag", latestTag));
     }
 
     /**
@@ -97,14 +97,14 @@ public final class UpdateManager{
     public static UpdateCheckResult checkForUpdate(LauncherConfig config, Path dataDir){
         String repo = (config == null || config.githubRepo == null) ? "" : config.githubRepo.trim();
         if(repo.isEmpty()){
-            return new UpdateCheckResult(UpdateCheckResult.State.NO_REPO, "", "", "GitHub repo not configured.");
+            return new UpdateCheckResult(UpdateCheckResult.State.NO_REPO, "", "", LauncherI18n.tr("update.norepo"));
         }
         try{
             ReleaseInfo release = fetchLatestRelease(repo);
             return evaluateUpdateCheck(config, dataDir, release);
         }catch(IOException e){
             return new UpdateCheckResult(UpdateCheckResult.State.OFFLINE_OR_NONE, "", "",
-                "Update check unavailable (" + e.getMessage() + ")");
+                LauncherI18n.trf("update.unavailable", e.getMessage()));
         }
     }
 
@@ -121,14 +121,14 @@ public final class UpdateManager{
         String repo = config.githubRepo == null ? "" : config.githubRepo.trim();
         if(repo.isEmpty()){
             if(fallback != null){
-                notify(listener, "Ready (" + fallback.getFileName() + ")", 1, 1);
+                notify(listener, LauncherI18n.trf("update.local.ready", fallback.getFileName()), 1, 1);
                 return fallback;
             }
             throw new IOException("No Mindustry JAR found locally. Place Mindustry.jar next to the launcher or configure a GitHub repo.");
         }
 
         try{
-            notify(listener, "Checking " + repo + " for updates...", -1, -1);
+            notify(listener, LauncherI18n.trf("status.check.checking", repo), -1, -1);
             ReleaseInfo release = fetchLatestRelease(repo);
             String desiredAsset = config.targetAssetName();
             String assetName = release.assets().containsKey(desiredAsset) ? desiredAsset
@@ -136,7 +136,7 @@ public final class UpdateManager{
 
             if(assetName == null){
                 if(fallback != null){
-                    notify(listener, "Release missing JAR asset; using local build.", 1, 1);
+                    notify(listener, LauncherI18n.tr("update.missing.jar"), 1, 1);
                     return fallback;
                 }
                 throw new IOException("Latest release '" + release.tagName() + "' does not contain " + desiredAsset + " or Mindustry.jar.");
@@ -148,17 +148,17 @@ public final class UpdateManager{
                 && Files.isRegularFile(cachedJar);
 
             if(upToDate){
-                notify(listener, "Up to date (" + release.tagName() + ")", 1, 1);
+                notify(listener, LauncherI18n.trf("update.uptodate", release.tagName()), 1, 1);
                 return cachedJar;
             }
 
             String downloadUrl = release.assets().get(assetName);
             Path partFile = dataDir.resolve(assetName + ".part");
-            downloadFile(downloadUrl, partFile, "Downloading " + assetName + " (" + release.tagName() + ")...", listener);
+            downloadFile(downloadUrl, partFile, LauncherI18n.trf("update.downloading", assetName, release.tagName()), listener);
 
             String checksumUrl = release.assets().get("checksums.sha256");
             if(checksumUrl != null){
-                notify(listener, "Verifying SHA-256 checksum...", -1, -1);
+                notify(listener, LauncherI18n.tr("update.verifying"), -1, -1);
                 String checksumsText = fetchText(checksumUrl, null);
                 if(!verifySha256(partFile, checksumsText, assetName)){
                     Files.deleteIfExists(partFile);
@@ -171,11 +171,11 @@ public final class UpdateManager{
             if(configFile != null){
                 config.save(configFile);
             }
-            notify(listener, "Updated to " + config.installedTag, 1, 1);
+            notify(listener, LauncherI18n.trf("update.updated", config.installedTag), 1, 1);
             return cachedJar;
         }catch(IOException e){
             if(fallback != null){
-                notify(listener, "Offline / update check skipped; using local build.", 1, 1);
+                notify(listener, LauncherI18n.tr("update.offline"), 1, 1);
                 return fallback;
             }
             throw e;
@@ -284,6 +284,15 @@ public final class UpdateManager{
     }
 
     private static ReleaseInfo fetchLatestRelease(String repo) throws IOException{
+        try{
+            String listJson = fetchText("https://api.github.com/repos/" + repo + "/releases?per_page=10", "application/vnd.github+json");
+            ReleaseInfo fromList = parseGithubReleasesListJson(listJson);
+            if(fromList != null && !fromList.tagName().isEmpty() && !fromList.assets().isEmpty()){
+                return fromList;
+            }
+        }catch(IOException ignored){
+            // Fall through to /releases/latest
+        }
         String json = fetchText("https://api.github.com/repos/" + repo + "/releases/latest", "application/vnd.github+json");
         return parseGithubReleaseJson(json);
     }
@@ -398,7 +407,41 @@ public final class UpdateManager{
         if(!(parsed instanceof Map<?, ?>)){
             return new ReleaseInfo("", Collections.<String, String>emptyMap());
         }
-        Map<?, ?> root = (Map<?, ?>)parsed;
+        return parseReleaseObject((Map<?, ?>)parsed);
+    }
+
+    /**
+     * Parses a GitHub {@code /releases} JSON array and picks the newest non-draft release
+     * (including pre-releases) that contains a game JAR asset.
+     */
+    public static ReleaseInfo parseGithubReleasesListJson(String json){
+        if(json == null || json.trim().isEmpty()){
+            return new ReleaseInfo("", Collections.<String, String>emptyMap());
+        }
+        Object parsed = new JsonScanner(json).parseValue();
+        if(parsed instanceof Map<?, ?>){
+            return parseReleaseObject((Map<?, ?>)parsed);
+        }
+        if(!(parsed instanceof List<?>)){
+            return new ReleaseInfo("", Collections.<String, String>emptyMap());
+        }
+        ReleaseInfo firstNonDraft = null;
+        for(Object entry : (List<?>)parsed){
+            if(!(entry instanceof Map<?, ?>)) continue;
+            Map<?, ?> obj = (Map<?, ?>)entry;
+            if(Boolean.TRUE.equals(obj.get("draft"))) continue;
+            ReleaseInfo info = parseReleaseObject(obj);
+            if(firstNonDraft == null){
+                firstNonDraft = info;
+            }
+            if(info.assets().containsKey("Mindustry.jar") || info.assets().containsKey("Mindustry-steam.jar")){
+                return info;
+            }
+        }
+        return firstNonDraft != null ? firstNonDraft : new ReleaseInfo("", Collections.<String, String>emptyMap());
+    }
+
+    private static ReleaseInfo parseReleaseObject(Map<?, ?> root){
         Object tagObj = root.get("tag_name");
         String tag = tagObj instanceof String ? (String)tagObj : "";
         Map<String, String> assets = new LinkedHashMap<>();

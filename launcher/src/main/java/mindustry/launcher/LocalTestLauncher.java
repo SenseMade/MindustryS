@@ -108,13 +108,14 @@ public final class LocalTestLauncher{
         final LauncherConfig finalConfig = config;
         final boolean finalShowSettings = showSettings;
 
+        LauncherI18n.applyConfigLanguage(finalConfig.language);
         SwingUtilities.invokeLater(() -> {
             LauncherFrame frame = new LauncherFrame(finalConfig, dataDir, configFile, launcherDir, finalShowSettings, true);
             frame.setVisible(true);
             if(!finalShowSettings){
                 frame.startAutoLaunchSequence();
             }else{
-                frame.setStatus("Ready \u2014 select mode or click Launch Local Build.");
+                frame.setStatus(LauncherI18n.tr("status.ready.local"));
             }
         });
     }

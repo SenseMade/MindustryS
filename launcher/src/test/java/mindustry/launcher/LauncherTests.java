@@ -456,4 +456,71 @@ public class LauncherTests{
         cfg.githubRepo = "";
         assertEquals(UpdateManager.UpdateCheckResult.State.NO_REPO, UpdateManager.checkForUpdate(cfg, tempDir).state());
     }
+
+    @Test
+    void testParseGithubReleasesListJsonIncludesPrereleaseAndSkipsDraft(){
+        String json = "[\n"
+            + "  {\n"
+            + "    \"tag_name\": \"v0.6.2-draft\",\n"
+            + "    \"draft\": true,\n"
+            + "    \"prerelease\": true,\n"
+            + "    \"assets\": [{\"name\": \"Mindustry.jar\", \"browser_download_url\": \"https://example.invalid/draft.jar\"}]\n"
+            + "  },\n"
+            + "  {\n"
+            + "    \"tag_name\": \"v0.6.1\",\n"
+            + "    \"draft\": false,\n"
+            + "    \"prerelease\": true,\n"
+            + "    \"assets\": [\n"
+            + "      {\"name\": \"Mindustry.jar\", \"browser_download_url\": \"https://example.invalid/v0.6.1/Mindustry.jar\"},\n"
+            + "      {\"name\": \"checksums.sha256\", \"browser_download_url\": \"https://example.invalid/v0.6.1/checksums.sha256\"}\n"
+            + "    ]\n"
+            + "  },\n"
+            + "  {\n"
+            + "    \"tag_name\": \"v0.5.0\",\n"
+            + "    \"draft\": false,\n"
+            + "    \"prerelease\": false,\n"
+            + "    \"assets\": [{\"name\": \"Mindustry.jar\", \"browser_download_url\": \"https://example.invalid/v0.5.0/Mindustry.jar\"}]\n"
+            + "  }\n"
+            + "]\n";
+
+        UpdateManager.ReleaseInfo info = UpdateManager.parseGithubReleasesListJson(json);
+        assertEquals("v0.6.1", info.tagName());
+        assertEquals("https://example.invalid/v0.6.1/Mindustry.jar", info.assets().get("Mindustry.jar"));
+        assertEquals("https://example.invalid/v0.6.1/checksums.sha256", info.assets().get("checksums.sha256"));
+    }
+
+    @Test
+    void testLauncherLocalizationParityAndLocaleDetection(@TempDir Path tempDir) throws Exception{
+        Properties en = LauncherI18n.loadProperties(LauncherI18n.LANG_EN);
+        Properties zh = LauncherI18n.loadProperties(LauncherI18n.LANG_ZH);
+        Properties ru = LauncherI18n.loadProperties(LauncherI18n.LANG_RU);
+        assertFalse(en.isEmpty());
+        assertEquals(en.stringPropertyNames(), zh.stringPropertyNames(), "ZH bundle keys must match EN");
+        assertEquals(en.stringPropertyNames(), ru.stringPropertyNames(), "RU bundle keys must match EN");
+
+        assertEquals(LauncherI18n.LANG_ZH, LauncherI18n.detectLanguageForLocale(Locale.SIMPLIFIED_CHINESE));
+        assertEquals(LauncherI18n.LANG_RU, LauncherI18n.detectLanguageForLocale(new Locale("ru", "RU")));
+        assertEquals(LauncherI18n.LANG_EN, LauncherI18n.detectLanguageForLocale(Locale.US));
+
+        assertEquals(LauncherI18n.LANG_ZH, LauncherI18n.nextLanguage(LauncherI18n.LANG_EN));
+        assertEquals(LauncherI18n.LANG_RU, LauncherI18n.nextLanguage(LauncherI18n.LANG_ZH));
+        assertEquals(LauncherI18n.LANG_EN, LauncherI18n.nextLanguage(LauncherI18n.LANG_RU));
+
+        LauncherI18n.setLanguage(LauncherI18n.LANG_ZH);
+        assertTrue(LauncherI18n.isChinese());
+        assertEquals("设置", LauncherI18n.tr("header.settings"));
+
+        LauncherI18n.setLanguage(LauncherI18n.LANG_RU);
+        assertFalse(LauncherI18n.isChinese());
+        assertEquals("Настройки", LauncherI18n.tr("header.settings"));
+
+        LauncherI18n.setLanguage(LauncherI18n.LANG_EN);
+
+        // Verify config persists language selection
+        Path cfgFile = tempDir.resolve("lang.properties");
+        LauncherConfig cfg = new LauncherConfig();
+        cfg.language = LauncherI18n.LANG_RU;
+        cfg.save(cfgFile);
+        assertEquals(LauncherI18n.LANG_RU, LauncherConfig.load(cfgFile).language);
+    }
 }

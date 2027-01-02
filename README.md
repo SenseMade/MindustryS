@@ -9,7 +9,7 @@
 ![Java](https://img.shields.io/badge/Java-17%2B-blue)
 [![License](https://img.shields.io/badge/License-GPLv3-green)](LICENSE)
 
-[Performance](#performance) · [Benchmarks](#benchmarks) · [Quality of Life](#quality-of-life) · [Getting Started](#getting-started) · [Compatibility & Safety](#compatibility--safety) · [Build from Source](#building-from-source)
+[Performance](#performance) · [Benchmarks](#benchmarks) · [Quick Start & Guide](#quick-start--user-guide) · [Quality of Life](#quality-of-life) · [Getting Started](#getting-started) · [Compatibility & Safety](#compatibility--safety)
 
 </div>
 
@@ -43,9 +43,24 @@ MindustryS is first and foremost an **engine-level performance fork**. Every cor
 
 ## Benchmarks
 
+Real side-by-side benchmarks comparing **official stock Vanilla `v160.9`** vs. **MindustryS `v0.6.1`** on identical deterministic stress-test worlds (RTX 4060 Laptop GPU, 1280×720, un-throttled live measurements):
+
 <p align="center">
-  <img src="docs/media/performance-benchmarks.png" alt="MindustryS simulation benchmarks and cross-tick time-slicing diagram" width="100%">
+  <img src="docs/media/en/guide_bench_04.jpg" alt="Vanilla v160.9 vs MindustryS v0.6.1 Cross-Tick Time-Slicing and Frame-Time Pacing" width="100%">
 </p>
+
+<p align="center">
+  <img src="docs/media/en/guide_bench_05.jpg" alt="Vanilla v160.9 vs MindustryS v0.6.1 Spatial Draw Grid and Sub-Pixel Zoom LOD" width="100%">
+</p>
+
+| Benchmark Scenario | Vanilla `v160.9` | MindustryS `v0.6.1` | Speedup |
+| :--- | :---: | :---: | :---: |
+| **Multi-Core Simulation** *(9,191 buildings + 371 units firing)* | `53.9 FPS` (`18.56 ms`) | **`81.1 FPS`** (`12.32 ms`) | **1.50x FPS** |
+| **GPU-Instanced Rendering & Lighting** *(night lighting + bloom + 264 units)* | `146.2 FPS` (`6.84 ms`) | **`281.1 FPS`** (`3.56 ms`) | **1.92x FPS** |
+| **Effect Deduplication** *(extreme fireball & explosion spam)* | `125.4 FPS` (`7.97 ms`) | **`310.5 FPS`** (`3.22 ms`) | **2.48x FPS** |
+| **Cross-Tick Time-Slicing & Interpolation** *(60 TPS cap, high-Hz pacing)* | `168.7 FPS` (`p99 14.89 ms`) | **`456.8 FPS`** (`p99 2.22 ms`) | **2.71x FPS · 6.7x flatter p99** |
+| **Spatial Draw Grid & Sub-Pixel Zoom LOD** *(23,927 buildings + 493 units)* | `94.3 FPS` (`10.61 ms`) | **`302.4 FPS`** (`3.31 ms`) | **3.21x FPS** |
+| **Lighting & Bloom Resolution Scaling** *(Low Light 1/8 + Quarter Bloom)* | `166.6 FPS` (`6.00 ms`) | **`324.5 FPS`** (`3.08 ms`) | **1.95x FPS** |
 
 Headless simulation (warmed JIT, MindustryS with P-core affinity vs. default vanilla):
 
@@ -54,8 +69,35 @@ Headless simulation (warmed JIT, MindustryS with P-core affinity vs. default van
 | **Standard Heavy** (~1,900 buildings, 800 turrets, 1,600 units) | `6.08 ms/tick` | `1.49 ms/tick` | **-75%** (`-4.59 ms`) | **4.08x faster** |
 | **Mega Late-Game** (~5,500 buildings, 1,600 turrets, 2,400 units) | `6.63 ms/tick` | `2.40 ms/tick` | **-64%** (`-4.23 ms`) | **2.76x faster** |
 
-- Even when vanilla is also pinned to P-cores (`4.33 ms` / `4.67 ms`), MindustryS cuts tick time by **-66%** (`2.91x`) on Standard Heavy and **-49%** (`1.94x`) on Mega Late-Game.
-- Heavy-base rendering (~2,600 visible blocks) averages **~2.18 ms/frame** with **~80% fewer fallback draw calls** on OpenGL 3.3+ GPUs.
+---
+
+## Quick Start & User Guide
+
+<p align="center">
+  <img src="docs/media/en/guide_qol_02_stickers.jpg" alt="MindustryS Rainbow Stickers and Live Square Camera Viewport" width="100%">
+</p>
+
+<p align="center">
+  <img src="docs/media/demo-stickers-viewport.gif" alt="Live Rainbow Stickers and Square Camera Viewport tracking active combat" width="49%">
+  <img src="docs/media/demo-range-viewer.gif" alt="Live Cursor Range Viewer (F4) sweeping allied and enemy turret perimeters" width="49%">
+  <br>
+  <em>Left: Live square Sticker Viewport tracking real-time laser combat + GPU unit outline. Right: Cursor Range Viewer (<code>F4</code>) dynamically highlighting allied &amp; enemy threats.</em>
+</p>
+
+| Input | Action |
+| :--- | :--- |
+| <kbd>Alt</kbd> + <kbd>Right-Click</kbd> | Pin building, unit, or player-locked **Sticker** |
+| <kbd>Right-Click</kbd> sticker card | Flip **Stats ↔ Live Camera Viewport** (<kbd>Scroll</kbd> zoom · <kbd>Alt</kbd>+<kbd>Scroll</kbd> scroll list) |
+| <kbd>Hold Alt</kbd> + Hover tile | Lock info & open **Tile Forensics** (SP & MP) |
+| <kbd>F4</kbd> (Tap / Hold+<kbd>Scroll</kbd>) | Toggle & resize **Cursor Range Viewer** |
+| <kbd>F7</kbd> · <kbd>F</kbd> / <kbd>B</kbd> · <kbd>1</kbd>–<kbd>0</kbd> | **Rewind Snapshot** · **Temp Info Breakdown** · Jump sidebar tabs |
+
+<p align="center">
+  <strong>Full Product Showcase &amp; Visual Guide (Localized Visuals):</strong>&nbsp;
+  <a href="docs/GUIDE.md"><strong>English</strong></a> ·
+  <a href="docs/GUIDE_zh_CN.md"><strong>简体中文</strong></a> ·
+  <a href="docs/GUIDE_ru.md"><strong>Русский</strong></a>
+</p>
 
 ---
 
@@ -64,10 +106,11 @@ Headless simulation (warmed JIT, MindustryS with P-core affinity vs. default van
 Alongside the engine overhaul, MindustryS includes a clean, vanilla-styled QoL suite — every feature is individually toggleable under **Settings → MindustryS** (with one-click reset to vanilla defaults) and localized in **English, Simplified Chinese (`zh_CN`), and Russian (`ru`)**.
 
 <p align="center">
-  <img src="docs/media/stickers-and-sidebar.png" alt="Left Command Sidebar with Rainbow Stickers, Live Camera Viewport, and GPU Unit Silhouette Highlight" width="49%">
-  <img src="docs/media/temp-info-breakdown.png" alt="Auto-Expanding Temporary Info Tab with Unified Schematic Breakdown" width="49%">
-  <br>
-  <em>Left: Rainbow Spectrum Stickers with right-click Live Camera Viewport and GPU unit silhouette outline. Right: Auto-expanding Temporary Info tab with Schematic Breakdown.</em>
+  <img src="docs/media/en/guide_qol_03_breakdown.jpg" alt="Auto-Expanding Temporary Info Tab with Unified Schematic Breakdown" width="100%">
+</p>
+
+<p align="center">
+  <img src="docs/media/en/guide_qol_07_safety.jpg" alt="Watchers Alert Engine and F7 Off-Thread Instant Rewind" width="100%">
 </p>
 
 ### Command Sidebar, Stickers & Planning
