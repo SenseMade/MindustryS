@@ -321,6 +321,7 @@ public class Renderer implements ApplicationListener{
     @Override
     public void dispose(){
         instanced.dispose();
+        if(lights != null) lights.dispose();
         if(overlays != null) overlays.dispose();
         if(ui != null && ui.sidebarfrag != null) ui.sidebarfrag.disposeStickerViewports();
         Events.fire(new DisposeEvent());
@@ -332,7 +333,7 @@ public class Renderer implements ApplicationListener{
      * Renders a lightweight live mini-camera view of the world into an offscreen FrameBuffer
      * for viewable in-sticker viewports (skips Bloom/Pixelator/UI, preserves main camera &amp; matrices).
      */
-    public void renderStickerViewport(FrameBuffer fbo, float worldX, float worldY, float zoom, @Nullable Color accent){
+    public void renderStickerViewport(FrameBuffer fbo, @Nullable mindustry.ui.Displayable target, float worldX, float worldY, float zoom, @Nullable Color accent){
         if(fbo == null || world == null || world.tiles == null || blocks == null) return;
         float oldCamX = camera.position.x, oldCamY = camera.position.y;
         float oldCamW = camera.width, oldCamH = camera.height;
@@ -342,6 +343,11 @@ public class Renderer implements ApplicationListener{
         boolean oldAnimateWater = animateWater;
         boolean oldAnimateShields = animateShields;
 
+        // Prepare unit silhouette mask BEFORE binding fbo so unitOutlineFbo.end() never unbinds fbo.
+        boolean unitMaskReady = target != null && accent != null && overlays != null && overlays.prepareUnitOutlineMask(target);
+        boolean scissorWasEnabled = Core.gl != null && Core.gl.glIsEnabled(Gl.scissorTest);
+
+        instanced.pushSuppress();
         try{
             float aspect = (float)fbo.getHeight() / Math.max(1, fbo.getWidth());
             float viewW = 180f / Mathf.clamp(zoom, 0.45f, 3.0f);
@@ -358,11 +364,13 @@ public class Renderer implements ApplicationListener{
             animateWater = false;
             animateShields = false;
 
+            if(scissorWasEnabled) Gl.disable(Gl.scissorTest);
             fbo.begin(clearColor);
             Draw.reset();
             Draw.proj(camera);
             Draw.sort(true);
 
+            blocks.invalidateViewCache();
             blocks.processBlocks();
 
             Draw.draw(Layer.background, this::drawBackground);
@@ -382,16 +390,9 @@ public class Renderer implements ApplicationListener{
                 if(d != null) mindustry.mod.ModFaultQuarantine.runEntityDraw(d);
             });
 
-            if(accent != null){
+            if(target != null && accent != null && overlays != null){
                 Draw.draw(Layer.overlayUI, () -> {
-                    Draw.color(accent, 0.9f);
-                    Lines.stroke(1.4f);
-                    float r = 6f;
-                    Lines.line(worldX - r, worldY, worldX - 2.5f, worldY);
-                    Lines.line(worldX + 2.5f, worldY, worldX + r, worldY);
-                    Lines.line(worldX, worldY - r, worldX, worldY - 2.5f);
-                    Lines.line(worldX, worldY + 2.5f, worldX, worldY + r);
-                    Draw.reset();
+                    overlays.drawPreparedStickerTargetHighlight(target, accent, unitMaskReady);
                 });
             }
 
@@ -399,18 +400,25 @@ public class Renderer implements ApplicationListener{
             Draw.sort(false);
             fbo.end();
         }finally{
+            instanced.popSuppress();
+            if(scissorWasEnabled) Gl.enable(Gl.scissorTest);
             animateWater = oldAnimateWater;
             animateShields = oldAnimateShields;
             camera.position.set(oldCamX, oldCamY);
             camera.width = oldCamW;
             camera.height = oldCamH;
             camera.update();
+            blocks.invalidateViewCache();
             Lod.disable = oldLodDisable;
             Lod.update();
             Draw.proj(stickerOldProj);
             Draw.trans(stickerOldTrans);
             Draw.reset();
         }
+    }
+
+    public void renderStickerViewport(FrameBuffer fbo, float worldX, float worldY, float zoom, @Nullable Color accent){
+        renderStickerViewport(fbo, null, worldX, worldY, zoom, accent);
     }
 
     @Override

@@ -9,16 +9,17 @@ import arc.math.geom.*;
 import arc.struct.*;
 import arc.util.*;
 import mindustry.*;
+import mindustry.core.*;
 
 import static mindustry.Vars.*;
 
 /** Renders overlay lights. Client only. */
-public class LightRenderer{
-    private static final int scaling = 4;
+public class LightRenderer implements Disposable{
     private static final float CULL_PAD = 16f;
 
     private float[] vertices = new float[24];
     private FrameBuffer buffer = new FrameBuffer();
+    private @Nullable InstancedSpriteBucket circleBucket;
     private Seq<Runnable> lights = new Seq<>(Runnable.class);
     private Seq<CircleLight> circles = new Seq<>(CircleLight.class);
     private Seq<RegionLight> regions = new Seq<>(RegionLight.class);
@@ -55,12 +56,13 @@ public class LightRenderer{
         if(!enabled() || radius <= 0f || !isVisible(x, y, radius)) return;
 
         float res = Color.toFloatBits(color.r, color.g, color.b, opacity);
+        int rgba = InstancedSpriteBucket.packRgba(color.r, color.g, color.b, opacity);
 
         if(circles.size <= circleIndex) circles.add(new CircleLight());
 
         //pool circles to prevent runaway GC usage from lambda capturing
         var light = circles.items[circleIndex];
-        light.set(x, y, res, radius);
+        light.set(x, y, res, rgba, radius);
 
         circleIndex ++;
     }
@@ -221,7 +223,8 @@ public class LightRenderer{
             circleMidRegion = Core.atlas.find("circle-mid");
         }
 
-        buffer.resize(Core.graphics.getWidth()/scaling, Core.graphics.getHeight()/scaling);
+        int div = ForkQoL.lightResolutionDivisor();
+        buffer.resize(Math.max(4, Core.graphics.getWidth() / div), Math.max(4, Core.graphics.getHeight() / div));
 
         Draw.color();
         buffer.begin(Color.clear);
@@ -247,10 +250,32 @@ public class LightRenderer{
                 drawLineLight(lines.items[i], circleEndRegion, circleMidRegion);
             }
         }
-        for(int i = 0; i < circleIndex; i++){
-            var cir = circles.items[i];
-            Draw.color(cir.color);
-            Draw.rect(circleRegion, cir.x, cir.y, cir.radius * 2, cir.radius * 2);
+        if(circleIndex > 0){
+            if(circleRegion != null && circleRegion.texture != null
+                && renderer != null && renderer.instanced != null && renderer.instanced.canFlushImmediate()){
+                if(circleBucket == null){
+                    circleBucket = new InstancedSpriteBucket(1024, InstancedSpriteBucket.maxInstances);
+                }
+                circleBucket.clear();
+                for(int i = 0; i < circleIndex; i++){
+                    var cir = circles.items[i];
+                    float diameter = cir.radius * 2f;
+                    if(!circleBucket.tryAddPackedRgba(circleRegion, cir.x, cir.y, diameter, diameter, 0f, cir.rgba)){
+                        renderer.instanced.flushImmediateBucket(circleBucket);
+                        if(!circleBucket.tryAddPackedRgba(circleRegion, cir.x, cir.y, diameter, diameter, 0f, cir.rgba)){
+                            Draw.color(cir.color);
+                            Draw.rect(circleRegion, cir.x, cir.y, diameter, diameter);
+                        }
+                    }
+                }
+                renderer.instanced.flushImmediateBucket(circleBucket);
+            }else{
+                for(int i = 0; i < circleIndex; i++){
+                    var cir = circles.items[i];
+                    Draw.color(cir.color);
+                    Draw.rect(circleRegion, cir.x, cir.y, cir.radius * 2, cir.radius * 2);
+                }
+            }
         }
         Draw.reset();
         Draw.sort(true);
@@ -267,13 +292,26 @@ public class LightRenderer{
         lineIndex = 0;
     }
 
+    @Override
+    public void dispose(){
+        if(circleBucket != null){
+            circleBucket.dispose();
+            circleBucket = null;
+        }
+        if(buffer != null){
+            buffer.dispose();
+        }
+    }
+
     static class CircleLight{
         float x, y, color, radius;
+        int rgba;
 
-        public void set(float x, float y, float color, float radius){
+        public void set(float x, float y, float color, int rgba, float radius){
             this.x = x;
             this.y = y;
             this.color = color;
+            this.rgba = rgba;
             this.radius = radius;
         }
     }

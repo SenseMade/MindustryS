@@ -177,7 +177,7 @@ public class PlacementFragment{
             return b.isValid();
         }
         if(target instanceof Unit u){
-            return u.isValid() && !u.isPlayer();
+            return u.isValid();
         }
         return false;
     }

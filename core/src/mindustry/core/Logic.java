@@ -606,6 +606,7 @@ public class Logic implements ApplicationListener{
         if(!editor) parallelBullets.updateAndCollide(Groups.bullet);
         PerfCounter.bulletUpdate.end();
 
+        Groups.draw.invalidateDrawGrid();
         PerfCounter.entityUpdate.end();
     }
 
@@ -752,6 +753,7 @@ public class Logic implements ApplicationListener{
                 unitSliceIndex = 0;
                 return true;
             }finally{
+                Groups.draw.invalidateDrawGrid();
                 PerfCounter.entityUpdate.endPart();
                 executingSimSlice = false;
                 Time.delta = prevDelta;

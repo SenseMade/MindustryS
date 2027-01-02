@@ -139,6 +139,10 @@ public final class InstancedSpriteBucket{
         return tryAddPacked(region, x, y, width, height, rotationDeg, WHITE_RGBA, CLEAR_MIX);
     }
 
+    public boolean tryAddPackedRgba(TextureRegion region, float x, float y, float width, float height, float rotationDeg, int rgba){
+        return tryAddPacked(region, x, y, width, height, rotationDeg, rgba, CLEAR_MIX);
+    }
+
     public boolean tryAdd(TextureRegion region, float x, float y, float width, float height, float rotationDeg, Color color, @Nullable Color mixColor){
         int rgba = packRgba(color.r, color.g, color.b, color.a);
         int mixRgba = mixColor == null ? CLEAR_MIX : packRgba(mixColor.r, mixColor.g, mixColor.b, mixColor.a);
@@ -217,7 +221,7 @@ public final class InstancedSpriteBucket{
         return iv <= 0 ? 0 : (iv >= 255 ? 255 : iv);
     }
 
-    private static int packRgba(float r, float g, float b, float a){
+    public static int packRgba(float r, float g, float b, float a){
         int ri = toByteInt(r), gi = toByteInt(g), bi = toByteInt(b), ai = toByteInt(a);
         return littleEndian
             ? (ri | (gi << 8) | (bi << 16) | (ai << 24))
@@ -337,11 +341,13 @@ public final class InstancedSpriteBucket{
         int uploadBytes = count * strideBytes;
         buffer.position(0);
         buffer.limit(uploadBytes);
-        if(uploadBytes > vboAllocatedBytes[slot]){
-            int allocBytes = capacity * strideBytes;
-            Core.gl20.glBufferData(Gl.arrayBuffer, allocBytes, null, Gl.streamDraw);
+        int allocBytes = capacity * strideBytes;
+        if(allocBytes > vboAllocatedBytes[slot]){
             vboAllocatedBytes[slot] = allocBytes;
         }
+        // Explicitly orphan the VBO store before uploading so drivers with deep command queues
+        // at high FPS never stall waiting on an in-flight ring slot.
+        Core.gl20.glBufferData(Gl.arrayBuffer, vboAllocatedBytes[slot], null, Gl.streamDraw);
         Core.gl20.glBufferSubData(Gl.arrayBuffer, 0, uploadBytes, buffer);
 
         int drawCalls = 0;

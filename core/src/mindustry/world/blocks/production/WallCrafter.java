@@ -144,8 +144,14 @@ public class WallCrafter extends Block{
     public void drawPlace(int x, int y, int rotation, boolean valid){
         float eff = getEfficiency(x, y, rotation, null, null);
         float actual = 60f / drillTime * eff;
-        float max = 60f / drillTime * size;
-        drawPlaceText(Drill.formatDrillPlaceText(actual, max, maxBoostMultiplier()), x, y, valid);
+        float width = drawPlaceText(Drill.formatDrillPlaceText(actual, maxBoostMultiplier(), Drill.resolveBoosterColor(this)), x, y, valid ? Pal.accent : Pal.remove, false);
+        if(output != null){
+            float dx = x * tilesize + offset - width/2f - 4f, dy = y * tilesize + offset + size * tilesize / 2f + 5, s = iconSmall / 4f;
+            Draw.mixcol(arc.graphics.Color.darkGray, 1f);
+            Draw.rect(output.fullIcon, dx, dy - 1, s, s);
+            Draw.reset();
+            Draw.rect(output.fullIcon, dx, dy, s, s);
+        }
     }
     @Override
     public boolean canPlaceOn(Tile tile, Team team, int rotation){

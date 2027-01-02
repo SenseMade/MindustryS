@@ -117,14 +117,49 @@ public class Drill extends Block{
         return max > 0f ? (Strings.fixed(actual, 2) + "/" + Strings.fixed(max, 2)) : Strings.fixed(actual, 2);
     }
 
-    /** Formats single- or two-line placement text with unboosted and (if boostable) boosted {@code actual/max} rates. */
-    public static String formatDrillPlaceText(float actual, float max, float boostMultiplier){
-        String line1 = Core.bundle.format("bar.drillspeed", formatDrillSpeedRatio(actual, max));
-        if(boostMultiplier > 1.001f){
-            return line1 + "\n" + Core.bundle.format("bar.drillspeed.boosted",
-                formatDrillSpeedRatio(actual * boostMultiplier, max * boostMultiplier));
+    /** Resolves the color of the resource (liquid or item) used to boost a drill/crafter, or Pal.boostTo if none. */
+    public static Color resolveBoosterColor(@Nullable Block block){
+        if(block != null){
+            Consume c = block.findConsumer(f -> f.booster && (f instanceof ConsumeLiquidBase || f instanceof ConsumeItems));
+            if(c instanceof ConsumeLiquid cl && cl.liquid != null) return cl.liquid.color;
+            if(c instanceof ConsumeLiquids cls && cls.liquids != null && cls.liquids.length > 0 && cls.liquids[0].liquid != null) return cls.liquids[0].liquid.color;
+            if(c instanceof ConsumeItems ci && ci.items != null && ci.items.length > 0 && ci.items[0].item != null) return ci.items[0].item.color;
+            if(c instanceof ConsumeLiquidFilter clf && content != null){
+                for(Liquid l : content.liquids()){
+                    if(clf.filter != null && clf.filter.get(l)) return l.color;
+                }
+            }
         }
-        return line1;
+        return Pal.boostTo;
+    }
+
+    private static final float[] tmpBoosterHsv = new float[3];
+
+    /** Applies a minimum HSV brightness floor (plus gentle blue legibility lift) for boosted drill text. */
+    public static Color brightenBoosterColor(@Nullable Color src, Color out){
+        Color base = src != null ? src : Pal.boostTo;
+        base.toHsv(tmpBoosterHsv);
+        float h = tmpBoosterHsv[0];
+        float s = tmpBoosterHsv[1];
+        float v = Math.max(tmpBoosterHsv[2], 0.88f);
+        if(h >= 205f && h <= 265f){
+            v = Math.max(v, 0.96f);
+            s = Math.min(s, 0.62f);
+        }
+        out.fromHsv(h, s, v);
+        out.a = 1f;
+        return out;
+    }
+
+    /** Formats single-row placement speed: {@code speed/boosted} (boosted in brightened booster resource color), or {@code speed}. */
+    public static String formatDrillPlaceText(float actual, float boostMultiplier, @Nullable Color boosterColor){
+        String base = Strings.fixed(actual, 2);
+        if(boostMultiplier > 1.001f){
+            String hex = brightenBoosterColor(boosterColor, Tmp.c3).toString();
+            if(hex.length() > 6) hex = hex.substring(0, 6);
+            return base + "/[#" + hex + "]" + Strings.fixed(actual * boostMultiplier, 2) + "[]";
+        }
+        return base;
     }
 
     @Override
@@ -168,34 +203,10 @@ public class Drill extends Block{
         countOre(tile);
 
         if(returnItem != null){
-            // Subtle per-tile footprint highlight showing which tiles actually contribute ore
-            for(Tile other : tile.getLinkedTilesAs(this, tempTiles)){
-                if(other == null) continue;
-                if(getDrop(other) == returnItem){
-                    Draw.color(returnItem.color, 0.24f);
-                    Fill.square(other.worldx(), other.worldy(), tilesize * 0.45f);
-                    Draw.color(returnItem.color, 0.78f);
-                    Lines.stroke(0.8f);
-                    Lines.square(other.worldx(), other.worldy(), tilesize * 0.45f);
-                }else if(canMine(other)){
-                    Draw.color(Color.gray, 0.45f);
-                    Lines.stroke(0.6f);
-                    Lines.square(other.worldx(), other.worldy(), tilesize * 0.40f);
-                }
-            }
-            Draw.reset();
-
             float perTile = 60f / getDrillTime(returnItem);
             float actual = perTile * returnCount;
-            float max = perTile * (size * size);
-            float boost = maxBoostMultiplier();
-            boolean hasBoost = boost > 1.001f;
-
-            float width = drawPlaceText(formatDrillPlaceText(actual, max, boost), x, y, valid);
-            float lineStep = hasBoost ? (Fonts.outline.getData().lineHeight * (1f / 4f / arc.scene.ui.layout.Scl.scl(1f))) : 0f;
-            float dx = x * tilesize + offset - width/2f - 4f;
-            float dy = y * tilesize + offset + size * tilesize / 2f + 5f + lineStep;
-            float s = iconSmall / 4f;
+            float width = drawPlaceText(formatDrillPlaceText(actual, maxBoostMultiplier(), resolveBoosterColor(this)), x, y, valid ? Pal.accent : Pal.remove, false);
+            float dx = x * tilesize + offset - width/2f - 4f, dy = y * tilesize + offset + size * tilesize / 2f + 5, s = iconSmall / 4f;
             Draw.mixcol(Color.darkGray, 1f);
             Draw.rect(returnItem.fullIcon, dx, dy - 1, s, s);
             Draw.reset();

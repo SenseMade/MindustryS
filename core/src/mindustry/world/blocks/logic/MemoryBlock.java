@@ -22,6 +22,8 @@ public class MemoryBlock extends Block{
         solid = true;
         group = BlockGroup.logic;
         drawDisabled = false;
+        drawCached = true;
+        drawDynamic = false;
         envEnabled = Env.any;
         canOverdrive = false;
     }

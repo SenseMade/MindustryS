@@ -395,6 +395,39 @@ public final class InstancedRenderer implements Disposable{
         return inWorldDraw && suppressDepth == 0 && Core.batch instanceof TrackedSpriteBatch tsb && tsb.isDefaultShaderAndBlending();
     }
 
+    /** Returns true when an immediate off-layer instanced flush (e.g. LightRenderer FBO pass) is supported. */
+    public boolean canFlushImmediate(){
+        return MultiCoreConfig.gpuInstancing && suppressDepth == 0 && isAvailable() && shader != null && quadVbo != -1;
+    }
+
+    /**
+     * Immediately flushes a caller-owned bucket using the current projection matrix and active GL blend state
+     * (preserving custom blend equations such as {@code LightRenderer}'s {@code GL_MAX} alpha pass).
+     */
+    public int flushImmediateBucket(InstancedSpriteBucket bucket){
+        if(bucket == null) return 0;
+        int n = bucket.count();
+        if(n == 0 || !canFlushImmediate()){
+            bucket.clear();
+            return 0;
+        }
+        Draw.flush();
+        shader.bind();
+        shader.setUniformMatrix4("u_projTrans", Draw.proj());
+        Core.gl20.glEnable(Gl.blend);
+        int calls;
+        if(MultiCoreConfig.profileRender){
+            long t0 = System.nanoTime();
+            calls = bucket.flushBound(quadVbo, locQuadPos, locPosSize, locUv, locRot, locColor, locMixColor);
+            RenderProfiler.add(RenderProfiler.S_INST, System.nanoTime() - t0);
+        }else{
+            calls = bucket.flushBound(quadVbo, locQuadPos, locPosSize, locUv, locRot, locColor, locMixColor);
+        }
+        frameInstances += n;
+        frameDrawCalls += calls;
+        return calls;
+    }
+
     public boolean isBlockLayerActive(float expectedZ){
         return inWorldDraw
             && suppressDepth == 0

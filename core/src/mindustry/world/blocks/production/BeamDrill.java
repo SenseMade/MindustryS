@@ -187,16 +187,9 @@ public class BeamDrill extends Block{
         if(item != null){
             float perBeam = 60f / getDrillTime(item);
             float actual = perBeam * count;
-            float max = perBeam * size;
-            float boost = maxBoostMultiplier();
-            boolean hasBoost = boost > 1.001f;
-
-            float width = drawPlaceText(Drill.formatDrillPlaceText(actual, max, boost), x, y, valid);
+            float width = drawPlaceText(Drill.formatDrillPlaceText(actual, maxBoostMultiplier(), Drill.resolveBoosterColor(this)), x, y, valid ? Pal.accent : Pal.remove, false);
             if(!multiple){
-                float lineStep = hasBoost ? (Fonts.outline.getData().lineHeight * (1f / 4f / arc.scene.ui.layout.Scl.scl(1f))) : 0f;
-                float dx = x * tilesize + offset - width/2f - 4f;
-                float dy = y * tilesize + offset + size * tilesize / 2f + 5f + lineStep;
-                float s = iconSmall / 4f;
+                float dx = x * tilesize + offset - width/2f - 4f, dy = y * tilesize + offset + size * tilesize / 2f + 5, s = iconSmall / 4f;
                 Draw.mixcol(Color.darkGray, 1f);
                 Draw.rect(item.fullIcon, dx, dy - 1, s, s);
                 Draw.reset();

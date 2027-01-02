@@ -33,8 +33,8 @@ MindustryS is first and foremost an **engine-level performance fork**. Every cor
 
 - **Multi-Core Simulation:** Parallelizes buildings (4-color spatial chunking), turrets, projectors, units, bullets, collisions, power graphs, and effects across up to 8 worker threads — with automatic main-thread routing for modded entities to preserve compatibility.
 - **Cross-Tick Pipelined Time-Slicing & Render Interpolation:** Optional **Sim Tick Cap** (`60–240 TPS`, or **Uncapped** by default) slices heavy simulation ticks evenly across rendered frames with zero-GC interpolation for units, bullets, turrets, effects, and camera follow — delivering flat, hitch-free high-refresh frame pacing while preserving exact vanilla simulation order.
-- **GPU Instanced World Rendering:** OpenGL 3.3+ instancing batches conveyors, ducts, conduits, walls, status indicators, and sprites (~80% fewer fallback draw calls), paired with spatial block indexing and overscan caching (clean automatic fallback on older GPUs).
-- **Sub-Pixel Zoom LOD & 3-Way Bloom Resolution:** 3-tier distance culling skips invisible sub-pixel details when zoomed out, and selectable **Full / Half / Quarter** bloom capture resolution cuts bloom pixel fill by **75%–94%** with the same glow radius.
+- **GPU Instanced World & Lighting Rendering:** OpenGL 3.3+ instancing with explicit VBO buffer orphaning batches conveyors, ducts, conduits, walls, status indicators, units, bullets, and dynamic circle lights (~80% fewer fallback draw calls), paired with spatial block indexing, overscan caching, and coarse **Spatial Grid Culling** for entity draws and Sticker Viewports (clean automatic fallback on older GPUs).
+- **Sub-Pixel Zoom LOD, Bloom & Lighting Resolution:** 3-tier distance culling skips invisible sub-pixel details when zoomed out; selectable **Full / Half / Quarter** bloom capture resolution cuts bloom pixel fill by **75%–94%**, and **High / Medium / Low** lighting resolution trims GPU fillrate on dark maps.
 - **Adaptive Effect Deduplication:** Merges stacked combat effects across 5 presets (**Off**, **Conservative**, **Balanced**, **Aggressive**, **Dynamic**), backed by a pre-baked vanilla size cache (~10 ms startup) and automatic background probing for modded effects.
 - **P-Core Affinity & Clean Frame Policy:** The dedicated launcher pins hybrid Intel/AMD CPUs (Windows) to **Performance Cores (P-cores)**. The Main Menu caps to your monitor's refresh rate, while gameplay runs unthrottled — even when unfocused — with smooth Windows dGPU borderless fullscreen and native IME support.
 - **Compare Live Anytime:** Toggle **Multi-Core Engine**, **GPU Instanced Rendering**, **Sim Tick Cap**, **Zoom LOD**, and **Effect Deduplication** live under **Settings → MindustryS** on your own saves.
@@ -72,17 +72,17 @@ Alongside the engine overhaul, MindustryS includes a clean, vanilla-styled QoL s
 
 ### Command Sidebar, Stickers & Planning
 - **Left Command Sidebar & Mod HUD Merger:** Unified hover/pin sidebar for **Chat**, **Watchers**, **Console**, **Stickers**, **Rewind**, and **Pinned Schematic Tags**, plus a **Sidebar Tool API** and automatic **Mod HUD Merger & Reflow** to dock floating mod panels cleanly into sidebar tabs (`Alt + Scroll` scrolls the outer tab directly above nested widgets).
-- **Rainbow Spectrum Stickers + Live Viewports:** Pin live building or unit cards (`Alt + Click`) with auto-allocated spectrum colors, always-on world halos / GPU unit silhouette outlines, and **Right-Click** to flip any sticker into a zoomable live camera viewport.
-- **Temporary Contextual Info Tab:** Auto-expands and auto-collapses to show **Unified Schematic Breakdown** (building counts, core costs, net power/item/liquid rates) when holding a schematic, dragging a region, or mass-deconstructing/rebuilding, plus **`Alt`-Hover Tile Forensics** (per-tile build/config/break history in SP & MP).
+- **Rainbow Spectrum Stickers + Live Viewports:** Pin live building, unit, or player-locked cards (`Alt + Click` — player stickers automatically rebind across respawns and unit switches) with auto-allocated spectrum colors, always-on world halos / GPU unit silhouette outlines, and **Right-Click** to flip any sticker into a zoomable square live camera viewport.
+- **Temporary Contextual Info Tab:** Auto-expands and auto-collapses smoothly to show **Unified Schematic Breakdown** (building counts, core costs, net power/item/liquid rates) when holding a schematic, dragging a region (`F`), or rebuilding ghosts (`B`), plus **`Alt`-Hover Tile Forensics** (per-tile build/config/break history in SP & MP).
 - **Watchers & Rewind Snapshots:** Custom rule engine & live HUD trackers (reactor/explosive hazards, power deficit, core empty, destruction thresholds, malicious processor guard) alongside automatic/manual (`F7`) off-thread rewind snapshots and forced-pause Game Over.
 
 ### Multiplayer, Mod Safety & Input
-- **High-Ping MP Motion Smoothing & Telemetry:** Jitter-buffered remote entity interpolation (zero added local input lag) with clean top-right `version / fps / tps / ping` HUD readouts and auto-hiding loss/jitter telemetry.
+- **Clean MP Network Telemetry:** Burst-coalesced UDP snapshot cadence, loss %, jitter, and server TPS tracking with clean top-right `version / fps / tps / ping` HUD readouts (auto-hiding telemetry on clean connections) and 100% vanilla entity sync.
 - **Mod Fault Quarantine:** Engine-boundary crash isolation catches faulty mod blocks, units, bullets, and event hooks before they crash your match, with a built-in Fault Log dialog (copy trace / retry / clear).
-- **Multiplayer Helpers:** Built-in **Chat Translation** (36-language game-term glossary), **Ghost-Plan Assist** (`B`), **Press-and-Release Quick Config** with animated linkage visuals, and an in-game **Server Switcher**.
+- **Multiplayer Helpers:** Built-in **Chat Translation** (36-language game-term glossary), **Ghost-Plan Assist** (`B`), **Press-and-Release Quick Config** with bounded nearest-cone drag-connect (bridges, power nodes, mass drivers, logic processors) & clean gold linkage animations, and an in-game **Server Switcher**.
 
 ### Overlays, Audio & Utilities
-- **Gameplay & Combat Overlays:** Live **Drill Placement Yield** (`actual/max` + boosted preview & built drill bars), **Cursor-Centered Range Viewer** with combined perimeter outlines, **Detailed Sprite Minimap**, compact unit HP/status/item bars, floating damage/heal numbers, and compact wave & core-item HUDs.
+- **Gameplay & Combat Overlays:** Clean single-row **Drill Placement Yield** (`speed/boosted` in booster color, plus `actual/max` built drill hover bars), **Cursor-Centered Range Viewer** with combined perimeter outlines, **Detailed Sprite Minimap**, compact unit HP/status/item bars, floating damage/heal numbers, and compact wave & core-item HUDs.
 - **Logic, Audio & Customization:** Ranked **Logic Editor Autocomplete** + live processor variable hover, zoom-aware **Audio Balancer** + background mute, **Campaign Buildings in Custom Games** + mid-game Rules editor, **Unlimited Schematic Size**, and **Icon Studio**.
 
 ---
@@ -125,7 +125,7 @@ Requires [JDK 17](https://adoptium.net/temurin/releases/?os=any&arch=any&version
   - Desktop JAR: `gradlew.bat desktop:dist` → `desktop/build/libs/Mindustry.jar`
   - Server JAR: `gradlew.bat server:dist` → `server/build/libs/server-release.jar`
   - Launcher JAR: `gradlew.bat :launcher:jar` → `launcher/build/libs/MindustryS-Launcher.jar`
-  - Tests: `gradlew.bat :tests:test :launcher:test` (**525 automated tests**: 509 upstream + MindustryS core/simulation/QoL tests + 16 launcher tests)
+  - Tests: `gradlew.bat :tests:test :launcher:test` (**531 automated tests**: 515 upstream + MindustryS core/simulation/QoL tests + 16 launcher tests)
 - **Linux / macOS:** Replace `gradlew.bat` with `./gradlew` (run `chmod +x ./gradlew` once if needed).
 
 </details>

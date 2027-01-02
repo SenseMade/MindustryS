@@ -83,12 +83,19 @@ public final class ForkQoL{
     public static final int BLOOM_RES_HALF = 1;
     public static final int BLOOM_RES_QUARTER = 2;
     public static int bloomResolution = BLOOM_RES_FULL;
+    public static final int LIGHT_RES_HIGH = 0;
+    public static final int LIGHT_RES_MEDIUM = 1;
+    public static final int LIGHT_RES_LOW = 2;
+    public static int lightResolution = LIGHT_RES_HIGH;
     public static boolean zoomLod = true;
-    public static boolean mpMotionSmoothing = true;
     public static boolean modFaultQuarantine = true;
 
     public static int bloomResolutionDivisor(){
         return bloomResolution == BLOOM_RES_QUARTER ? 4 : (bloomResolution == BLOOM_RES_HALF ? 2 : 1);
+    }
+
+    public static int lightResolutionDivisor(){
+        return lightResolution == LIGHT_RES_LOW ? 8 : (lightResolution == LIGHT_RES_MEDIUM ? 6 : 4);
     }
     public static boolean showHiddenContent = false;
     public static boolean chatAutoTranslate = false;
@@ -605,8 +612,8 @@ public final class ForkQoL{
         int savedTickCap = Core.settings.getInt("qol.simtickcap", SimTickPacer.SLIDER_UNCAPPED_VALUE);
         simTickCap = (savedTickCap >= SimTickPacer.MIN_CAP_TPS && savedTickCap <= SimTickPacer.MAX_CAP_TPS) ? savedTickCap : SimTickPacer.TPS_UNCAPPED;
         bloomResolution = Mathf.clamp(Core.settings.getInt("qol.bloomresolution", BLOOM_RES_FULL), BLOOM_RES_FULL, BLOOM_RES_QUARTER);
+        lightResolution = Mathf.clamp(Core.settings.getInt("qol.lightresolution", LIGHT_RES_HIGH), LIGHT_RES_HIGH, LIGHT_RES_LOW);
         zoomLod = Core.settings.getBool("qol.zoomlod", true);
-        mpMotionSmoothing = Core.settings.getBool("qol.mp.motionsmoothing", true);
         modFaultQuarantine = Core.settings.getBool("qol.modquarantine", true);
         showHiddenContent = Core.settings.getBool("qol.showhiddencontent", false);
         chatAutoTranslate = Core.settings.getBool("qol.chatautotranslate", false);
@@ -673,7 +680,8 @@ public final class ForkQoL{
         gameOverForcedPause = false;
         minimapQuality = MINIMAP_VANILLA;
         minimapShowUnits = true;
-        mpMotionSmoothing = false;
+        bloomResolution = BLOOM_RES_FULL;
+        lightResolution = LIGHT_RES_HIGH;
         modFaultQuarantine = false;
         showHiddenContent = false;
         chatAutoTranslate = false;
@@ -724,7 +732,6 @@ public final class ForkQoL{
             Core.settings.put("qol.gameoverforcedpause", false);
             Core.settings.put("qol.minimapquality", MINIMAP_VANILLA);
             Core.settings.put("qol.minimapshowunits", true);
-            Core.settings.put("qol.mp.motionsmoothing", false);
             Core.settings.put("qol.modquarantine", false);
             Core.settings.put("qol.showhiddencontent", false);
             Core.settings.put("qol.chatautotranslate", false);

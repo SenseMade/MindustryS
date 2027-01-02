@@ -567,7 +567,7 @@ public class WatcherRuleDialog extends BaseDialog{
         chipRow.add(createChamferButton(tr("watcher.action.sendchat", "Send Chat"), Color.white, () -> editing.actionSendChat, () -> {
             editing.actionSendChat = !editing.actionSendChat;
             if(editing.actionSendChat && (editing.chatMessage == null || editing.chatMessage.trim().isEmpty())){
-                editing.chatMessage = WatcherRule.DEFAULT_CHAT_TEMPLATE;
+                editing.chatMessage = WatcherRule.defaultChatTemplate();
             }
             rebuildChatSub(innerW);
         })).height(28f);
@@ -791,8 +791,12 @@ public class WatcherRuleDialog extends BaseDialog{
         }
         inner.add(head).left().padBottom(6f).row();
 
-        chatMsgField = new TextField(editing.chatMessage);
-        chatMsgField.setMessageText(WatcherRule.DEFAULT_CHAT_TEMPLATE);
+        String displayMsg = editing.chatMessage;
+        if(WatcherRule.DEFAULT_CHAT_TEMPLATE.equals(displayMsg != null ? displayMsg.trim() : "")){
+            displayMsg = WatcherRule.defaultChatTemplate();
+        }
+        chatMsgField = new TextField(displayMsg);
+        chatMsgField.setMessageText(WatcherRule.defaultChatTemplate());
         chatMsgField.changed(() -> editing.chatMessage = chatMsgField.getText());
         inner.add(chatMsgField).width(innerW - 8f).left();
 

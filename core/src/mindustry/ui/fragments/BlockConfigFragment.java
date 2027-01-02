@@ -9,12 +9,14 @@ import arc.scene.*;
 import arc.scene.actions.*;
 import arc.scene.ui.*;
 import arc.scene.ui.layout.*;
+import arc.struct.*;
 import arc.util.*;
 import mindustry.content.*;
 import mindustry.core.*;
 import mindustry.game.EventType.*;
 import mindustry.gen.*;
 import mindustry.graphics.*;
+import mindustry.world.*;
 import mindustry.world.blocks.distribution.*;
 import mindustry.world.blocks.logic.*;
 import mindustry.world.blocks.payloads.*;
@@ -191,10 +193,19 @@ public class BlockConfigFragment{
             return true;
         }
 
-        // 4. Released on another building: apply world link/unlink/reverse if valid, then close cleanly.
-        if(releaseBuild != null){
+        // 4. Released on another building (or snapped along a tight drag cone for any linkable block): apply link/unlink/reverse if valid.
+        Building linkTarget = releaseBuild;
+        if(isDragLinkableOrigin(origin)
+            && dragDist >= PRESS_RELEASE_JITTER_PX
+            && (Core.scene == null || !Core.scene.hasMouse())){
+            Building snapped = findBestDragLinkTarget(origin, worldX, worldY, releaseBuild);
+            if(snapped != null){
+                linkTarget = snapped;
+            }
+        }
+        if(linkTarget != null){
             int prevBridgeLink = origin instanceof ItemBridge.ItemBridgeBuild b ? b.link : Integer.MIN_VALUE;
-            boolean allowSwitch = origin.onConfigureBuildTapped(releaseBuild);
+            boolean allowSwitch = origin.onConfigureBuildTapped(linkTarget);
             boolean bridgeReversed = origin instanceof ItemBridge.ItemBridgeBuild b && b.link != prevBridgeLink;
             boolean changed = !allowSwitch || bridgeReversed;
 
@@ -323,12 +334,164 @@ public class BlockConfigFragment{
         Draw.reset();
     }
 
+    /** Maximum angular divergence (degrees) allowed when snapping a link drag onto a nearby valid target. */
+    public static final float DRAG_LINK_MAX_ANGLE_DEG = 18f;
+    /** Alias preserved for tests/callers. */
+    public static final float BRIDGE_DRAG_MAX_ANGLE_DEG = DRAG_LINK_MAX_ANGLE_DEG;
+
+    /** True if {@code origin} supports press-and-release world link dragging. */
+    public static boolean isDragLinkableOrigin(@Nullable Building origin){
+        return origin instanceof ItemBridge.ItemBridgeBuild
+            || origin instanceof PowerNode.PowerNodeBuild
+            || origin instanceof MassDriver.MassDriverBuild
+            || origin instanceof PayloadMassDriver.PayloadDriverBuild
+            || origin instanceof LogicBlock.LogicBuild;
+    }
+
+    /** Backwards-compatible alias delegating to {@link #findBestDragLinkTarget}. */
+    public static @Nullable Building findBestBridgeDragTarget(
+        @Nullable ItemBridge.ItemBridgeBuild origin,
+        float worldX,
+        float worldY,
+        @Nullable Building directHover
+    ){
+        return findBestDragLinkTarget(origin, worldX, worldY, directHover);
+    }
+
+    /**
+     * Resolves the best valid link target while press-dragging from any drag-linkable building
+     * (bridges, power nodes, mass drivers, payload mass drivers, and logic processors):
+     * exact hover always wins; otherwise snaps to the nearest valid target along the drag ray
+     * within a tight angle cone ({@link #DRAG_LINK_MAX_ANGLE_DEG}) while allowing generous distance divergence.
+     */
+    public static @Nullable Building findBestDragLinkTarget(
+        @Nullable Building origin,
+        float worldX,
+        float worldY,
+        @Nullable Building directHover
+    ){
+        if(origin == null || !origin.isValid() || origin.tile == null || !isDragLinkableOrigin(origin)) return null;
+        if(directHover != null && classifyPressReleaseTarget(origin, directHover) != LinkPreviewKind.none){
+            return directHover;
+        }
+
+        float dx = worldX - origin.x;
+        float dy = worldY - origin.y;
+        float dragDist = Mathf.len(dx, dy);
+        float minDrag = Math.max(tilesize * 0.65f, origin.block.size * tilesize * 0.5f + tilesize * 0.15f);
+        if(dragDist < minDrag) return null;
+
+        float dragAngle = Mathf.angle(dx, dy);
+        Building[] best = {null};
+        float[] bestScore = {Float.MAX_VALUE};
+
+        arc.func.Cons<Building> evaluate = cand -> {
+            if(cand == null || cand == origin || !cand.isValid()) return;
+            if(classifyPressReleaseTarget(origin, cand) == LinkPreviewKind.none) return;
+
+            float cx = cand.x - origin.x;
+            float cy = cand.y - origin.y;
+            float candDist = Mathf.len(cx, cy);
+            if(candDist <= 0.01f) return;
+            float candAngle = Mathf.angle(cx, cy);
+            float angleDiff = Angles.angleDist(dragAngle, candAngle);
+            if(angleDiff > DRAG_LINK_MAX_ANGLE_DEG) return;
+
+            // Tight angle cone + generous-but-bounded distance near the target (never infinite reach)
+            float maxDistError = Math.max(tilesize * 3.0f, Math.min(tilesize * 5.5f, candDist * 0.45f))
+                + cand.block.size * tilesize * 0.5f;
+            float distError = Math.abs(dragDist - candDist);
+            if(distError > maxDistError) return;
+
+            float anglePenalty = (angleDiff / DRAG_LINK_MAX_ANGLE_DEG) * (tilesize * 6f);
+            float score = distError + anglePenalty;
+            if(score < bestScore[0]){
+                bestScore[0] = score;
+                best[0] = cand;
+            }
+        };
+
+        if(origin instanceof ItemBridge.ItemBridgeBuild b && b.block instanceof ItemBridge block){
+            for(int dir = 0; dir < 4; dir++){
+                int gx = Geometry.d4[dir].x;
+                int gy = Geometry.d4[dir].y;
+                for(int dist = 1; dist <= block.range; dist++){
+                    Tile otherTile = origin.tile.nearby(gx * dist, gy * dist);
+                    if(otherTile != null && otherTile.build != null){
+                        evaluate.get(otherTile.build);
+                    }
+                }
+            }
+            return best[0];
+        }
+
+        if(origin instanceof MassDriver.MassDriverBuild m && m.block instanceof MassDriver block){
+            if(origin.team != null){
+                Seq<Building> drivers = origin.team.data().getBuildings(block);
+                for(int i = 0; i < drivers.size; i++){
+                    evaluate.get(drivers.get(i));
+                }
+            }
+            return best[0];
+        }
+
+        if(origin instanceof PayloadMassDriver.PayloadDriverBuild pm && pm.block instanceof PayloadMassDriver block){
+            float searchRad = block.range + tilesize * 6f;
+            scanCandidatesInRadius(origin.team, origin.x, origin.y, searchRad, evaluate);
+            return best[0];
+        }
+
+        if(origin instanceof PowerNode.PowerNodeBuild p && p.block instanceof PowerNode block){
+            // Include Surge Tower / long-range node reverse-range links cleanly
+            float searchRad = Math.max(block.laserRange * tilesize, 45f * tilesize) + tilesize * 6f;
+            scanCandidatesInRadius(origin.team, origin.x, origin.y, searchRad, evaluate);
+            return best[0];
+        }
+
+        if(origin instanceof LogicBlock.LogicBuild l && l.block instanceof LogicBlock block){
+            float searchRad = block.range + tilesize * 8f;
+            if(block.privileged){
+                if(Groups.build != null){
+                    for(Building b : Groups.build){
+                        if(b != null && b.within(origin, searchRad)){
+                            evaluate.get(b);
+                        }
+                    }
+                }
+            }else{
+                scanCandidatesInRadius(origin.team, origin.x, origin.y, searchRad, evaluate);
+            }
+            return best[0];
+        }
+
+        return best[0];
+    }
+
+    private static void scanCandidatesInRadius(@Nullable mindustry.game.Team team, float cx, float cy, float radius, arc.func.Cons<Building> consumer){
+        if(team == null) return;
+        if(indexer != null){
+            indexer.eachBlock(team, cx, cy, radius, b -> true, consumer);
+        }else{
+            Seq<Building> all = team.data().buildings;
+            for(int i = 0; i < all.size; i++){
+                Building b = all.get(i);
+                if(b != null && b.within(cx, cy, radius)){
+                    consumer.get(b);
+                }
+            }
+        }
+    }
+
     /** Returns the hovered target building currently being previewed during an active press-and-release link drag, or null. */
     public @Nullable Building getPressReleasePreviewTarget(@Nullable Building origin){
         if(!isPressReleaseActive() || !ForkQoL.pressReleaseConfig || selected != origin || origin == null || !origin.isValid()) return null;
         if(Core.input == null || world == null) return null;
         if(Core.scene != null && (hitConfigElement(Core.input.mouseX(), Core.input.mouseY()) != null || Core.scene.hasMouse())) return null;
-        Building hover = world.buildWorld(Core.input.mouseWorldX(), Core.input.mouseWorldY());
+        float wx = Core.input.mouseWorldX(), wy = Core.input.mouseWorldY();
+        Building hover = world.buildWorld(wx, wy);
+        if(isDragLinkableOrigin(origin)){
+            return findBestDragLinkTarget(origin, wx, wy, hover);
+        }
         return classifyPressReleaseTarget(origin, hover) != LinkPreviewKind.none ? hover : null;
     }
 
@@ -346,10 +509,9 @@ public class BlockConfigFragment{
         if(kind == LinkPreviewKind.none) return;
 
         boolean unlink = kind == LinkPreviewKind.unlink;
-        float planAlpha = 0.58f + Mathf.absin(Time.globalTime, 6f, 0.42f);
         Color previewCol = unlink
-            ? Tmp.c2.set(Pal.remove).a(0.65f + Mathf.absin(Time.globalTime, 6f, 0.35f))
-            : Tmp.c2.set(1f, 1f, 1f, planAlpha);
+            ? Tmp.c2.set(Pal.remove).a(0.92f)
+            : Tmp.c2.set(1f, 1f, 1f, 0.92f);
 
         if(selected instanceof ItemBridge.ItemBridgeBuild b){
             ItemBridge block = (ItemBridge)b.block;
@@ -387,10 +549,9 @@ public class BlockConfigFragment{
         }
 
         if(selected instanceof MassDriver.MassDriverBuild || selected instanceof PayloadMassDriver.PayloadDriverBuild){
-            float sin = Mathf.absin(Time.globalTime, 6f, 1f);
             float selfPad = selected.block.size * tilesize / 2f + 2f;
             float hoverPad = hover.block.size * tilesize / 2f + 2f;
-            Drawf.circles(hover.x, hover.y, (hover.block.size / 2f + 1) * tilesize + sin - 2f, previewCol);
+            Drawf.circles(hover.x, hover.y, (hover.block.size / 2f + 1) * tilesize - 1.5f, previewCol);
             Drawf.flowingDashLine(previewCol, selected.x, selected.y, hover.x, hover.y, selfPad, hoverPad, 5f, 5f, 14f, 3.4f);
             Draw.reset();
             return;

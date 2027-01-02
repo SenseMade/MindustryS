@@ -551,7 +551,9 @@ public class Block extends UnlockableContent implements Senseable{
         Font font = Fonts.outline;
         GlyphLayout layout = Pools.obtain(GlyphLayout.class, GlyphLayout::new);
         boolean ints = font.usesIntegerPositions();
+        boolean prevMarkup = font.getData().markupEnabled;
         font.setUseIntegerPositions(false);
+        font.getData().markupEnabled = true;
         font.getData().setScale(1f / 4f / Scl.scl(1f));
         layout.setText(font, text);
 
@@ -569,6 +571,7 @@ public class Block extends UnlockableContent implements Senseable{
         }
 
         font.setUseIntegerPositions(ints);
+        font.getData().markupEnabled = prevMarkup;
         font.setColor(Color.white);
         font.getData().setScale(1f);
         Draw.reset();

@@ -37,6 +37,8 @@ public class OverlayRenderer{
     private @Nullable FrameBuffer unitOutlineFbo;
     private @Nullable UnitOutlineShader unitOutlineShader;
     private boolean unitOutlineInitAttempted = false;
+    private float preparedOutlineHalfWorld = 0f;
+    private int preparedOutlineUnitId = -1;
 
     static final String UNIT_OUTLINE_VERT =
         "attribute vec4 a_position;\n" +
@@ -212,8 +214,51 @@ public class OverlayRenderer{
         return drawStickerTargetHighlight(target, Pal.accent);
     }
 
+    /**
+     * Renders a unit's silhouette mask into {@code unitOutlineFbo} outside of any outer FrameBuffer.
+     * Call this BEFORE binding an offscreen viewport FBO (since {@code FrameBuffer.end()} unbinds to FB 0),
+     * then call {@link #drawPreparedStickerTargetHighlight} inside the viewport FBO.
+     */
+    public boolean prepareUnitOutlineMask(@Nullable Displayable target){
+        preparedOutlineUnitId = -1;
+        preparedOutlineHalfWorld = 0f;
+        if(!(target instanceof Unit u) || !mindustry.ui.fragments.PlacementFragment.shouldHighlightSpectated(u)) return false;
+        if(!ensureUnitOutlineResources()) return false;
+
+        float halfWorld = Math.max(u.clipSize() * 0.65f, u.hitSize * 1.4f) + 12f;
+        savedProj.set(Draw.proj());
+        savedTrans.set(Draw.trans());
+        Draw.flush();
+        try{
+            unitOutlineFbo.begin(Color.clear);
+            outlineOrtho.setOrtho(u.x - halfWorld, u.y - halfWorld, halfWorld * 2f, halfWorld * 2f);
+            Draw.proj(outlineOrtho);
+            Draw.trans(identityMat.idt());
+            u.type.drawSilhouetteMask(u);
+            Draw.flush();
+        }finally{
+            unitOutlineFbo.end();
+            Draw.proj(savedProj);
+            Draw.trans(savedTrans);
+        }
+
+        preparedOutlineHalfWorld = halfWorld;
+        preparedOutlineUnitId = u.id;
+        return true;
+    }
+
     /** Reuses the existing glowing building halo & GPU unit silhouette highlight with any accent color. */
     public boolean drawStickerTargetHighlight(@Nullable Displayable target, Color highlightColor){
+        boolean maskReady = prepareUnitOutlineMask(target);
+        return drawPreparedStickerTargetHighlight(target, highlightColor, maskReady);
+    }
+
+    /**
+     * Draws a sticker highlight border into the currently bound target (main screen or sticker viewport FBO).
+     * For units, pass {@code maskAlreadyPrepared = true} after calling {@link #prepareUnitOutlineMask}
+     * prior to binding an offscreen FBO so no nested FBO bind/unbind occurs.
+     */
+    public boolean drawPreparedStickerTargetHighlight(@Nullable Displayable target, Color highlightColor, boolean maskAlreadyPrepared){
         if(!mindustry.ui.fragments.PlacementFragment.shouldHighlightSpectated(target)) return false;
         Color col = highlightColor != null ? highlightColor : Pal.accent;
 
@@ -239,24 +284,8 @@ public class OverlayRenderer{
             Lines.rect(b.x - r, b.y - r, r * 2f, r * 2f);
             Draw.reset();
         }else if(target instanceof Unit u){
-            if(ensureUnitOutlineResources()){
-                float halfWorld = Math.max(u.clipSize() * 0.65f, u.hitSize * 1.4f) + 12f;
-                savedProj.set(Draw.proj());
-                savedTrans.set(Draw.trans());
-                Draw.flush();
-                try{
-                    unitOutlineFbo.begin(Color.clear);
-                    outlineOrtho.setOrtho(u.x - halfWorld, u.y - halfWorld, halfWorld * 2f, halfWorld * 2f);
-                    Draw.proj(outlineOrtho);
-                    Draw.trans(identityMat.idt());
-                    u.type.drawSilhouetteMask(u);
-                    Draw.flush();
-                }finally{
-                    unitOutlineFbo.end();
-                    Draw.proj(savedProj);
-                    Draw.trans(savedTrans);
-                }
-
+            if(maskAlreadyPrepared && preparedOutlineUnitId == u.id && unitOutlineFbo != null && unitOutlineShader != null && preparedOutlineHalfWorld > 0f){
+                float halfWorld = preparedOutlineHalfWorld;
                 float pxPerWorld = UNIT_OUTLINE_FBO_SIZE / (halfWorld * 2f);
                 float rimPx = Mathf.clamp(1.25f * pxPerWorld, 1.5f, 3.4f);
                 float glowPx = rimPx * (2.5f + 0.8f * pulse);

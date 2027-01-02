@@ -525,6 +525,36 @@ public class SettingsMenuDialog extends BaseDialog{
         graphics.checkPref("effects", true);
         graphics.checkPref("atmosphere", true);
         graphics.checkPref("drawlight", true);
+        settings.defaults("qol.lightresolution", ForkQoL.LIGHT_RES_HIGH);
+        ForkQoL.lightResolution = arc.math.Mathf.clamp(settings.getInt("qol.lightresolution", ForkQoL.LIGHT_RES_HIGH), ForkQoL.LIGHT_RES_HIGH, ForkQoL.LIGHT_RES_LOW);
+        graphics.pref(new SettingsTable.Setting("qol.lightresolution"){
+            final String[] keys = {"@setting.qol.lightresolution.high", "@setting.qol.lightresolution.medium", "@setting.qol.lightresolution.low"};
+
+            @Override
+            public void add(SettingsTable t){
+                ForkQoL.lightResolution = arc.math.Mathf.clamp(settings.getInt(name, ForkQoL.LIGHT_RES_HIGH), ForkQoL.LIGHT_RES_HIGH, ForkQoL.LIGHT_RES_LOW);
+
+                Table row = new Table();
+                row.left();
+                row.add(title, Styles.outlineLabel).left().padRight(12f);
+
+                Table btns = new Table();
+                btns.left();
+                for(int i = 0; i < keys.length; i++){
+                    final int mode = i;
+                    TextButton btn = btns.button(keys[i], Styles.togglet, () -> {
+                        settings.put(name, mode);
+                        ForkQoL.lightResolution = mode;
+                    }).height(36f).minWidth(86f).padRight(4f).get();
+                    btn.getLabel().setFontScale(0.88f);
+                    btn.update(() -> btn.setChecked(ForkQoL.lightResolution == mode));
+                }
+
+                row.add(btns).left();
+                addDesc(t.add(row).minWidth(Math.min(500f, Core.graphics.getWidth() / 1.2f / Scl.scl(1f))).left().padTop(7f).get());
+                t.row();
+            }
+        });
         graphics.checkPref("destroyedblocks", true);
         graphics.checkPref("hidedecorativeblocks", false, b -> {
             ForkQoL.hideDecorativeBlocks = b;
@@ -977,7 +1007,6 @@ public class SettingsMenuDialog extends BaseDialog{
             });
 
             addQoLSection(table, "@setting.qol.section.mpstability");
-            table.checkPref("qol.mp.motionsmoothing", true, b -> ForkQoL.mpMotionSmoothing = b);
             table.checkPref("qol.modquarantine", true, b -> {
                 ForkQoL.modFaultQuarantine = b;
                 if(b){

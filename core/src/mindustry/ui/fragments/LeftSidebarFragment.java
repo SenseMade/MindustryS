@@ -238,6 +238,7 @@ public class LeftSidebarFragment extends Table{
     private boolean tempInfoAutoActive = false;
     private boolean tempInfoPrevExpanded = false;
     private @Nullable String tempInfoPrevToolId = null;
+    private @Nullable String pendingTempInfoRestoreToolId = null;
     private @Nullable ChatPanel chatPanel;
     private @Nullable WatchersPanel watchersPanel;
     private @Nullable ConsolePanel consolePanel;
@@ -743,7 +744,7 @@ public class LeftSidebarFragment extends Table{
             .headerTitleSupplier(tempInfoPanel::getHeaderTitle)
             .icon(Icon.infoSmall)
             .order(999)
-            .visible(tempInfoPanel::hasActiveContext)
+            .visible(() -> tempInfoPanel.hasActiveContext() || (pendingTempInfoRestoreToolId != null && openAnim > 0.01f))
             .page((root, ctx) -> root.add(tempInfoPanel.buildPage()).grow())
             .keepOpen(() -> tempInfoAutoActive && tempInfoPanel.hasActiveContext());
         tempInfoTool.builtIn = true;
@@ -2018,8 +2019,15 @@ public class LeftSidebarFragment extends Table{
         boolean hasCtx = tempInfoPanel.hasActiveContext();
         if(hasCtx){
             if(!tempInfoAutoActive && !Core.scene.hasDialog() && !isAnyInputFocused() && !stickersPanel.isPressedOrDragging()){
-                tempInfoPrevExpanded = expanded;
-                tempInfoPrevToolId = SidebarTools.ID_TEMP_INFO.equals(activeToolId) ? SidebarTools.ID_CHAT : activeToolId;
+                if(pendingTempInfoRestoreToolId != null){
+                    // Context re-activated mid slide-out: preserve the original pre-temp restore target
+                    tempInfoPrevToolId = pendingTempInfoRestoreToolId;
+                    tempInfoPrevExpanded = false;
+                    pendingTempInfoRestoreToolId = null;
+                }else{
+                    tempInfoPrevExpanded = expanded;
+                    tempInfoPrevToolId = SidebarTools.ID_TEMP_INFO.equals(activeToolId) ? SidebarTools.ID_CHAT : activeToolId;
+                }
                 tempInfoAutoActive = true;
                 switchToolContent(SidebarTools.ID_TEMP_INFO);
                 expanded = true;
@@ -2034,10 +2042,17 @@ public class LeftSidebarFragment extends Table{
             if(SidebarTools.ID_TEMP_INFO.equals(activeToolId)){
                 String restore = (tempInfoPrevToolId != null && !SidebarTools.ID_TEMP_INFO.equals(tempInfoPrevToolId))
                     ? tempInfoPrevToolId : SidebarTools.ID_CHAT;
-                switchToolContent(restore);
                 if(!tempInfoPrevExpanded && !pinned){
+                    // Keep showing Temp Info while the drawer slides closed; restore only once fully off-screen
+                    pendingTempInfoRestoreToolId = restore;
                     collapseSidebar();
+                }else{
+                    pendingTempInfoRestoreToolId = null;
+                    switchToolContent(restore);
+                    tempInfoPanel.clearRenderedContent();
                 }
+            }else{
+                tempInfoPanel.clearRenderedContent();
             }
             tempInfoPrevToolId = null;
         }
@@ -2118,6 +2133,15 @@ public class LeftSidebarFragment extends Table{
         if(Math.abs(openAnim - target) < 0.01f) openAnim = target;
 
         applyDrawerWidth();
+
+        if(pendingTempInfoRestoreToolId != null && !expanded && openAnim <= 0.01f){
+            String restore = pendingTempInfoRestoreToolId;
+            pendingTempInfoRestoreToolId = null;
+            if(SidebarTools.ID_TEMP_INFO.equals(activeToolId)){
+                switchToolContent(restore);
+            }
+            tempInfoPanel.clearRenderedContent();
+        }
 
         boolean nowVisible = drawerWrap != null && drawerWrap.visible;
         if(nowVisible && !wasVisible){
@@ -2565,6 +2589,15 @@ public class LeftSidebarFragment extends Table{
         collapseSidebar();
         openAnim = 0f;
         applyDrawerWidth();
+
+        if(pendingTempInfoRestoreToolId != null && !expanded && openAnim <= 0.01f){
+            String restore = pendingTempInfoRestoreToolId;
+            pendingTempInfoRestoreToolId = null;
+            if(SidebarTools.ID_TEMP_INFO.equals(activeToolId)){
+                switchToolContent(restore);
+            }
+            tempInfoPanel.clearRenderedContent();
+        }
     }
 
     public void onChatMessageAdded(String message){

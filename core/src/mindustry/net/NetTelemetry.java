@@ -7,12 +7,11 @@ import mindustry.*;
 import mindustry.core.*;
 
 /**
- * Zero-GC multiplayer client telemetry &amp; adaptive remote-entity motion smoothing.
+ * Zero-GC multiplayer client telemetry.
  * <p>
- * Tracks real-time RTT jitter, UDP entity-snapshot cadence, estimated snapshot packet loss,
- * and server TPS stability without sending any extra network packets or altering protocol format.
- * Provides C1-continuous, jitter-buffered interpolation with damped soft extrapolation for remote
- * entities (zero added local input lag).
+ * Tracks real-time RTT jitter, UDP entity-snapshot cadence (coalescing multi-packet bursts),
+ * estimated snapshot packet loss, and server TPS stability without sending any extra network
+ * packets or altering protocol format.
  */
 public final class NetTelemetry{
     public enum HealthGrade{
@@ -118,7 +117,12 @@ public final class NetTelemetry{
         }
         if(lastEntitySnapMs > 0L){
             long dt = nowMs - lastEntitySnapMs;
-            if(dt > 0L && dt < 5000L){
+            // Mindustry splits large entity snapshots across multiple back-to-back UDP packets (< 12 ms apart);
+            // coalesce packet fragments belonging to the same server tick so cadence/jitter/loss stay accurate.
+            if(dt < 12L){
+                return;
+            }
+            if(dt < 5000L){
                 float dtFloat = (float)dt;
 
                 // 1. Update sliding wall-clock window (jitter cancels across consecutive intervals!)
@@ -242,57 +246,6 @@ public final class NetTelemetry{
         return HealthGrade.good;
     }
 
-    /**
-     * Runtime entry point invoked by generated {@code SyncComp.interpolate()} methods.
-     * Falls back to exact vanilla interpolation when disabled or outside multiplayer client sessions.
-     */
-    public static float computeSyncAlpha(long lastUpdated, long updateSpacing){
-        if(lastUpdated == 0L || updateSpacing <= 0L) return 1f;
-        float timeSinceUpdate = Time.timeSinceMillis(lastUpdated);
-        if(!ForkQoL.mpMotionSmoothing || Vars.net == null || !Vars.net.client()){
-            return Math.min(timeSinceUpdate / updateSpacing, 2f);
-        }
-        return computeSmoothedAlpha(timeSinceUpdate, updateSpacing, snapshotIntervalMs, snapshotJitterMs, estimatedLossPct);
-    }
-
-    /**
-     * Pure, deterministic high-ping smoothing transfer function:
-     * <ul>
-     *   <li>Blends jittered per-entity spacing with the jitter-buffered snapshot baseline so packet bunching
-     *       (e.g. a 5ms back-to-back burst after a delay) never launches entities 2x past their target.</li>
-     *   <li>Linearly interpolates {@code [0, 1]} at full responsiveness when snapshots arrive on schedule.</li>
-     *   <li>Uses C1-continuous damped asymptotic extrapolation beyond {@code 1.0} (capped at {@code +0.14..+0.35})
-     *       so dropped packets glide smoothly into a soft stop instead of rubber-banding through walls.</li>
-     * </ul>
-     */
-    public static float computeSmoothedAlpha(
-        float timeSinceUpdateMs,
-        float rawSpacingMs,
-        float baselineIntervalMs,
-        float jitterMs,
-        float lossPct
-    ){
-        if(timeSinceUpdateMs <= 0f) return 0f;
-        float base = Mathf.clamp(baselineIntervalMs > 1f ? baselineIntervalMs : 50f, 20f, 300f);
-        float jitterBuf = Mathf.clamp(jitterMs * 0.75f, 0f, 140f);
-        float bufferedBase = Mathf.clamp(base + jitterBuf, 28f, 360f);
-
-        float minRaw = Math.max(20f, base * 0.55f);
-        float maxRaw = Math.min(450f, base * 2.25f);
-        float clampedRaw = Mathf.clamp(rawSpacingMs > 0f ? rawSpacingMs : base, minRaw, maxRaw);
-
-        float effectiveSpacing = clampedRaw * 0.35f + bufferedBase * 0.65f;
-        float u = timeSinceUpdateMs / Math.max(1f, effectiveSpacing);
-        if(u <= 1f){
-            return u;
-        }
-
-        float instability = Mathf.clamp((Math.max(0f, jitterMs) / 60f) * 0.6f + (Math.max(0f, lossPct) / 15f) * 0.4f, 0f, 1f);
-        float maxOvershoot = Mathf.lerp(0.35f, 0.14f, instability);
-        float excess = u - 1f;
-        return 1f + maxOvershoot * (1f - 1f / (1f + excess / maxOvershoot));
-    }
-
     /** Plain top-right HUD ping readout (no extra inline telemetry or color). */
     public static String formatCompactPingHud(int pingMs){
         return (Core.bundle != null && Core.bundle.has("ping")) ? Core.bundle.format("ping", pingMs) : (pingMs + " ms");
@@ -334,7 +287,6 @@ public final class NetTelemetry{
             default -> "[#84f491]OK[]";
         };
         return "net: " + pingMs + "ms (±" + jitter + "ms) | " + hz + "Hz | loss " + loss + "% | srvTps "
-            + latestServerTps + " (min " + minServerTps + ") | " + status
-            + (ForkQoL.mpMotionSmoothing ? " [accent][smooth][]" : " [lightgray][vanilla][]");
+            + latestServerTps + " (min " + minServerTps + ") | " + status;
     }
 }

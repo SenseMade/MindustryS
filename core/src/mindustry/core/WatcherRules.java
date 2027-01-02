@@ -204,8 +204,27 @@ public class WatcherRules{
         }
     }
 
+    private static String tr(String key, String fallback){
+        return Core.bundle != null && Core.bundle.has(key) ? Core.bundle.get(key) : fallback;
+    }
+
+    private static String trf(String key, String fallbackFmt, Object... args){
+        if(Core.bundle != null && Core.bundle.has(key)){
+            return Core.bundle.format(key, args);
+        }
+        String out = fallbackFmt;
+        for(int i = 0; i < args.length; i++){
+            out = out.replace("{" + i + "}", String.valueOf(args[i]));
+        }
+        return out;
+    }
+
     public static class WatcherRule{
         public static final String DEFAULT_CHAT_TEMPLATE = "[Watcher] {name}: {detail}";
+
+        public static String defaultChatTemplate(){
+            return tr("watcher.chat.defaulttemplate", DEFAULT_CHAT_TEMPLATE);
+        }
 
         public String id;
         public boolean builtIn;
@@ -1395,21 +1414,26 @@ public class WatcherRules{
             if(s != null) s.play();
         }
         if(alerts != null && rule.actionNotify){
-            String baseName = rule.name == null || rule.name.trim().isEmpty() ? rule.triggerType.label : rule.name.trim();
+            String baseName = rule.localizedDisplayName();
+            if(baseName.isEmpty()) baseName = rule.triggerType.localizedLabel();
             String detail = rule.conditionSummaryText();
             if(rule.actionSendChat && rule.chatMessage != null && !rule.chatMessage.trim().isEmpty()){
-                String preview = rule.chatMessage.trim()
+                String rawTpl = rule.chatMessage.trim();
+                if(WatcherRule.DEFAULT_CHAT_TEMPLATE.equals(rawTpl)){
+                    rawTpl = WatcherRule.defaultChatTemplate();
+                }
+                String preview = rawTpl
                     .replace("{name}", baseName)
                     .replace("{detail}", detail)
-                    .replace("{player}", "Player")
+                    .replace("{player}", tr("watcher.chat.testplayer", "Player"))
                     .replace("{x}", "0")
                     .replace("{y}", "0");
-                detail = "Chat: " + preview;
+                detail = trf("watcher.chat.testprefix", "Chat: {0}", preview);
             }
             alerts.recordCustomEventAlert(
                 "test." + (rule.id != null && !rule.id.isEmpty() ? rule.id : baseName),
                 rule.notifySeverity,
-                baseName + " (Test)",
+                trf("watcher.chat.testsuffix", "{0} (Test)", baseName),
                 detail,
                 rule.resolveSpriteIcon(),
                 false,
@@ -1498,9 +1522,15 @@ public class WatcherRules{
             && now - rule.lastChatSentMillis >= MIN_CHAT_ACTION_INTERVAL_MS){
             rule.lastChatSentMillis = now;
             String pName = targetPlayer != null && targetPlayer.name != null ? Strings.stripColors(targetPlayer.name) : "";
-            String msg = rule.chatMessage.trim()
-                .replace("{name}", rule.name)
-                .replace("{detail}", detail)
+            String localizedName = rule.localizedDisplayName();
+            if(localizedName.isEmpty()) localizedName = title != null ? title : "";
+            String rawTpl = rule.chatMessage.trim();
+            if(WatcherRule.DEFAULT_CHAT_TEMPLATE.equals(rawTpl)){
+                rawTpl = WatcherRule.defaultChatTemplate();
+            }
+            String msg = rawTpl
+                .replace("{name}", localizedName)
+                .replace("{detail}", detail != null ? detail : "")
                 .replace("{player}", pName)
                 .replace("{x}", hasLoc ? Integer.toString(World.toTile(wx)) : "?")
                 .replace("{y}", hasLoc ? Integer.toString(World.toTile(wy)) : "?");
@@ -2025,7 +2055,8 @@ public class WatcherRules{
             : (wave >= target && r.lastCheckedWave < target);
         r.lastCheckedWave = wave;
         if(match){
-            executeActions(r, alerts, r.name.isEmpty() ? "Wave " + wave : r.name, "Wave " + wave, null, false, false, 0f, 0f, null);
+            String waveLabel = trf("watcher.alert.wave", "Wave {0}", wave);
+            executeActions(r, alerts, r.name.isEmpty() ? waveLabel : r.name, waveLabel, null, false, false, 0f, 0f, null);
         }
     }
 
@@ -2040,7 +2071,7 @@ public class WatcherRules{
         }
         float sec = Math.max(0f, state.wavetime / 60f);
         String detail = ((int)Math.ceil(sec)) + "s";
-        String title = r.name.isEmpty() ? (r.isAlwaysTracker() ? "Wave" : "Wave Incoming") : r.name;
+        String title = r.name.isEmpty() ? (r.isAlwaysTracker() ? tr("watcher.alert.waveonly", "Wave") : tr("watcher.alert.waveincoming", "Wave Incoming")) : r.name;
         CompareOp op = r.compareOp != null ? r.compareOp : CompareOp.lte;
         boolean next = !r.isAlwaysTracker() && evaluateHysteresis(r.triggered, sec, op, r.triggerValue, r.reliefValue);
         applyStateTransition(r, alerts, next, title, detail, null, false, 0f, 0f, null);
@@ -2078,7 +2109,7 @@ public class WatcherRules{
                     if(worst == null || score > worstScore){
                         worst = b;
                         worstScore = score;
-                        detail = "Cryo " + Math.round(cryoPct) + "% \u00B7 Heat " + Math.round(heatPct) + "%";
+                        detail = trf("watcher.alert.reactordetail", "Coolant {0}% \u00B7 Heat {1}%", Math.round(cryoPct), Math.round(heatPct));
                     }
                 }
             }else if(heatTrig > 0f && b instanceof VariableReactor.VariableReactorBuild vb){
@@ -2108,7 +2139,7 @@ public class WatcherRules{
             }
         }
 
-        String title = r.name.isEmpty() ? "Reactor Danger" : r.name;
+        String title = r.name.isEmpty() ? tr("watcher.alert.reactordanger", "Reactor Danger") : r.name;
         boolean next = anyDanger && worst != null;
         applyStateTransition(r, alerts, next, title, detail, worst != null ? worst.block.uiIcon : null, worst != null,
             worst != null ? worst.x : 0f, worst != null ? worst.y : 0f, null);
@@ -2169,7 +2200,7 @@ public class WatcherRules{
             }
         }
 
-        String title = r.name.isEmpty() ? "Explosive Hazard" : r.name;
+        String title = r.name.isEmpty() ? tr("watcher.alert.explosivehazard", "Explosive Hazard") : r.name;
         boolean next = worst != null;
         applyStateTransition(r, alerts, next, title, detail, worst != null ? worst.block.uiIcon : null, next,
             next ? worst.x : 0f, next ? worst.y : 0f, null);
@@ -2219,7 +2250,7 @@ public class WatcherRules{
             }
         }
 
-        String title = r.name.isEmpty() ? "Block Low HP" : r.name;
+        String title = r.name.isEmpty() ? tr("watcher.alert.blocklowhp", "Block Low HP") : r.name;
         boolean next = worst != null;
         String detail = next
             ? (worst.block.localizedName + " " + Math.round(worstHpPct) + "% HP" + (lowCount > 1 ? " (+" + (lowCount - 1) + ")" : ""))
@@ -2244,7 +2275,7 @@ public class WatcherRules{
             boolean matched = (!kw.isEmpty() && lowerBody.contains(kw))
                 || (r.flagA && !myName.isEmpty() && lowerBody.contains(myName));
             if(matched){
-                String title = r.name.isEmpty() ? "Chat Match" : r.name;
+                String title = r.name.isEmpty() ? tr("watcher.alert.chatmatch", "Chat Match") : r.name;
                 String detail = parsed.sender.isEmpty() ? parsed.body : (parsed.sender + ": " + parsed.body);
                 if(detail.length() > 48) detail = detail.substring(0, 48) + "...";
                 executeActions(r, alerts, title, detail, null, false, false, 0f, 0f, null);
@@ -2292,8 +2323,8 @@ public class WatcherRules{
             int count = tamper.recordOverwrite(actorName, 1, now, (long)(winSec * 1000f));
             if(count >= need){
                 tamper.clearOverwriteWindow(actorName);
-                executeActions(r, alerts, r.name.isEmpty() ? "Mass Overwrite" : r.name,
-                    actorName + " overwrote " + count + " blocks",
+                executeActions(r, alerts, r.name.isEmpty() ? tr("watcher.alert.massoverwrite", "Mass Overwrite") : r.name,
+                    trf("watcher.alert.overwrote", "{0} overwrote {1} blocks", actorName, count),
                     failed.newBlock != null ? failed.newBlock.uiIcon : null, false, true, wx, wy, actor);
             }
         }
@@ -2335,8 +2366,8 @@ public class WatcherRules{
                         int count = tamper.recordDeconstruct(actorName, now, (long)(winSec * 1000f));
                         if(count >= need){
                             tamper.clearDeconstructWindow(actorName);
-                            executeActions(r, alerts, r.name.isEmpty() ? "Mass Deconstruct" : r.name,
-                                actorName + " broke " + count + " in " + Math.round(winSec) + "s",
+                            executeActions(r, alerts, r.name.isEmpty() ? tr("watcher.alert.massdeconstruct", "Mass Deconstruct") : r.name,
+                                trf("watcher.alert.deconstructed", "{0} broke {1} in {2}s", actorName, count, Math.round(winSec)),
                                 null, false, true, wx, wy, actor);
                         }
                     }
@@ -2349,16 +2380,21 @@ public class WatcherRules{
                         if(placedBlock instanceof NuclearReactor || placedBlock instanceof VariableReactor){
                             boolean missingCryo = r.flagA && !hasCoolantNearby(tile, placedBlock);
                             if(nearCore || missingCryo){
-                                String reason = nearCore ? "near core" : "no coolant nearby";
-                                executeActions(r, alerts, r.name.isEmpty() ? "Dangerous Build" : r.name,
-                                    actorName + " placed " + placedBlock.localizedName + " (" + reason + ")", placedBlock.uiIcon, false, true, wx, wy, actor);
+                                String reason = nearCore
+                                    ? tr("watcher.alert.reason.nearcore", "near core")
+                                    : tr("watcher.alert.reason.nocoolant", "no coolant nearby");
+                                executeActions(r, alerts, r.name.isEmpty() ? tr("watcher.alert.dangerousbuild", "Dangerous Build") : r.name,
+                                    trf("watcher.alert.placedreason", "{0} placed {1} ({2})", actorName, placedBlock.localizedName, reason),
+                                    placedBlock.uiIcon, false, true, wx, wy, actor);
                             }
                         }else if(r.flagB && nearCore && isVolatileBlock(placedBlock)){
-                            executeActions(r, alerts, r.name.isEmpty() ? "Dangerous Build" : r.name,
-                                actorName + " placed " + placedBlock.localizedName + " near core", placedBlock.uiIcon, false, true, wx, wy, actor);
+                            executeActions(r, alerts, r.name.isEmpty() ? tr("watcher.alert.dangerousbuild", "Dangerous Build") : r.name,
+                                trf("watcher.alert.placednearcore", "{0} placed {1} near core", actorName, placedBlock.localizedName),
+                                placedBlock.uiIcon, false, true, wx, wy, actor);
                         }else if(r.flagC && hasExplosiveItemConsumer(placedBlock) && hasExplosiveItemNearby(tile, myTeam)){
-                            executeActions(r, alerts, r.name.isEmpty() ? "Dangerous Build" : r.name,
-                                actorName + " placed " + placedBlock.localizedName + " by explosive item", placedBlock.uiIcon, false, true, wx, wy, actor);
+                            executeActions(r, alerts, r.name.isEmpty() ? tr("watcher.alert.dangerousbuild", "Dangerous Build") : r.name,
+                                trf("watcher.alert.placedexplosive", "{0} placed {1} by explosive item", actorName, placedBlock.localizedName),
+                                placedBlock.uiIcon, false, true, wx, wy, actor);
                         }
                     }
                 }
@@ -2366,9 +2402,13 @@ public class WatcherRules{
                     if(actor != null && !actorName.isEmpty()){
                         String filter = r.targetName == null ? "" : r.targetName.trim().toLowerCase(Locale.ROOT);
                         if(filter.isEmpty() || actorName.toLowerCase(Locale.ROOT).contains(filter)){
-                            String verb = breaking ? "breaking" : (placedBlock != null ? "built " + placedBlock.localizedName : "action");
+                            String actDetail = breaking
+                                ? trf("watcher.alert.breaking", "{0} breaking", actorName)
+                                : (placedBlock != null
+                                    ? trf("watcher.alert.built", "{0} built {1}", actorName, placedBlock.localizedName)
+                                    : trf("watcher.alert.action", "{0} action", actorName));
                             executeActions(r, alerts, r.name.isEmpty() ? actorName : r.name,
-                                actorName + " " + verb, placedBlock != null ? placedBlock.uiIcon : null, false, true, wx, wy, actor);
+                                actDetail, placedBlock != null ? placedBlock.uiIcon : null, false, true, wx, wy, actor);
                         }
                     }
                 }
@@ -2379,8 +2419,8 @@ public class WatcherRules{
                         int count = tamper.recordOverwrite(actorName, overwrittenAlliedCount, now, (long)(winSec * 1000f));
                         if(count >= need){
                             tamper.clearOverwriteWindow(actorName);
-                            executeActions(r, alerts, r.name.isEmpty() ? "Mass Overwrite" : r.name,
-                                actorName + " overwrote " + count + " blocks",
+                            executeActions(r, alerts, r.name.isEmpty() ? tr("watcher.alert.massoverwrite", "Mass Overwrite") : r.name,
+                                trf("watcher.alert.overwrote", "{0} overwrote {1} blocks", actorName, count),
                                 placedBlock != null ? placedBlock.uiIcon : null, false, true, wx, wy, actor);
                         }
                     }
@@ -2406,7 +2446,7 @@ public class WatcherRules{
                 String filter = r.targetName == null ? "" : r.targetName.trim().toLowerCase(Locale.ROOT);
                 if(filter.isEmpty() || actorName.toLowerCase(Locale.ROOT).contains(filter)){
                     executeActions(r, alerts, r.name.isEmpty() ? actorName : r.name,
-                        actorName + " configured " + build.block.localizedName, build.block.uiIcon, false, true, build.x, build.y, actor);
+                        trf("watcher.alert.configured", "{0} configured {1}", actorName, build.block.localizedName), build.block.uiIcon, false, true, build.x, build.y, actor);
                 }
             }else if(r.triggerType == TriggerType.mpSuspiciousTamper && r.flagB && isOtherPlayer){
                 float winSec = Math.max(1f, r.secondaryValue > 0f ? r.secondaryValue : 10f);
@@ -2414,13 +2454,13 @@ public class WatcherRules{
                 int count = tamper.recordConfigEdit(actorName, build.block, build.pos(), now, (long)(winSec * 1000f));
                 if(count >= need){
                     tamper.clearConfigWindow(actorName);
-                    executeActions(r, alerts, r.name.isEmpty() ? "Config Tampering" : r.name,
-                        actorName + " edited " + count + " blocks", build.block.uiIcon, false, true, build.x, build.y, actor);
+                    executeActions(r, alerts, r.name.isEmpty() ? tr("watcher.alert.configtamper", "Config Tampering") : r.name,
+                        trf("watcher.alert.editedblocks", "{0} edited {1} blocks", actorName, count), build.block.uiIcon, false, true, build.x, build.y, actor);
                 }
             }else if(r.triggerType == TriggerType.mpDangerousReactor && r.flagC && isOtherPlayer){
                 if(build.config() instanceof Item it && it.explosiveness >= 0.5f && hasExplosiveGeneratorNearby(build.tile, build.team)){
-                    executeActions(r, alerts, r.name.isEmpty() ? "Dangerous Build" : r.name,
-                        actorName + " fed " + it.localizedName + " to generator", build.block.uiIcon, false, true, build.x, build.y, actor);
+                    executeActions(r, alerts, r.name.isEmpty() ? tr("watcher.alert.dangerousbuild", "Dangerous Build") : r.name,
+                        trf("watcher.alert.fedgenerator", "{0} fed {1} to generator", actorName, it.localizedName), build.block.uiIcon, false, true, build.x, build.y, actor);
                 }
             }
         }
@@ -2441,8 +2481,8 @@ public class WatcherRules{
         for(int i = 0; i < rules.size; i++){
             WatcherRule r = rules.get(i);
             if(!isRuleEffectivelyEnabled(r) || r.builtIn || r.triggerType != TriggerType.mpDangerousReactor || !r.flagC) continue;
-            executeActions(r, alerts, r.name.isEmpty() ? "Dangerous Build" : r.name,
-                actorName + " put " + item.localizedName + " in " + build.block.localizedName,
+            executeActions(r, alerts, r.name.isEmpty() ? tr("watcher.alert.dangerousbuild", "Dangerous Build") : r.name,
+                trf("watcher.alert.putitemin", "{0} put {1} in {2}", actorName, item.localizedName, build.block.localizedName),
                 build.block.uiIcon, false, true, build.x, build.y, actor);
         }
     }
@@ -2468,9 +2508,9 @@ public class WatcherRules{
                 lb.configureAny(LogicBlock.compress("", new Seq<>()));
                 lb.enabled = false;
             }
-            String who = !actorName.isEmpty() ? actorName : "AI unit";
-            String suffix = cleared ? " (cleared)" : "";
-            executeActions(r, alerts, r.name.isEmpty() ? "Malicious Processor" : r.name,
+            String who = !actorName.isEmpty() ? actorName : tr("watcher.alert.aiunit", "AI unit");
+            String suffix = cleared ? tr("watcher.alert.clearedsuffix", " (cleared)") : "";
+            executeActions(r, alerts, r.name.isEmpty() ? tr("watcher.alert.maliciousproc", "Malicious Processor") : r.name,
                 who + ": " + reason + suffix, lb.block.uiIcon, false, true, lb.x, lb.y, actor);
         }
     }
@@ -2586,7 +2626,7 @@ public class WatcherRules{
                 String filter = r.targetName == null ? "" : r.targetName.trim().toLowerCase(Locale.ROOT);
                 if(filter.isEmpty() || actorName.toLowerCase(Locale.ROOT).contains(filter)){
                     executeActions(r, alerts, r.name.isEmpty() ? actorName : r.name,
-                        actorName + " rotated " + build.block.localizedName, build.block.uiIcon, false, true, build.x, build.y, actor);
+                        trf("watcher.alert.rotated", "{0} rotated {1}", actorName, build.block.localizedName), build.block.uiIcon, false, true, build.x, build.y, actor);
                 }
             }else if(r.triggerType == TriggerType.mpSuspiciousTamper && r.flagB && isOtherPlayer){
                 float winSec = Math.max(1f, r.secondaryValue > 0f ? r.secondaryValue : 10f);
@@ -2594,8 +2634,8 @@ public class WatcherRules{
                 int count = tamper.recordRotateEdit(actorName, build.block, build.pos(), now, (long)(winSec * 1000f));
                 if(count >= need){
                     tamper.clearConfigWindow(actorName);
-                    executeActions(r, alerts, r.name.isEmpty() ? "Config Tampering" : r.name,
-                        actorName + " tampered " + count + " blocks", build.block.uiIcon, false, true, build.x, build.y, actor);
+                    executeActions(r, alerts, r.name.isEmpty() ? tr("watcher.alert.configtamper", "Config Tampering") : r.name,
+                        trf("watcher.alert.tamperedblocks", "{0} tampered {1} blocks", actorName, count), build.block.uiIcon, false, true, build.x, build.y, actor);
                 }
             }
         }

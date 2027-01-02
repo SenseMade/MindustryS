@@ -3249,5 +3249,176 @@ public class MultiCoreTests{
         }
     }
 
+    @Test
+    void testSpatialDrawGridExactParityAndReuse(){
+        boolean prevEnabled = MultiCoreConfig.enabled;
+        boolean prevGrid = MultiCoreConfig.spatialGrid;
+        boolean prevLodL3 = mindustry.graphics.Lod.l3;
+        arc.graphics.Camera prevCam = arc.Core.camera;
+        int prevEffectCount = mindustry.entities.Effect.all.size;
+
+        try{
+            MultiCoreConfig.enabled = true;
+            MultiCoreConfig.spatialGrid = true;
+            mindustry.graphics.Lod.l3 = true;
+
+            world.loadGenerator(200, 200, tiles -> {
+                for(int x = 0; x < tiles.width; x++){
+                    for(int y = 0; y < tiles.height; y++){
+                        tiles.set(x, y, new mindustry.world.Tile(x, y, Blocks.stone, Blocks.air, Blocks.air));
+                    }
+                }
+            });
+            Groups.clear();
+            state.updateId = 100L;
+            arc.util.Time.time = 500f;
+
+            var normalFx = new mindustry.entities.Effect(600f, 40f, e -> {});
+            var bigFx = new mindustry.entities.Effect(600f, 420f, e -> {});
+
+            // 600 off-screen entities clustered in top-right combat zone
+            for(int i = 0; i < 600; i++){
+                var e = EffectState.create();
+                e.effect = normalFx;
+                e.lifetime = 600f;
+                e.x = 1100f + (i % 30) * 15f;
+                e.y = 1100f + (i / 30) * 20f;
+                e.add();
+            }
+            // 80 entities around bottom-left base + exact viewport edges
+            for(int i = 0; i < 80; i++){
+                var e = EffectState.create();
+                e.effect = normalFx;
+                e.lifetime = 600f;
+                e.x = 60f + (i % 10) * 38f;
+                e.y = 60f + (i / 10) * 38f;
+                e.add();
+            }
+            // 100 mid-map scattered entities
+            for(int i = 0; i < 100; i++){
+                var e = EffectState.create();
+                e.effect = normalFx;
+                e.lifetime = 600f;
+                e.x = 500f + (i % 10) * 60f;
+                e.y = 500f + (i / 10) * 60f;
+                e.add();
+            }
+            // 20 oversized entities (clip = 420f > 160f) spanning across viewport edges
+            for(int i = 0; i < 20; i++){
+                var e = EffectState.create();
+                e.effect = bigFx;
+                e.lifetime = 600f;
+                e.x = 200f + i * 70f;
+                e.y = 200f + (i % 4) * 180f;
+                e.add();
+            }
+            assertEquals(800, Groups.draw.size());
+
+            arc.graphics.Camera cam = new arc.graphics.Camera();
+            arc.Core.camera = cam;
+
+            float[][] cameras = {
+                {240f, 240f, 320f, 200f},   // zoomed-in base
+                {1300f, 1300f, 120f, 100f}, // tiny sticker viewport on combat
+                {40f, 40f, 200f, 200f},     // map corner edge
+                {800f, 800f, 1600f, 1600f}  // full-map zoom-out (automatic bypass)
+            };
+
+            for(float[] c : cameras){
+                cam.position.set(c[0], c[1]);
+                cam.width = c[2];
+                cam.height = c[3];
+                cam.update();
+
+                arc.struct.IntSet linearIds = new arc.struct.IntSet();
+                MultiCoreConfig.spatialGrid = false;
+                Groups.draw.draw(d -> linearIds.add(d.id()));
+
+                arc.struct.IntSet gridIds = new arc.struct.IntSet();
+                MultiCoreConfig.spatialGrid = true;
+                Groups.draw.draw(d -> gridIds.add(d.id()));
+
+                assertEquals(linearIds.size, gridIds.size,
+                    "Mismatch drawn count at cam=" + java.util.Arrays.toString(c));
+                linearIds.each(id -> assertTrue(gridIds.contains(id),
+                    "Spatial grid missed entity id=" + id + " at cam=" + java.util.Arrays.toString(c)));
+            }
+
+            // Verify dramatic candidate reduction on zoomed-in base camera
+            cam.position.set(240f, 240f);
+            cam.width = 320f;
+            cam.height = 200f;
+            cam.update();
+            Groups.draw.invalidateDrawGrid();
+            int rebuildsBefore = Groups.draw.drawGridRebuildCount();
+            Groups.draw.draw(d -> {});
+            assertEquals(rebuildsBefore + 1, Groups.draw.drawGridRebuildCount(), "Expected exactly 1 initial rebuild");
+            assertTrue(Groups.draw.lastDrawCandidateCount() < 200,
+                "Expected zoomed-in draw candidates < 200 out of 800, got " + Groups.draw.lastDrawCandidateCount());
+
+            // Verify 0 rebuilds across 4 subsequent frames + sticker viewports on the same sim tick
+            for(int i = 0; i < 4; i++){
+                cam.position.set(240f + i * 250f, 240f + i * 250f);
+                cam.width = 160f;
+                cam.height = 140f;
+                cam.update();
+                Groups.draw.draw(d -> {});
+            }
+            assertEquals(rebuildsBefore + 1, Groups.draw.drawGridRebuildCount(),
+                "Spatial draw grid must be reused with 0 rebuilds on the same sim tick");
+
+            // Invalidation / next sim tick triggers exactly 1 rebuild
+            Groups.draw.invalidateDrawGrid();
+            Groups.draw.draw(d -> {});
+            assertEquals(rebuildsBefore + 2, Groups.draw.drawGridRebuildCount(),
+                "Invalidated spatial draw grid must rebuild once on next draw");
+        }finally{
+            Groups.clear();
+            mindustry.entities.Effect.all.size = prevEffectCount;
+            arc.Core.camera = prevCam;
+            mindustry.graphics.Lod.l3 = prevLodL3;
+            MultiCoreConfig.enabled = prevEnabled;
+            MultiCoreConfig.spatialGrid = prevGrid;
+        }
+    }
+
+    @Test
+    void testLightingResolutionAndInstancedCirclePacking(){
+        int prevLightRes = mindustry.core.ForkQoL.lightResolution;
+        try{
+            mindustry.core.ForkQoL.lightResolution = mindustry.core.ForkQoL.LIGHT_RES_HIGH;
+            assertEquals(4, mindustry.core.ForkQoL.lightResolutionDivisor());
+            mindustry.core.ForkQoL.lightResolution = mindustry.core.ForkQoL.LIGHT_RES_MEDIUM;
+            assertEquals(6, mindustry.core.ForkQoL.lightResolutionDivisor());
+            mindustry.core.ForkQoL.lightResolution = mindustry.core.ForkQoL.LIGHT_RES_LOW;
+            assertEquals(8, mindustry.core.ForkQoL.lightResolutionDivisor());
+
+            int packed = mindustry.graphics.InstancedSpriteBucket.packRgba(1f, 0.5f, 0.25f, 0.8f);
+            arc.graphics.Texture dummyTex = new arc.graphics.Texture(){};
+            arc.graphics.g2d.TextureRegion region = new arc.graphics.g2d.TextureRegion(dummyTex);
+            region.set(0f, 0f, 1f, 1f);
+
+            mindustry.graphics.InstancedSpriteBucket bucket = new mindustry.graphics.InstancedSpriteBucket(16, 64);
+            assertTrue(bucket.tryAddPackedRgba(region, 128f, 256f, 64f, 64f, 0f, packed));
+            assertEquals(1, bucket.count());
+            java.nio.ByteBuffer buf = bucket.rawBuffer();
+            assertEquals(128f, buf.getFloat(0), 1e-4f);
+            assertEquals(256f, buf.getFloat(4), 1e-4f);
+            assertEquals(64f, buf.getFloat(8), 1e-4f);
+            assertEquals(64f, buf.getFloat(12), 1e-4f);
+            assertEquals(packed, buf.getInt(36));
+        }finally{
+            mindustry.core.ForkQoL.lightResolution = prevLightRes;
+        }
+    }
+
+    @Test
+    void testStaticLogicBlocksDrawCached(){
+        assertTrue(Blocks.memoryCell.drawCached && !Blocks.memoryCell.drawDynamic);
+        assertTrue(Blocks.memoryBank.drawCached && !Blocks.memoryBank.drawDynamic);
+        assertTrue(Blocks.message.drawCached && !Blocks.message.drawDynamic);
+        assertTrue(Blocks.switchBlock.drawDynamic, "SwitchBlock toggles onRegion dynamically and must stay drawDynamic");
+    }
+
     private record BenchResult(double totalMs, double buildMs, double unitMs, double bulletMs, double powerMs, double physWaitMs, double miscMs){}
 }

@@ -300,7 +300,7 @@ public class ItemBridge extends Block{
             boolean outgoing = other.pos() == link;
             boolean configuringSelf = control != null && control.input != null
                 && control.input.config.isShown() && control.input.config.getSelected() == this;
-            Color color = outgoing ? Pal.place : Pal.accent;
+            Color color = Pal.accent;
 
             float sx = outgoing ? tile.drawx() : other.drawx();
             float sy = outgoing ? tile.drawy() : other.drawy();
@@ -333,7 +333,7 @@ public class ItemBridge extends Block{
                         boolean linked = other.pos() == link;
 
                         Drawf.select(other.drawx(), other.drawy(),
-                            other.block().size * tilesize / 2f + 2f + (linked ? 0f : Mathf.absin(Time.time, 4f, 1f)), linked ? Pal.place : Pal.breakInvalid);
+                            other.block().size * tilesize / 2f + 2f + (linked ? 0f : Mathf.absin(Time.globalTime, 4f, 1f)), linked ? Pal.accent : Pal.breakInvalid);
                     }
                 }
             }

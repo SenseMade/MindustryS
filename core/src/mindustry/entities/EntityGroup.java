@@ -2,6 +2,7 @@ package mindustry.entities;
 
 import arc.*;
 import arc.func.*;
+import arc.math.*;
 import arc.math.geom.*;
 import arc.struct.*;
 import arc.util.*;
@@ -34,6 +35,30 @@ public class EntityGroup<T extends Entityc> implements Iterable<T>{
     private double fixedCounter, timeCounter;
     private long lastTimeAccess = -1;
     private Seq<DelayRun> timeRuns = new Seq<>();
+
+    // Coarse 16x16-tile (128px) spatial grid for Groups.draw viewport culling.
+    // Built lazily at most once per simulation tick and reused across interpolated frames & sticker viewports.
+    private static final int DRAW_GRID_THRESHOLD = 256;
+    private static final float DRAW_CELL_SIZE = 128f;
+    private static final int DRAW_MAX_DIM = 256;
+    private static final float DRAW_OVERSIZED_CLIP = 160f;
+    private static final float DRAW_QUERY_PAD = 160f;
+
+    private float drawGridWorldW = -1f, drawGridWorldH = -1f;
+    private int drawGridCols, drawGridRows;
+    private int[] drawCellHead;
+    private int[] drawDirtyCells;
+    private int drawDirtyCount;
+    private Drawc[] drawGridItems;
+    private int[] drawGridNext;
+    private int drawGridCount;
+    private Drawc[] drawOversized;
+    private int drawOversizedCount;
+    private boolean drawGridDirty = true;
+    private long drawGridUpdateId = Long.MIN_VALUE;
+    private double drawGridTime = Double.NaN;
+    private int lastDrawCandidates;
+    private int drawGridRebuilds;
 
     public static int nextId(){
         int id = lastId.getAndIncrement();
@@ -170,12 +195,221 @@ public class EntityGroup<T extends Entityc> implements Iterable<T>{
         }
     }
 
+    public void invalidateDrawGrid(){
+        drawGridDirty = true;
+    }
+
+    public int lastDrawCandidateCount(){
+        return lastDrawCandidates;
+    }
+
+    public int drawGridRebuildCount(){
+        return drawGridRebuilds;
+    }
+
+    private static int clampDrawCell(float coord, float invCell, int maxDim){
+        float f = coord * invCell;
+        if(f <= 0f) return 0;
+        int c = (int)f;
+        return c >= maxDim ? maxDim - 1 : c;
+    }
+
+    private void clearDrawGridRefs(){
+        if(drawCellHead != null && drawDirtyCount > 0){
+            for(int i = 0; i < drawDirtyCount; i++){
+                drawCellHead[drawDirtyCells[i]] = -1;
+            }
+            drawDirtyCount = 0;
+        }
+        if(drawGridItems != null && drawGridCount > 0){
+            Arrays.fill(drawGridItems, 0, drawGridCount, null);
+            drawGridCount = 0;
+        }
+        if(drawOversized != null && drawOversizedCount > 0){
+            Arrays.fill(drawOversized, 0, drawOversizedCount, null);
+            drawOversizedCount = 0;
+        }
+        drawGridDirty = true;
+    }
+
+    private void rebuildDrawGrid(float worldW, float worldH, int cols, int rows, float invW, float invH, long curUpdateId, double curTime){
+        int totalCells = cols * rows;
+        if(drawCellHead == null || drawCellHead.length != totalCells){
+            drawCellHead = new int[totalCells];
+            Arrays.fill(drawCellHead, -1);
+            drawDirtyCells = new int[Math.min(totalCells, 512)];
+            drawDirtyCount = 0;
+        }else if(drawDirtyCount > 0){
+            int[] heads = drawCellHead;
+            int[] dirty = drawDirtyCells;
+            for(int i = 0, n = drawDirtyCount; i < n; i++){
+                heads[dirty[i]] = -1;
+            }
+            drawDirtyCount = 0;
+        }
+
+        int total = array.size;
+        if(drawGridItems == null || drawGridItems.length < total){
+            int cap = Math.max(512, Integer.highestOneBit(Math.max(1, total) - 1) << 1);
+            drawGridItems = new Drawc[cap];
+            drawGridNext = new int[cap];
+        }
+        if(drawOversized == null){
+            drawOversized = new Drawc[64];
+        }
+
+        int prevGridCount = drawGridCount;
+        int prevOverCount = drawOversizedCount;
+
+        int[] heads = drawCellHead;
+        int[] dirty = drawDirtyCells;
+        int dirtyCount = 0;
+        Drawc[] gridItems = drawGridItems;
+        int[] gridNext = drawGridNext;
+        Drawc[] over = drawOversized;
+        int gCount = 0;
+        int overCount = 0;
+
+        Object[] items = array.items;
+        for(int i = 0; i < total; i++){
+            Drawc draw = (Drawc)items[i];
+            if(draw == null || !draw.isAdded() || (draw instanceof mindustry.gen.Bullet b && b.type == null)) continue;
+            float dx = draw.x(), dy = draw.y();
+            float clip = draw.clipSize();
+            if(clip > DRAW_OVERSIZED_CLIP || !Float.isFinite(dx) || !Float.isFinite(dy)){
+                if(overCount >= over.length){
+                    over = drawOversized = Arrays.copyOf(over, over.length * 2);
+                }
+                over[overCount++] = draw;
+            }else{
+                int cx = clampDrawCell(dx, invW, cols);
+                int cy = clampDrawCell(dy, invH, rows);
+                int cell = cy * cols + cx;
+                int prev = heads[cell];
+                if(prev == -1){
+                    if(dirtyCount >= dirty.length){
+                        dirty = drawDirtyCells = Arrays.copyOf(dirty, dirty.length * 2);
+                    }
+                    dirty[dirtyCount++] = cell;
+                }
+                gridItems[gCount] = draw;
+                gridNext[gCount] = prev;
+                heads[cell] = gCount;
+                gCount++;
+            }
+        }
+
+        if(prevGridCount > gCount){
+            Arrays.fill(gridItems, gCount, prevGridCount, null);
+        }
+        if(prevOverCount > overCount){
+            Arrays.fill(over, overCount, prevOverCount, null);
+        }
+
+        drawGridWorldW = worldW;
+        drawGridWorldH = worldH;
+        drawGridCols = cols;
+        drawGridRows = rows;
+        drawDirtyCount = dirtyCount;
+        drawGridCount = gCount;
+        drawOversizedCount = overCount;
+        drawGridDirty = false;
+        drawGridUpdateId = curUpdateId;
+        drawGridTime = curTime;
+        drawGridRebuilds++;
+    }
+
+    private void drawFromSpatialGrid(Cons<T> cons, float vx, float vy, float vx2, float vy2, boolean drawTinyEffects, int cx1, int cx2, int cy1, int cy2){
+        int[] heads = drawCellHead;
+        Drawc[] gridItems = drawGridItems;
+        int[] gridNext = drawGridNext;
+        int cols = drawGridCols;
+        int checked = 0;
+
+        for(int cy = cy1; cy <= cy2; cy++){
+            int rowBase = cy * cols;
+            for(int cx = cx1; cx <= cx2; cx++){
+                int idx = heads[rowBase + cx];
+                while(idx != -1){
+                    checked++;
+                    Drawc draw = gridItems[idx];
+                    idx = gridNext[idx];
+                    if(draw == null || !draw.isAdded() || (draw instanceof mindustry.gen.Bullet b && b.type == null)) continue;
+                    float clip = draw.clipSize();
+                    if(!drawTinyEffects && clip < 24f && draw instanceof EffectState) continue;
+                    float half = clip * 0.5f;
+                    float dx = draw.x(), dy = draw.y();
+                    if(dx + half > vx && dx - half < vx2 && dy + half > vy && dy - half < vy2){
+                        cons.get((T)draw);
+                    }
+                }
+            }
+        }
+
+        Drawc[] over = drawOversized;
+        int overCount = drawOversizedCount;
+        for(int i = 0; i < overCount; i++){
+            checked++;
+            Drawc draw = over[i];
+            if(draw == null || !draw.isAdded() || (draw instanceof mindustry.gen.Bullet b && b.type == null)) continue;
+            float clip = draw.clipSize();
+            if(!drawTinyEffects && clip < 24f && draw instanceof EffectState) continue;
+            float half = clip * 0.5f;
+            float dx = draw.x(), dy = draw.y();
+            if(dx + half > vx && dx - half < vx2 && dy + half > vy && dy - half < vy2){
+                cons.get((T)draw);
+            }
+        }
+
+        lastDrawCandidates = checked;
+    }
+
     public void draw(Cons<T> cons){
         Core.camera.bounds(viewport);
         float vx = viewport.x, vy = viewport.y;
         float vx2 = vx + viewport.width, vy2 = vy + viewport.height;
         boolean drawTinyEffects = mindustry.graphics.Lod.l3;
 
+        int total = array.size;
+        if(total == 0){
+            lastDrawCandidates = 0;
+            return;
+        }
+
+        if(total >= DRAW_GRID_THRESHOLD && world != null && MultiCoreConfig.useSpatialGrid()){
+            float worldW = world.unitWidth();
+            float worldH = world.unitHeight();
+            if(worldW > 0f && worldH > 0f){
+                int cols = Math.max(1, Math.min(DRAW_MAX_DIM, Mathf.ceil(worldW / DRAW_CELL_SIZE)));
+                int rows = Math.max(1, Math.min(DRAW_MAX_DIM, Mathf.ceil(worldH / DRAW_CELL_SIZE)));
+                float invW = cols / worldW;
+                float invH = rows / worldH;
+
+                int cx1 = clampDrawCell(vx - DRAW_QUERY_PAD, invW, cols);
+                int cx2 = clampDrawCell(vx2 + DRAW_QUERY_PAD, invW, cols);
+                int cy1 = clampDrawCell(vy - DRAW_QUERY_PAD, invH, rows);
+                int cy2 = clampDrawCell(vy2 + DRAW_QUERY_PAD, invH, rows);
+
+                int visCells = (cx2 - cx1 + 1) * (cy2 - cy1 + 1);
+                int totalCells = cols * rows;
+                if(visCells * 4 < totalCells * 3){
+                    long curUpdateId = state != null ? state.updateId : -1L;
+                    double curTime = Time.time;
+                    if(drawGridDirty
+                        || drawCellHead == null
+                        || drawGridCols != cols || drawGridRows != rows
+                        || drawGridWorldW != worldW || drawGridWorldH != worldH
+                        || drawGridUpdateId != curUpdateId
+                        || drawGridTime != curTime){
+                        rebuildDrawGrid(worldW, worldH, cols, rows, invW, invH, curUpdateId, curTime);
+                    }
+                    drawFromSpatialGrid(cons, vx, vy, vx2, vy2, drawTinyEffects, cx1, cx2, cy1, cy2);
+                    return;
+                }
+            }
+        }
+
+        lastDrawCandidates = total;
         for(index = 0; index < array.size; index++){
             Drawc draw = (Drawc)array.items[index];
             if(draw == null || !draw.isAdded() || (draw instanceof mindustry.gen.Bullet b && b.type == null)) continue;
@@ -281,6 +515,7 @@ public class EntityGroup<T extends Entityc> implements Iterable<T>{
     public void add(T type){
         if(type == null) throw new RuntimeException("Cannot add a null entity!");
         array.add(type);
+        drawGridDirty = true;
 
         if(mappingEnabled()){
             map.put(type.id(), type);
@@ -303,6 +538,7 @@ public class EntityGroup<T extends Entityc> implements Iterable<T>{
         int idx = array.indexOf(type, true);
         if(idx != -1){
             array.remove(idx);
+            drawGridDirty = true;
 
             //fix incorrect HEAD index since it was swapped
             if(array.size > 0 && idx != array.size){
@@ -345,6 +581,7 @@ public class EntityGroup<T extends Entityc> implements Iterable<T>{
 
             array.size --;
             array.items[array.size] = null;
+            drawGridDirty = true;
 
             if(map != null){
                 map.remove(type.id());
@@ -366,6 +603,7 @@ public class EntityGroup<T extends Entityc> implements Iterable<T>{
 
         array.each(Entityc::remove);
         array.clear();
+        clearDrawGridRefs();
         if(map != null) map.clear();
         Pools.freeAll(timeRuns, true);
         timeRuns.clear();

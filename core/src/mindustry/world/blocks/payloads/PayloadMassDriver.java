@@ -440,7 +440,7 @@ public class PayloadMassDriver extends PayloadBlock{
                         Drawf.circles(other.x, other.y, (other.block.size / 2f + 1) * tilesize + sin - 2f, Pal.accent);
                         Drawf.flowingDashLine(Pal.accent, other.x, other.y, x, y, otherPad, selfPad, 5f, 5f, 14f, 3.4f);
                     }else if(showTargets && other != previewTarget && other.pos() != link && other.dst(tile) <= range){
-                        Drawf.selected(other, Pal.breakInvalid);
+                        Drawf.circles(other.x, other.y, (other.block.size / 2f + 1) * tilesize + sin - 2f, Pal.breakInvalid);
                     }
                 }
             }
@@ -449,8 +449,8 @@ public class PayloadMassDriver extends PayloadBlock{
                 Building target = world.build(link);
                 if(target != previewTarget){
                     float targetPad = target.block.size * tilesize / 2f + 2f;
-                    Drawf.circles(target.x, target.y, (target.block.size / 2f + 1) * tilesize + sin - 2f, Pal.place);
-                    Drawf.flowingDashLine(Pal.place, x, y, target.x, target.y, selfPad, targetPad, 5f, 5f, 14f, 3.4f);
+                    Drawf.circles(target.x, target.y, (target.block.size / 2f + 1) * tilesize + sin - 2f, Pal.accent);
+                    Drawf.flowingDashLine(Pal.accent, x, y, target.x, target.y, selfPad, targetPad, 5f, 5f, 14f, 3.4f);
                 }
             }
         }

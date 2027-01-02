@@ -19,14 +19,13 @@ import static mindustry.Vars.*;
 /**
  * Temporary Contextual Info Tab for the Left Sidebar.
  * Automatically activates and expands when a transient inspection/planning context is active
- * (holding a schematic, drag-selecting a region, mass deconstruct / ghost rebuild selection,
+ * (holding a schematic, drag-selecting a region, ghost rebuild selection,
  * or Alt-hover tile forensics) and collapses cleanly as soon as the context finishes.
  */
 public final class TempInfoPanel{
 
     public enum ContextKind{
         none,
-        massBreak,
         ghostRebuild,
         dragRegion,
         holdSchematic,
@@ -44,6 +43,7 @@ public final class TempInfoPanel{
 
     private ContextKind activeKind = ContextKind.none;
     private String lastSignature = "";
+    private String lastHeaderTitle = "";
     private ContextKind cachedDragKind = ContextKind.none;
     private int cachedDragX1 = Integer.MIN_VALUE, cachedDragY1 = Integer.MIN_VALUE;
     private int cachedDragX2 = Integer.MIN_VALUE, cachedDragY2 = Integer.MIN_VALUE;
@@ -60,7 +60,14 @@ public final class TempInfoPanel{
     public void reset(){
         activeKind = ContextKind.none;
         lastSignature = "";
+        lastHeaderTitle = "";
         clearDragCache();
+        clearRenderedContent();
+    }
+
+    /** Clears rendered widgets after the temporary drawer finishes sliding closed. */
+    public void clearRenderedContent(){
+        lastSignature = "";
         if(contentTable != null){
             contentTable.clearChildren();
         }
@@ -97,14 +104,17 @@ public final class TempInfoPanel{
     }
 
     public String getHeaderTitle(){
-        return switch(activeKind){
-            case massBreak -> Core.bundle.get("sidebar.tempinfo.title.massbreak", "Deconstruct");
+        String title = switch(activeKind){
             case ghostRebuild -> Core.bundle.get("sidebar.tempinfo.title.rebuild", "Ghost Rebuild");
             case dragRegion -> Core.bundle.get("sidebar.tempinfo.title.region", "Selected Area");
             case holdSchematic -> Core.bundle.get("sidebar.tempinfo.title.schematic", "Schematic");
             case tileForensics -> Core.bundle.get("sidebar.tempinfo.title.forensics", "Forensics");
-            default -> Core.bundle.get("sidebar.tools.tempinfo", "Info");
+            default -> !lastHeaderTitle.isEmpty() ? lastHeaderTitle : Core.bundle.get("sidebar.tools.tempinfo", "Info");
         };
+        if(activeKind != ContextKind.none){
+            lastHeaderTitle = title;
+        }
+        return title;
     }
 
     public Table buildPage(){
@@ -136,21 +146,7 @@ public final class TempInfoPanel{
         int curX = di != null ? World.toTile(Core.input.mouseWorldX()) : -1;
         int curY = di != null ? World.toTile(Core.input.mouseWorldY()) : -1;
 
-        // 1. Mass Deconstruct drag box
-        if(di != null && !Core.scene.hasKeyboard() && di.mode == PlaceMode.breaking && di.selectX != -1 && di.selectY != -1){
-            int dx = Math.abs(curX - di.selectX) + 1;
-            int dy = Math.abs(curY - di.selectY) + 1;
-            if(dx * dy >= 2){
-                SchematicBreakdown bd = getCachedRegionBreakdown(ContextKind.massBreak, di.selectX, di.selectY, curX, curY, false);
-                if(!bd.isEmpty()){
-                    String sig = "brk:" + di.selectX + "," + di.selectY + "," + curX + "," + curY + ":" + bd.totalBuildings;
-                    applyContext(ContextKind.massBreak, sig, () -> rebuildMassBreak(bd));
-                    return;
-                }
-            }
-        }
-
-        // 2. Ghost Rebuild selection box
+        // 1. Ghost Rebuild selection box
         if(di != null && !Core.scene.hasKeyboard() && di.mode != PlaceMode.breaking
             && Core.input.keyDown(Binding.rebuildSelect) && di.schemX != -1 && di.schemY != -1){
             SchematicBreakdown bd = getCachedRegionBreakdown(ContextKind.ghostRebuild, di.schemX, di.schemY, curX, curY, true);
@@ -161,7 +157,7 @@ public final class TempInfoPanel{
             }
         }
 
-        // 3. Drag-select region (F + drag)
+        // 2. Drag-select region (F + drag)
         if(di != null && !Core.scene.hasKeyboard() && di.mode != PlaceMode.breaking
             && Core.input.keyDown(Binding.schematicSelect) && di.schemX != -1 && di.schemY != -1){
             SchematicBreakdown bd = getCachedRegionBreakdown(ContextKind.dragRegion, di.schemX, di.schemY, curX, curY, false);
@@ -174,7 +170,7 @@ public final class TempInfoPanel{
 
         clearDragCache();
 
-        // 4. Holding a schematic to place
+        // 3. Holding a schematic to place
         if(di != null && di.lastSchematic != null && !di.selectPlans.isEmpty()){
             String sig = "sch:" + System.identityHashCode(di.lastSchematic) + ":" + di.selectPlans.size;
             applyContext(ContextKind.holdSchematic, sig, () -> {
@@ -184,7 +180,7 @@ public final class TempInfoPanel{
             return;
         }
 
-        // 5. Alt-hover Tile Forensics (including recently broken empty tiles)
+        // 4. Alt-hover Tile Forensics (including recently broken empty tiles)
         if(!isHoldingExternalSticker && !Core.scene.hasKeyboard() && !Core.scene.hasMouse()
             && (Core.input.keyDown(KeyCode.altLeft) || Core.input.keyDown(KeyCode.altRight))
             && world != null && world.tiles != null){
@@ -205,8 +201,9 @@ public final class TempInfoPanel{
     private void setContextNone(){
         if(activeKind != ContextKind.none){
             activeKind = ContextKind.none;
+            // Keep rendered widgets intact while the sidebar slides closed;
+            // LeftSidebarFragment calls clearRenderedContent() once hidden off-screen.
             lastSignature = "";
-            if(contentTable != null) contentTable.clearChildren();
         }
     }
 
@@ -238,11 +235,6 @@ public final class TempInfoPanel{
             contentTable.add("[accent]" + w + "x" + h + "[] [lightgray]" + Core.bundle.format("schematic.breakdown.buildings", bd.totalBuildings) + "[]", Styles.outlineLabel)
                 .left().fontScale(0.92f).padBottom(6f).row();
         }
-        bd.buildInto(contentTable, false, true, 3);
-    }
-
-    private void rebuildMassBreak(SchematicBreakdown bd){
-        if(contentTable == null) return;
         bd.buildInto(contentTable, false, true, 3);
     }
 

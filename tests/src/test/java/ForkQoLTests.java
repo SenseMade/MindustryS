@@ -1224,7 +1224,8 @@ public class ForkQoLTests{
             var dummyPlayer = mindustry.gen.Player.create();
             dummyPlayer.unit(friendlyUnit);
             assertTrue(friendlyUnit.isPlayer());
-            assertFalse(mindustry.ui.fragments.PlacementFragment.shouldHighlightSpectated(friendlyUnit));
+            assertTrue(mindustry.ui.fragments.PlacementFragment.shouldHighlightSpectated(friendlyUnit),
+                "Player-controlled units must also receive sticker highlights (no player exemption)");
             dummyPlayer.clearUnit();
             assertFalse(friendlyUnit.isPlayer());
 
@@ -7574,16 +7575,15 @@ public class ForkQoLTests{
     }
 
     @Test
-    public void netTelemetryAndHighPingMotionSmoothingClampJitterAndLoss(){
+    public void netTelemetryCoalescesMultiPacketBurstsAndTracksLossAndTps(){
         mindustry.net.NetTelemetry.reset();
-        boolean prevSmooth = mindustry.core.ForkQoL.mpMotionSmoothing;
         try{
-            mindustry.core.ForkQoL.mpMotionSmoothing = true;
-
-            // 1. Steady 20Hz snapshots (50ms) -> 0% loss, ~20Hz, healthy grade, no notable HUD telemetry row
+            // 1. Steady 20Hz snapshots (50ms) with 3-packet UDP bursts (1-2ms apart) -> bursts coalesce cleanly, 0% loss, ~20Hz
             long t = 10_000L;
             for(int i = 0; i < 12; i++){
                 mindustry.net.NetTelemetry.recordEntitySnapshot(t);
+                mindustry.net.NetTelemetry.recordEntitySnapshot(t + 1L);
+                mindustry.net.NetTelemetry.recordEntitySnapshot(t + 3L);
                 t += 50L;
             }
             mindustry.net.NetTelemetry.recordPingSample(42L);
@@ -7591,24 +7591,15 @@ public class ForkQoLTests{
             mindustry.net.NetTelemetry.recordStateSnapshot(60);
             mindustry.net.NetTelemetry.recordStateSnapshot(60);
             assertEquals(0f, mindustry.net.NetTelemetry.estimatedLossPct(), 0.01f);
-            assertTrue(mindustry.net.NetTelemetry.snapshotHz() >= 18f && mindustry.net.NetTelemetry.snapshotHz() <= 22f);
+            assertTrue(mindustry.net.NetTelemetry.snapshotHz() >= 18f && mindustry.net.NetTelemetry.snapshotHz() <= 22f,
+                "Multi-packet snapshot bursts must coalesce to real ~20Hz tick rate (got " + mindustry.net.NetTelemetry.snapshotHz() + ")");
             assertEquals(mindustry.net.NetTelemetry.HealthGrade.good, mindustry.net.NetTelemetry.healthGrade());
             assertFalse(mindustry.net.NetTelemetry.hasNotableTelemetry(), "Clean connection must hide extra HUD telemetry row");
             assertEquals("", mindustry.net.NetTelemetry.formatTelemetryRowHud());
             assertFalse(mindustry.net.NetTelemetry.formatCompactPingHud(240).contains("["), "Top-right ping HUD must have no extra color tags");
             assertFalse(mindustry.net.NetTelemetry.formatCompactTpsHud(30).contains("["), "Top-right TPS HUD must have no extra color tags");
 
-            // 2. Packet bunching: raw spacing collapsed to 5ms while baseline is 50ms -> must NOT explode to 2.0x overshoot!
-            float bunchedAlpha = mindustry.net.NetTelemetry.computeSmoothedAlpha(16f, 5f, 50f, 20f, 2f);
-            assertTrue(bunchedAlpha < 0.5f, "Bunched 5ms packet spacing must be buffered against 50ms baseline (got " + bunchedAlpha + ")");
-
-            // 3. Dropped packet long stall -> damped soft extrapolation stays well below vanilla's 2.0x wall-clip overshoot
-            float longStallLowJitter = mindustry.net.NetTelemetry.computeSmoothedAlpha(400f, 50f, 50f, 5f, 0f);
-            float longStallHighJitter = mindustry.net.NetTelemetry.computeSmoothedAlpha(400f, 50f, 50f, 65f, 15f);
-            assertTrue(longStallLowJitter > 1.0f && longStallLowJitter < 1.36f, "Low-jitter overshoot must be softly capped <= 1.35");
-            assertTrue(longStallHighJitter > 1.0f && longStallHighJitter < longStallLowJitter, "High-jitter/loss overshoot must damp tighter than clean connection");
-
-            // 4. Dropped UDP gaps register packet loss -> triggers plain-text telemetry row & server TPS dip flags serverLag
+            // 2. Dropped UDP gaps register packet loss -> triggers plain-text telemetry row & server TPS dip flags serverLag
             t += 250L; // 5x normal 50ms interval -> ~4 missed snapshots
             mindustry.net.NetTelemetry.recordEntitySnapshot(t);
             assertTrue(mindustry.net.NetTelemetry.estimatedLossPct() > 5f, "Large snapshot gap must register estimated packet loss");
@@ -7622,7 +7613,6 @@ public class ForkQoLTests{
             assertTrue(mindustry.net.NetTelemetry.formatPerfMetricsLine(140).contains("SRV-LAG"));
         }finally{
             mindustry.net.NetTelemetry.reset();
-            mindustry.core.ForkQoL.mpMotionSmoothing = prevSmooth;
         }
     }
 
@@ -7764,5 +7754,223 @@ public class ForkQoLTests{
         assertTrue(custom2.isPlayerMessage);
         assertEquals("[VIP] Bob", custom2.sender);
         assertEquals("defend north", custom2.body);
+    }
+
+    @Test
+    public void drillPlacementSingleRowAndBoosterResourceColors(){
+        // Single-row clean speed/boosted text tinted with the booster resource color
+        var laser = (mindustry.world.blocks.production.Drill)mindustry.content.Blocks.laserDrill;
+        assertEquals(mindustry.content.Liquids.water.color,
+            mindustry.world.blocks.production.Drill.resolveBoosterColor(laser));
+        String laserText = mindustry.world.blocks.production.Drill.formatDrillPlaceText(
+            1.50f, laser.maxBoostMultiplier(), mindustry.world.blocks.production.Drill.resolveBoosterColor(laser));
+        assertFalse(laserText.contains("\n"), "Placement text must be single-row");
+        assertTrue(laserText.startsWith("1.50/[#"), "Boosted rate must be tinted by booster resource color: " + laserText);
+        assertTrue(laserText.endsWith("[]"), "Color tag must close cleanly: " + laserText);
+
+        var impact = (mindustry.world.blocks.production.BurstDrill)mindustry.content.Blocks.impactDrill;
+        assertEquals(mindustry.content.Liquids.ozone.color,
+            mindustry.world.blocks.production.Drill.resolveBoosterColor(impact));
+
+        var plasma = (mindustry.world.blocks.production.BeamDrill)mindustry.content.Blocks.plasmaBore;
+        assertEquals(mindustry.content.Liquids.hydrogen.color,
+            mindustry.world.blocks.production.Drill.resolveBoosterColor(plasma));
+
+        var largePlasma = (mindustry.world.blocks.production.BeamDrill)mindustry.content.Blocks.largePlasmaBore;
+        assertEquals(mindustry.content.Liquids.nitrogen.color,
+            mindustry.world.blocks.production.Drill.resolveBoosterColor(largePlasma));
+
+        var largeCrusher = (mindustry.world.blocks.production.WallCrafter)mindustry.content.Blocks.largeCliffCrusher;
+        assertEquals(mindustry.content.Items.graphite.color,
+            mindustry.world.blocks.production.Drill.resolveBoosterColor(largeCrusher));
+
+        // Unboostable drill shows only clean speed with no slash or extra text
+        var crusher = (mindustry.world.blocks.production.WallCrafter)mindustry.content.Blocks.cliffCrusher;
+        assertEquals("1.09", mindustry.world.blocks.production.Drill.formatDrillPlaceText(
+            1.09f, crusher.maxBoostMultiplier(), mindustry.world.blocks.production.Drill.resolveBoosterColor(crusher)));
+
+        // HSV minimum brightness floor lifts dark resources (e.g. Oil and Water) for dark-terrain legibility
+        float[] hsv = new float[3];
+        mindustry.world.blocks.production.Drill.brightenBoosterColor(mindustry.content.Liquids.oil.color, new arc.graphics.Color()).toHsv(hsv);
+        assertTrue(hsv[2] >= 0.87f, "Dark booster color must meet HSV minimum brightness floor (got V=" + hsv[2] + ")");
+        mindustry.world.blocks.production.Drill.brightenBoosterColor(mindustry.content.Liquids.water.color, new arc.graphics.Color()).toHsv(hsv);
+        assertTrue(hsv[2] >= 0.95f, "Deep blue Water booster must be lifted for legibility (got V=" + hsv[2] + ")");
+    }
+
+    @Test
+    public void playerStickerTracksPlayerAcrossRespawnAndUnitSwitch(){
+        // Create an isolated world with two units and a connected player
+        Vars.world.resize(16, 16);
+        for(int x = 0; x < 16; x++){
+            for(int y = 0; y < 16; y++){
+                Vars.world.tiles.set(x, y, new mindustry.world.Tile(x, y, mindustry.content.Blocks.stone, mindustry.content.Blocks.air, mindustry.content.Blocks.air));
+            }
+        }
+        boolean prevFog = Vars.state.rules.fog;
+        int prevCap = Vars.state.rules.unitCap;
+        boolean prevCapVar = Vars.state.rules.unitCapVariable;
+        Vars.state.rules.fog = false;
+        Vars.state.rules.unitCap = 20;
+        Vars.state.rules.unitCapVariable = false;
+        var p = mindustry.gen.Player.create();
+        p.name = "[sky]Tester[]";
+        p.team(Team.sharded);
+        p.add();
+
+        var local = mindustry.gen.Player.create();
+        local.team(Team.sharded);
+        var prevPlayer = Vars.player;
+        Vars.player = local;
+
+        var u1 = mindustry.content.UnitTypes.dagger.spawn(Team.sharded, 32f, 32f);
+        p.unit(u1);
+
+        var sp = new mindustry.ui.sidebar.StickersPanel(new mindustry.ui.sidebar.StickersPanel.Host(){
+            @Override public void guardScrollFocus(arc.scene.ui.ScrollPane pane){}
+            @Override public void scrollToBottom(arc.scene.ui.ScrollPane pane){}
+            @Override public void scrollToBottomInstant(arc.scene.ui.ScrollPane pane){}
+            @Override public boolean isStickersTabVisible(){ return true; }
+            @Override public boolean isPointOverSidebar(float stageX, float stageY){ return false; }
+            @Override public void openStickersTab(){}
+        });
+
+        try{
+            sp.addTarget(u1, u1.id);
+            assertEquals(1, sp.count());
+
+            // Kill unit 1 (simulating player death before respawn) -> sticker freezes temporarily, NOT permanently lost
+            p.clearUnit();
+            u1.remove();
+            var updateMethod = mindustry.ui.sidebar.StickersPanel.class.getDeclaredMethod("updateWatchlistState");
+            updateMethod.setAccessible(true);
+            updateMethod.invoke(sp);
+
+            var wlField = mindustry.ui.sidebar.StickersPanel.class.getDeclaredField("watchlist");
+            wlField.setAccessible(true);
+            var wl = (arc.struct.Seq<?>)wlField.get(sp);
+            Object entry = wl.first();
+            var permLostF = entry.getClass().getDeclaredField("permanentlyLost");
+            permLostF.setAccessible(true);
+            var lostF = entry.getClass().getDeclaredField("lost");
+            lostF.setAccessible(true);
+            var targetF = entry.getClass().getDeclaredField("target");
+            targetF.setAccessible(true);
+            var unitIdF = entry.getClass().getDeclaredField("unitId");
+            unitIdF.setAccessible(true);
+            var nameF = entry.getClass().getDeclaredField("lastPlayerName");
+            nameF.setAccessible(true);
+
+            assertFalse(permLostF.getBoolean(entry), "Respawning player must NOT permanently kill the sticker");
+            assertTrue(lostF.getBoolean(entry), "Sticker pauses temporarily while player has no live unit");
+            assertTrue(((String)nameF.get(entry)).contains("Tester"), "Player name must be stored for viewport display");
+
+            // Player respawns into a brand-new unit -> sticker seamlessly rebinds and resumes live!
+            var u2 = mindustry.content.UnitTypes.nova.spawn(Team.sharded, 48f, 48f);
+            p.unit(u2);
+            updateMethod.invoke(sp);
+
+            assertFalse(permLostF.getBoolean(entry));
+            assertFalse(lostF.getBoolean(entry), "Sticker must resume live once player respawns (p.dead=" + p.dead()
+                + ", p.added=" + p.isAdded() + ", p.unit=" + p.unit() + ", u2.added=" + u2.isAdded()
+                + ", u2.dead=" + u2.dead + ", u2.health=" + u2.health + ", u2.valid=" + u2.isValid()
+                + ", u2.team=" + u2.team + ", local.team=" + local.team() + ", fog=" + Vars.state.rules.fog
+                + ", vis=" + mindustry.ui.fragments.PlacementFragment.isTargetVisibleToTeam(u2, u2.id, local.team(), mindustry.core.ForkQoL.enemyHoverInfo) + ")");
+            assertSame(u2, targetF.get(entry), "Sticker must rebind to the player's new unit");
+            assertEquals(u2.id, unitIdF.getInt(entry));
+
+            // Trying to sticker the same player again must deduplicate instead of adding a 2nd card
+            sp.addTarget(u2, u2.id);
+            assertEquals(1, sp.count(), "Re-stickering same player after respawn must deduplicate");
+
+            // Player disconnects -> now permanently lost
+            p.remove();
+            updateMethod.invoke(sp);
+            assertTrue(permLostF.getBoolean(entry), "Disconnected player sticker becomes permanently lost");
+            assertTrue(lostF.getBoolean(entry));
+        }catch(Exception e){
+            fail("Player-locked sticker test failed: " + e);
+        }finally{
+            u1.remove();
+            if(p.unit() != null) p.unit().remove();
+            p.remove();
+            Vars.player = prevPlayer;
+            Vars.state.rules.fog = prevFog;
+            Vars.state.rules.unitCap = prevCap;
+            Vars.state.rules.unitCapVariable = prevCapVar;
+        }
+    }
+
+    @Test
+    public void dragBridgeNearestConeAllowsDistanceDivergenceButRejectsWideAngle(){
+        Vars.world.resize(20, 20);
+        for(int x = 0; x < 20; x++){
+            for(int y = 0; y < 20; y++){
+                Vars.world.tiles.set(x, y, new mindustry.world.Tile(x, y, mindustry.content.Blocks.stone, mindustry.content.Blocks.air, mindustry.content.Blocks.air));
+            }
+        }
+        Vars.world.tile(5, 5).setBlock(mindustry.content.Blocks.itemBridge, Team.sharded);
+        Vars.world.tile(7, 5).setBlock(mindustry.content.Blocks.itemBridge, Team.sharded); // +2 East
+        Vars.world.tile(9, 5).setBlock(mindustry.content.Blocks.itemBridge, Team.sharded); // +4 East
+        Vars.world.tile(5, 7).setBlock(mindustry.content.Blocks.itemBridge, Team.sharded); // +2 North
+
+        var origin = (mindustry.world.blocks.distribution.ItemBridge.ItemBridgeBuild)Vars.world.build(5, 5);
+        var eastNear = Vars.world.build(7, 5);
+        var eastFar = Vars.world.build(9, 5);
+        var north = Vars.world.build(5, 7);
+
+        // 1. Overshooting modestly past eastFar (~2.5 tiles past) along slight angle snaps to eastFar
+        float farX = origin.x + 6.5f * Vars.tilesize;
+        float farY = origin.y + 0.6f * Vars.tilesize;
+        assertSame(eastFar, mindustry.ui.fragments.BlockConfigFragment.findBestBridgeDragTarget(origin, farX, farY, null));
+
+        // 1b. Dragging way too far away (+15 tiles past) must NOT infinitely snap — returns null to cancel cleanly
+        assertNull(mindustry.ui.fragments.BlockConfigFragment.findBestBridgeDragTarget(origin, origin.x + 19f * Vars.tilesize, origin.y, null));
+
+        // 2. Dragging near eastNear (1.8 tiles East, slight angle) picks eastNear over eastFar
+        float nearX = origin.x + 1.8f * Vars.tilesize;
+        float nearY = origin.y + 0.15f * Vars.tilesize;
+        assertSame(eastNear, mindustry.ui.fragments.BlockConfigFragment.findBestBridgeDragTarget(origin, nearX, nearY, null));
+
+        // 3. Wide 45-degree diagonal drag between East and North (> 18 deg from both) returns null (never jumps sideways)
+        float diagX = origin.x + 3f * Vars.tilesize;
+        float diagY = origin.y + 3f * Vars.tilesize;
+        assertNull(mindustry.ui.fragments.BlockConfigFragment.findBestBridgeDragTarget(origin, diagX, diagY, null));
+
+        // 4. Direct hover always wins
+        assertSame(north, mindustry.ui.fragments.BlockConfigFragment.findBestBridgeDragTarget(origin, north.x, north.y, north));
+
+        // 5. Same bounded nearest-cone drag connect works on PowerNode, MassDriver, and LogicProcessor
+        Vars.world.tile(12, 5).setBlock(mindustry.content.Blocks.powerNode, Team.sharded);
+        Vars.world.tile(16, 5).setBlock(mindustry.content.Blocks.solarPanel, Team.sharded); // +4 East
+        var node = Vars.world.build(12, 5);
+        var panel = Vars.world.build(16, 5);
+        assertSame(panel, mindustry.ui.fragments.BlockConfigFragment.findBestDragLinkTarget(
+            node, node.x + 6.5f * Vars.tilesize, node.y + 0.4f * Vars.tilesize, null),
+            "PowerNode drag should snap near target along tight angle cone");
+        assertNull(mindustry.ui.fragments.BlockConfigFragment.findBestDragLinkTarget(
+            node, node.x + 16f * Vars.tilesize, node.y, null),
+            "PowerNode drag must not snap from far away");
+        assertNull(mindustry.ui.fragments.BlockConfigFragment.findBestDragLinkTarget(
+            node, node.x + 4f * Vars.tilesize, node.y + 4f * Vars.tilesize, null),
+            "PowerNode drag must reject wide 45-degree angle divergence");
+
+        Vars.world.tile(4, 14).setBlock(mindustry.content.Blocks.massDriver, Team.sharded);
+        Vars.world.tile(14, 14).setBlock(mindustry.content.Blocks.massDriver, Team.sharded); // +10 East
+        var drv1 = Vars.world.build(4, 14);
+        var drv2 = Vars.world.build(14, 14);
+        assertSame(drv2, mindustry.ui.fragments.BlockConfigFragment.findBestDragLinkTarget(
+            drv1, drv1.x + 13.5f * Vars.tilesize, drv1.y + 1.0f * Vars.tilesize, null),
+            "MassDriver drag should snap near target MassDriver within tight angle cone");
+        assertNull(mindustry.ui.fragments.BlockConfigFragment.findBestDragLinkTarget(
+            drv1, drv1.x + 26f * Vars.tilesize, drv1.y, null),
+            "MassDriver drag must not snap from across the map");
+
+        Vars.world.tile(2, 2).setBlock(mindustry.content.Blocks.microProcessor, Team.sharded);
+        Vars.world.tile(2, 6).setBlock(mindustry.content.Blocks.duo, Team.sharded); // +4 North
+        var proc = Vars.world.build(2, 2);
+        var duo = Vars.world.build(2, 6);
+        assertSame(duo, mindustry.ui.fragments.BlockConfigFragment.findBestDragLinkTarget(
+            proc, proc.x + 0.3f * Vars.tilesize, proc.y + 6.5f * Vars.tilesize, null),
+            "LogicProcessor drag should snap near valid building along tight angle cone");
     }
 }

@@ -54,6 +54,11 @@ public class BlockRenderer{
     private boolean hadMapLimit;
     private boolean viewCacheValid = false;
     private float cachedMinX, cachedMinY, cachedMaxX, cachedMaxY;
+
+    /** Forces the next {@link #processBlocks()} call to recompute visible tiles for the active camera. */
+    public void invalidateViewCache(){
+        viewCacheValid = false;
+    }
     private Team lastTeam;
 
     /** Returns true if the required camera world bounds are completely contained within the cached overscan bounds. */

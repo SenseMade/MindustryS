@@ -36,6 +36,8 @@ public class MessageBlock extends Block{
         destructible = true;
         group = BlockGroup.logic;
         drawDisabled = false;
+        drawCached = true;
+        drawDynamic = false;
         envEnabled = Env.any;
 
         config(String.class, (MessageBuild tile, String text) -> {
