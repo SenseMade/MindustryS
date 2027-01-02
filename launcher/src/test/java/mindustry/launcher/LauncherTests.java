@@ -625,5 +625,97 @@ public class LauncherTests{
         // Step 2 apply helper overwrites target JAR and verifies matching SHA-256
         assertTrue(MultiCoreLauncher.applyStagedSelfUpdate(newStagedLauncher, currentLauncher));
         assertEquals(newHash, UpdateManager.sha256Hex(currentLauncher));
+
+        // SemVer & dev-build guards
+        assertTrue(UpdateManager.compareSemVerTags("v0.6.3", "v0.6.2") > 0);
+        assertTrue(UpdateManager.compareSemVerTags("v0.10.0", "v0.6.9") > 0);
+        assertEquals(0, UpdateManager.compareSemVerTags("v0.6.2", "v0.6.2"));
+        assertTrue(UpdateManager.compareSemVerTags("v0.6.2-rc1", "v0.6.2") < 0);
+
+        // Local untagged 'dev' build must never overwrite itself with GitHub's release
+        assertNull(UpdateManager.evaluateLauncherSelfUpdate(rel, currentLauncher, oldHash + "  MindustryS-Launcher.jar\n", "dev"));
+
+        // Newer tagged launcher (v0.6.3) must never silently downgrade to an older GitHub release (v0.6.2)
+        assertNull(UpdateManager.evaluateLauncherSelfUpdate(rel, currentLauncher, oldHash + "  MindustryS-Launcher.jar\n", "v0.6.3"));
+
+        // Same tag with changed SHA-256 (hotfix re-upload) still updates cleanly
+        UpdateManager.LauncherSelfUpdateInfo hotfix = UpdateManager.evaluateLauncherSelfUpdate(rel, currentLauncher, oldHash + "  MindustryS-Launcher.jar\n", "v0.6.2");
+        assertNotNull(hotfix);
+        assertEquals(oldHash, hotfix.expectedSha256());
+    }
+
+    @Test
+    void testPCoreBufferParserAndJava22NativeAccessFlags(@TempDir Path tempDir) throws Exception{
+        // Build a synthetic 64-bit SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX buffer:
+        // 4 P-cores (2 threads each = 8 threads, efficiencyClass=1, bits 0..7) + 4 E-cores (1 thread each, efficiencyClass=0, bits 8..11)
+        int recSize = 48; // 32-byte header + 16-byte GROUP_AFFINITY (64-bit)
+        byte[] hybrid = new byte[recSize * 8];
+        for(int i = 0; i < 4; i++){
+            writeCoreRecord64(hybrid, i * recSize, 1, 0x3L << (i * 2), 0);
+        }
+        for(int i = 0; i < 4; i++){
+            writeCoreRecord64(hybrid, (4 + i) * recSize, 0, 1L << (8 + i), 0);
+        }
+        assertEquals("FF", PCoreAffinity.parsePCoreMaskFromBuffer(hybrid, 8));
+
+        // Symmetric CPU (all efficiencyClass=0) -> empty mask
+        byte[] symmetric = new byte[recSize * 4];
+        for(int i = 0; i < 4; i++){
+            writeCoreRecord64(symmetric, i * recSize, 0, 0x3L << (i * 2), 0);
+        }
+        assertEquals("", PCoreAffinity.parsePCoreMaskFromBuffer(symmetric, 8));
+
+        // Java 17 target must NOT get P-core affinity or --enable-native-access; Java 25 target MUST get both
+        Path fakeJre = tempDir.resolve("jre");
+        Files.createDirectories(fakeJre);
+        Files.write(fakeJre.resolve("release"), "JAVA_VERSION=\"25.0.1\"\n".getBytes(StandardCharsets.UTF_8));
+        assertEquals(25, GameProcessLauncher.detectJavaMajorFromHome(fakeJre));
+
+        LauncherConfig cfg = new LauncherConfig();
+        cfg.preferPCores = true;
+        assertEquals("", PCoreAffinity.resolveLaunchAffinityArg(cfg, tempDir, null, 17));
+        if(SteamLocator.isWindows() && !PCoreAffinity.isFfmSupported()){
+            assertEquals("auto", PCoreAffinity.resolveLaunchAffinityArg(cfg, tempDir, null, 25));
+        }
+
+        Path javaExe = Paths.get("C:\\Program Files\\Java\\bin\\java.exe");
+        Path gameJar = tempDir.resolve("Mindustry.jar");
+        ProcessBuilder pb17 = GameProcessLauncher.buildNoSteamProcessBuilder(javaExe, gameJar, cfg, tempDir, "", true, false, 17);
+        assertFalse(pb17.command().contains("--enable-native-access=ALL-UNNAMED"));
+        ProcessBuilder pb25 = GameProcessLauncher.buildNoSteamProcessBuilder(javaExe, gameJar, cfg, tempDir, "auto", true, false, 25);
+        assertTrue(pb25.command().contains("--enable-native-access=ALL-UNNAMED"));
+        assertTrue(pb25.command().contains("-Dmindustry.multicore.affinity=auto"));
+
+        String vanilla = "{\"jrePath\":\"jre\",\"classPath\":[\"jre/desktop.jar\"],\"mainClass\":\"mindustry.desktop.DesktopLauncher\",\"vmArgs\":[]}";
+        String patched25 = SteamHandoffManager.buildPatchedMindustryJson(
+            vanilla, gameJar, tempDir.resolve("Mindustry.json"), tempDir.resolve("b.bak"), tempDir.resolve("m"), tempDir.resolve("p"), null, "auto", true
+        );
+        assertTrue(patched25.contains("--enable-native-access=ALL-UNNAMED"));
+        assertTrue(patched25.contains("-Dmindustry.multicore.affinity=auto"));
+    }
+
+    private static void writeCoreRecord64(byte[] buf, int off, int efficiencyClass, long mask, int group){
+        // Relationship = 0 (RelationProcessorCore)
+        putIntLE(buf, off, 0);
+        // Size = 48
+        putIntLE(buf, off + 4, 48);
+        // EfficiencyClass at offset 9
+        buf[off + 9] = (byte)efficiencyClass;
+        // GroupCount = 1 at offset 30
+        buf[off + 30] = 1;
+        buf[off + 31] = 0;
+        // KAFFINITY mask at offset 32 (8 bytes)
+        putIntLE(buf, off + 32, (int)(mask & 0xFFFFFFFFL));
+        putIntLE(buf, off + 36, (int)((mask >>> 32) & 0xFFFFFFFFL));
+        // Group at offset 40 (2 bytes)
+        buf[off + 40] = (byte)(group & 0xFF);
+        buf[off + 41] = (byte)((group >>> 8) & 0xFF);
+    }
+
+    private static void putIntLE(byte[] buf, int off, int val){
+        buf[off] = (byte)(val & 0xFF);
+        buf[off + 1] = (byte)((val >>> 8) & 0xFF);
+        buf[off + 2] = (byte)((val >>> 16) & 0xFF);
+        buf[off + 3] = (byte)((val >>> 24) & 0xFF);
     }
 }

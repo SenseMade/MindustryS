@@ -964,9 +964,19 @@ public final class LauncherFrame extends JFrame{
         }
     }
 
+    private int resolveTargetGameJavaMajor(){
+        LauncherConfig probe = new LauncherConfig();
+        probe.mode = steamModeCard.isSelected() ? "steam" : "standalone";
+        probe.steamDir = steamDirField.getText().trim();
+        return GameProcessLauncher.resolveExpectedGameJavaMajor(probe);
+    }
+
     private void refreshPCoreInfo(){
+        int targetJava = resolveTargetGameJavaMajor();
         if(!SteamLocator.isWindows()){
             pCoreToggle.setSubtitleText(LauncherI18n.tr("toggle.pcore.sub.winonly"), LauncherTheme.MUTED);
+        }else if(targetJava > 0 && targetJava < 22){
+            pCoreToggle.setSubtitleText(LauncherI18n.trf("toggle.pcore.sub.needsjava22", targetJava), LauncherTheme.AMBER);
         }else if(config.cachedPCoreMask != null){
             String text = config.cachedPCoreMask.isEmpty()
                 ? LauncherI18n.tr("toggle.pcore.sub.symmetric")
@@ -1005,24 +1015,31 @@ public final class LauncherFrame extends JFrame{
         }
 
         // 2. CPU Affinity pill
+        int targetJava = resolveTargetGameJavaMajor();
         if(!SteamLocator.isWindows()){
             cpuPill.setValue(LauncherI18n.tr("pill.cpu.osdefault"), LauncherTheme.MUTED, LauncherI18n.tr("pill.cpu.osdefault.tip"));
         }else if(!pCoreToggle.isSelected()){
             cpuPill.setValue(LauncherI18n.tr("pill.cpu.disabled"), LauncherTheme.MUTED, LauncherI18n.tr("pill.cpu.disabled.tip"));
+        }else if(targetJava > 0 && targetJava < 22){
+            cpuPill.setValue(LauncherI18n.tr("pill.cpu.needsjava22"), LauncherTheme.AMBER, LauncherI18n.tr("pill.cpu.needsjava22.tip"));
         }else if(config.cachedPCoreMask != null){
             if(config.cachedPCoreMask.isEmpty()){
                 cpuPill.setValue(LauncherI18n.tr("pill.cpu.symmetric"), LauncherTheme.GREEN, LauncherI18n.tr("pill.cpu.symmetric.tip"));
             }else{
                 cpuPill.setValue(LauncherI18n.trf("pill.cpu.pcore", config.cachedPCoreMask), LauncherTheme.GOLD, LauncherI18n.trf("pill.cpu.pcore.tip", config.cachedPCoreMask));
             }
+        }else if(!PCoreAffinity.isFfmSupported() && targetJava >= 22){
+            cpuPill.setValue(LauncherI18n.trf("pill.cpu.autosteam", targetJava), LauncherTheme.GOLD, LauncherI18n.trf("pill.cpu.autosteam.tip", targetJava));
         }else{
             cpuPill.setValue(LauncherI18n.tr("pill.cpu.autodetect"), LauncherTheme.GOLD, LauncherI18n.tr("pill.cpu.autodetect.tip"));
         }
 
         // 3. Java Runtime pill
         int major = GameProcessLauncher.parseJavaMajorVersion(System.getProperty("java.version"));
-        if(major >= 17){
-            runtimePill.setValue(LauncherI18n.trf("pill.runtime.java", major), LauncherTheme.GREEN, LauncherI18n.trf("pill.runtime.java.tip", System.getProperty("java.version")));
+        if(targetJava >= 22){
+            runtimePill.setValue(LauncherI18n.trf("pill.runtime.java", targetJava), LauncherTheme.GREEN, LauncherI18n.trf("pill.runtime.java.tip", targetJava));
+        }else if(major >= 17){
+            runtimePill.setValue(LauncherI18n.trf("pill.runtime.java", major), LauncherTheme.AMBER, LauncherI18n.trf("pill.runtime.java.limited.tip", System.getProperty("java.version")));
         }else if(major > 0){
             runtimePill.setValue(LauncherI18n.trf("pill.runtime.upgrade", major), LauncherTheme.GOLD,
                 LauncherI18n.trf("pill.runtime.upgrade.tip", major));
@@ -1149,7 +1166,8 @@ public final class LauncherFrame extends JFrame{
         Thread worker = new Thread(() -> {
             try{
                 updateProgress(LauncherI18n.tr("status.pcore.checking"), -1, -1);
-                String mask = PCoreAffinity.resolveMask(config, dataDir, configFile);
+                int targetJavaMajor = GameProcessLauncher.resolveExpectedGameJavaMajor(config);
+                String mask = PCoreAffinity.resolveLaunchAffinityArg(config, dataDir, configFile, targetJavaMajor);
                 SwingUtilities.invokeLater(this::refreshAllStatus);
 
                 Path gameJar;
@@ -1158,10 +1176,21 @@ public final class LauncherFrame extends JFrame{
                     String ts = UpdateManager.formatJarTimestamp(gameJar);
                     updateProgress(LauncherI18n.trf("status.local.using", gameJar.getFileName() + (ts.isEmpty() ? "" : " (" + ts + ")")), 1, 1);
                 }else{
-                    if(!skipSelfUpdateOnce){
+                    UpdateManager.ReleaseInfo sharedRelease = null;
+                    String repo = config.githubRepo == null ? "" : config.githubRepo.trim();
+                    if(!repo.isEmpty()){
+                        try{
+                            updateProgress(LauncherI18n.trf("status.check.checking", repo), -1, -1);
+                            sharedRelease = UpdateManager.fetchLatestReleaseForConfig(config);
+                        }catch(IOException ignored){
+                            // Offline or rate-limited; resolveOrUpdateJar will handle local fallback cleanly
+                        }
+                    }
+
+                    if(!skipSelfUpdateOnce && sharedRelease != null){
                         Path selfJar = MultiCoreLauncher.resolveSelfJar();
                         if(selfJar != null){
-                            UpdateManager.LauncherSelfUpdateInfo selfUpdate = UpdateManager.checkLauncherSelfUpdate(config, selfJar);
+                            UpdateManager.LauncherSelfUpdateInfo selfUpdate = UpdateManager.checkLauncherSelfUpdate(sharedRelease, selfJar);
                             if(selfUpdate != null){
                                 try{
                                     Path stagedLauncher = UpdateManager.downloadVerifiedLauncherUpdate(selfUpdate, dataDir, new UpdateManager.ProgressListener(){
@@ -1187,7 +1216,7 @@ public final class LauncherFrame extends JFrame{
                     }
                     skipSelfUpdateOnce = false;
 
-                    gameJar = UpdateManager.resolveOrUpdateJar(config, dataDir, configFile, launcherDir, new UpdateManager.ProgressListener(){
+                    gameJar = UpdateManager.resolveOrUpdateJar(config, dataDir, configFile, launcherDir, sharedRelease, new UpdateManager.ProgressListener(){
                         @Override
                         public void onProgress(String status, long bytesRead, long totalBytes){
                             updateProgress(status, bytesRead, totalBytes);

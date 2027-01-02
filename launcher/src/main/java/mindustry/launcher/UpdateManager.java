@@ -158,10 +158,103 @@ public final class UpdateManager{
         }
     }
 
+    /**
+     * Fetches the latest GitHub release metadata once for {@code config.githubRepo} so callers can
+     * reuse a single API request across launcher self-update and game JAR update checks.
+     */
+    public static ReleaseInfo fetchLatestReleaseForConfig(LauncherConfig config) throws IOException{
+        String repo = (config == null || config.githubRepo == null) ? "" : config.githubRepo.trim();
+        if(repo.isEmpty()){
+            throw new IOException("GitHub repo not configured.");
+        }
+        return fetchLatestRelease(repo);
+    }
+
+    /**
+     * Reads the embedded {@code Implementation-Version} tag from a launcher JAR's manifest
+     * (e.g. {@code "v0.6.3"} or {@code "dev"}), or {@code ""} if absent.
+     */
+    public static String readSelfVersionTag(Path selfJar){
+        if(selfJar == null || !Files.isRegularFile(selfJar)) return "";
+        try(JarFile jf = new JarFile(selfJar.toFile())){
+            Manifest manifest = jf.getManifest();
+            if(manifest == null) return "";
+            String ver = manifest.getMainAttributes().getValue("Implementation-Version");
+            return ver == null ? "" : ver.trim();
+        }catch(IOException ignored){
+            return "";
+        }
+    }
+
+    /**
+     * Compares two SemVer-like release tags (e.g. {@code v0.6.3} vs {@code v0.6.2} or {@code v0.10.0}).
+     * Returns negative if {@code a < b}, {@code 0} if equal, positive if {@code a > b}.
+     */
+    static int compareSemVerTags(String a, String b){
+        int[] pa = parseSemVerCore(a);
+        int[] pb = parseSemVerCore(b);
+        if(pa == null || pb == null){
+            String na = a == null ? "" : a.trim();
+            String nb = b == null ? "" : b.trim();
+            return na.compareTo(nb);
+        }
+        for(int i = 0; i < 3; i++){
+            if(pa[i] != pb[i]) return Integer.compare(pa[i], pb[i]);
+        }
+        boolean aPre = hasPrereleaseSuffix(a);
+        boolean bPre = hasPrereleaseSuffix(b);
+        if(aPre != bPre) return aPre ? -1 : 1;
+        return 0;
+    }
+
+    private static int[] parseSemVerCore(String tag){
+        if(tag == null) return null;
+        String s = tag.trim();
+        if(s.startsWith("v") || s.startsWith("V")) s = s.substring(1);
+        int dash = s.indexOf('-');
+        if(dash >= 0) s = s.substring(0, dash);
+        int plus = s.indexOf('+');
+        if(plus >= 0) s = s.substring(0, plus);
+        String[] parts = s.split("\\.");
+        if(parts.length == 0 || parts.length > 4) return null;
+        int[] nums = new int[3];
+        try{
+            for(int i = 0; i < Math.min(3, parts.length); i++){
+                nums[i] = Integer.parseInt(parts[i]);
+            }
+            return nums;
+        }catch(NumberFormatException e){
+            return null;
+        }
+    }
+
+    private static boolean hasPrereleaseSuffix(String tag){
+        if(tag == null) return false;
+        String s = tag.trim();
+        int dash = s.indexOf('-');
+        return dash >= 0 && dash + 1 < s.length();
+    }
+
     static LauncherSelfUpdateInfo evaluateLauncherSelfUpdate(ReleaseInfo release, Path selfJar, String checksumsText){
+        return evaluateLauncherSelfUpdate(release, selfJar, checksumsText, readSelfVersionTag(selfJar));
+    }
+
+    static LauncherSelfUpdateInfo evaluateLauncherSelfUpdate(ReleaseInfo release, Path selfJar, String checksumsText, String currentVersionTag){
         if(release == null || selfJar == null || !Files.isRegularFile(selfJar)) return null;
         String fileName = selfJar.getFileName() == null ? "" : selfJar.getFileName().toString().toLowerCase(Locale.ROOT);
         if(!fileName.endsWith(".jar")) return null;
+
+        // Never overwrite an untagged local development build with an older GitHub release.
+        String curVer = currentVersionTag == null ? "" : currentVersionTag.trim();
+        if("dev".equalsIgnoreCase(curVer)){
+            return null;
+        }
+
+        // Refuse to silently downgrade a newer tagged launcher to an older GitHub release tag.
+        String remoteTag = release.tagName() == null ? "" : release.tagName().trim();
+        if(!curVer.isEmpty() && !remoteTag.isEmpty() && compareSemVerTags(remoteTag, curVer) < 0){
+            return null;
+        }
 
         String downloadUrl = release.assets().get(LAUNCHER_ASSET_NAME);
         if(downloadUrl == null || downloadUrl.trim().isEmpty()) return null;
@@ -178,6 +271,14 @@ public final class UpdateManager{
         }catch(IOException e){
             return null;
         }
+    }
+
+    /**
+     * Evaluates launcher self-update using an already-fetched {@link ReleaseInfo} to avoid duplicate GitHub API calls.
+     */
+    public static LauncherSelfUpdateInfo checkLauncherSelfUpdate(ReleaseInfo release, Path selfJar){
+        if(release == null || selfJar == null || !Files.isRegularFile(selfJar)) return null;
+        return evaluateLauncherSelfUpdate(release, selfJar, fetchReleaseChecksums(release));
     }
 
     /**
@@ -236,11 +337,22 @@ public final class UpdateManager{
         Path launcherDir,
         ProgressListener listener
     ) throws IOException{
+        return resolveOrUpdateJar(config, dataDir, configFile, launcherDir, null, listener);
+    }
+
+    public static Path resolveOrUpdateJar(
+        LauncherConfig config,
+        Path dataDir,
+        Path configFile,
+        Path launcherDir,
+        ReleaseInfo preFetchedRelease,
+        ProgressListener listener
+    ) throws IOException{
         Files.createDirectories(dataDir);
         Path fallback = findLocalFallbackJar(config, dataDir, launcherDir);
 
         String repo = config.githubRepo == null ? "" : config.githubRepo.trim();
-        if(repo.isEmpty()){
+        if(repo.isEmpty() && preFetchedRelease == null){
             if(fallback != null){
                 notify(listener, LauncherI18n.trf("update.local.ready", fallback.getFileName()), 1, 1);
                 return fallback;
@@ -249,8 +361,11 @@ public final class UpdateManager{
         }
 
         try{
-            notify(listener, LauncherI18n.trf("status.check.checking", repo), -1, -1);
-            ReleaseInfo release = fetchLatestRelease(repo);
+            ReleaseInfo release = preFetchedRelease;
+            if(release == null){
+                notify(listener, LauncherI18n.trf("status.check.checking", repo), -1, -1);
+                release = fetchLatestRelease(repo);
+            }
             String desiredAsset = config.targetAssetName();
             String assetName = release.assets().containsKey(desiredAsset) ? desiredAsset
                 : (release.assets().containsKey("Mindustry.jar") ? "Mindustry.jar" : null);

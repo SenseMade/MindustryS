@@ -215,6 +215,7 @@ public final class SteamHandoffManager{
         Path markerFile = handoffDir.resolve(MARKER_FILE_NAME).toAbsolutePath().normalize();
         Path errorLogFile = savesDir.resolve("hs_err_pid%p.log").toAbsolutePath().normalize();
 
+        boolean enableNativeAccess = GameProcessLauncher.detectSteamJreMajorVersion(steamDir) >= 22;
         String patchedJson = buildPatchedMindustryJson(
             vanillaText,
             gameJar,
@@ -223,7 +224,8 @@ public final class SteamHandoffManager{
             markerFile,
             pendingFile,
             errorLogFile,
-            affinityHexMask
+            affinityHexMask,
+            enableNativeAccess
         );
 
         Files.write(backupFile, vanillaBytes);
@@ -256,6 +258,20 @@ public final class SteamHandoffManager{
         Path errorLogFile,
         String affinityHexMask
     ) throws IOException{
+        return buildPatchedMindustryJson(vanillaJson, gameJar, targetJson, backupFile, markerFile, pendingFile, errorLogFile, affinityHexMask, false);
+    }
+
+    public static String buildPatchedMindustryJson(
+        String vanillaJson,
+        Path gameJar,
+        Path targetJson,
+        Path backupFile,
+        Path markerFile,
+        Path pendingFile,
+        Path errorLogFile,
+        String affinityHexMask,
+        boolean enableNativeAccess
+    ) throws IOException{
         if(vanillaJson == null || vanillaJson.trim().isEmpty()){
             throw new IOException("Vanilla Mindustry.json is empty.");
         }
@@ -278,6 +294,9 @@ public final class SteamHandoffManager{
             + vanillaJson.substring(classPathSpan[1]);
 
         List<String> extraVmArgs = new ArrayList<>();
+        if(enableNativeAccess){
+            extraVmArgs.add("--enable-native-access=ALL-UNNAMED");
+        }
         if(errorLogFile != null){
             extraVmArgs.add("-XX:ErrorFile=" + errorLogFile.toAbsolutePath().normalize().toString());
         }

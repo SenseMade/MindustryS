@@ -49,14 +49,7 @@ public class DesktopLauncher extends ClientLauncher{
     private final AtomicBoolean flashingTaskbar = new AtomicBoolean(false);
     private volatile int detectedMonitorMaxHz = 0;
     private final AtomicBoolean monitorHzProbeStarted = new AtomicBoolean(false);
-    private boolean windowsBorderlessFullscreen = false;
-    private boolean savedWindowWasMaximized = true;
-    private @Nullable int[] targetBorderlessRect = null;
-    private long borderlessVerifyUntilMs = 0L;
-    private long lastBorderlessReapplyMs = 0L;
-    private final int[] drawableSizeScratch = new int[2];
-    private boolean sdlUpdateSizeLookupDone = false;
-    private @Nullable java.lang.reflect.Method sdlUpdateSizeMethod = null;
+    private final WindowsBorderlessHelper borderlessHelper = new WindowsBorderlessHelper();
     Throwable steamError;
 
     public static void main(String[] arg){
@@ -181,20 +174,18 @@ public class DesktopLauncher extends ClientLauncher{
         if(!OS.isWindows) return;
         String rawMask = System.getProperty("mindustry.multicore.affinity");
         if(rawMask == null) return;
-        String mask = rawMask.trim();
-        if(!mask.matches("^[0-9A-Fa-f]{1,16}$")) return;
+        String trimmed = rawMask.trim();
+        if(trimmed.isEmpty()) return;
 
         Thread t = new Thread(() -> {
             try{
-                long pid = ProcessHandle.current().pid();
-                String ps = "$p = [System.Diagnostics.Process]::GetProcessById(" + pid + "); $p.ProcessorAffinity = [IntPtr][Convert]::ToInt64('" + mask + "', 16)";
-                Process proc = new ProcessBuilder("powershell", "-NoProfile", "-NonInteractive", "-Command", ps)
-                    .redirectErrorStream(true)
-                    .start();
-                try(InputStream in = proc.getInputStream()){
-                    in.readAllBytes();
+                if(!WindowsNativeBridge.isFfmAvailable()) return;
+                String resolvedMask = "auto".equalsIgnoreCase(trimmed)
+                    ? WindowsNativeBridge.detectPCoreAffinityMask()
+                    : trimmed;
+                if(resolvedMask != null && !resolvedMask.isEmpty()){
+                    WindowsNativeBridge.applyProcessAffinityMask(resolvedMask);
                 }
-                proc.waitFor();
             }catch(Throwable ignored){
             }
         }, "P-Core Affinity");
@@ -753,213 +744,25 @@ public class DesktopLauncher extends ClientLauncher{
 
     @Override
     public void setup(){
-        if(OS.isWindows){
-            try{
-                // Keep borderless windows composited cleanly across Alt+Tab and allow native OS IME candidate UI.
-                SDL.SDL_SetHint("SDL_VIDEO_MINIMIZE_ON_FOCUS_LOSS", "0");
-                SDL.SDL_SetHint("SDL_IME_SHOW_UI", "1");
-            }catch(Throwable ignored){
-            }
-        }
+        borderlessHelper.applyStartupHints();
         super.setup();
     }
 
     @Override
     public void update(){
-        syncWindowsDrawableViewport(false);
+        borderlessHelper.syncDrawableViewport(false, clientLoaded, this::resize);
         super.update();
     }
 
     @Override
     public boolean isFullscreen(){
-        return windowsBorderlessFullscreen || super.isFullscreen();
-    }
-
-    private void applyWindowsBorderlessRect(long window, int flags, int[] rect){
-        // Avoid SDL_WINDOW_FULLSCREEN_DESKTOP exact-monitor bounds on Windows so dGPU OpenGL drivers
-        // remain in DWM composition (smooth Alt+Tab switching + visible IME candidate popups).
-        if((flags & SDL.SDL_WINDOW_FULLSCREEN) != 0){
-            SDL.SDL_SetWindowFullscreen(window, 0);
-        }
-        if((flags & (SDL.SDL_WINDOW_MAXIMIZED | SDL.SDL_WINDOW_MINIMIZED)) != 0){
-            SDL.SDL_RestoreWindow(window);
-        }
-        SDL.SDL_SetWindowBordered(window, false);
-        SDL.SDL_SetWindowPosition(window, rect[0], rect[1]);
-        SDL.SDL_SetWindowSize(window, rect[2], rect[3]);
-        // Re-apply position after size in case Windows adjusted coordinates on cross-DPI monitor switches.
-        SDL.SDL_SetWindowPosition(window, rect[0], rect[1]);
-    }
-
-    private void invokeSdlGraphicsUpdateSize(SdlGraphics graphics, int logicalW, int logicalH){
-        if(!sdlUpdateSizeLookupDone){
-            sdlUpdateSizeLookupDone = true;
-            try{
-                java.lang.reflect.Method m = SdlGraphics.class.getDeclaredMethod("updateSize", int.class, int.class);
-                m.setAccessible(true);
-                sdlUpdateSizeMethod = m;
-            }catch(Throwable t){
-                Log.warn("Unable to access SdlGraphics.updateSize: @", t.getMessage());
-            }
-        }
-        if(sdlUpdateSizeMethod != null){
-            try{
-                sdlUpdateSizeMethod.invoke(graphics, logicalW, logicalH);
-                return;
-            }catch(Throwable ignored){
-            }
-        }
-        if(Core.gl20 != null && drawableSizeScratch[0] > 0 && drawableSizeScratch[1] > 0){
-            arc.graphics.Gl.viewport(0, 0, drawableSizeScratch[0], drawableSizeScratch[1]);
-        }
-    }
-
-    /**
-     * Guards against startup/fullscreen Win32 DWM &amp; SDL resize races where {@code SdlGraphics} or
-     * {@code glViewport} stays stuck at a smaller pre-resize / restored size while the OS window is
-     * already fullscreen (which renders the game into a small bottom-left rectangle on a black screen).
-     */
-    private void syncWindowsDrawableViewport(boolean forceSync){
-        if(!OS.isWindows || !(Core.app instanceof SdlApplication sdl) || !(Core.graphics instanceof SdlGraphics gfx)){
-            return;
-        }
-        long window = sdl.getWindow();
-        if(window == 0L) return;
-
-        try{
-            SDL.SDL_GL_GetDrawableSize(window, drawableSizeScratch);
-            int dw = drawableSizeScratch[0];
-            int dh = drawableSizeScratch[1];
-
-            if(windowsBorderlessFullscreen && targetBorderlessRect != null){
-                long now = Time.millis();
-                if(now <= borderlessVerifyUntilMs){
-                    int flags = SDL.SDL_GetWindowFlags(window);
-                    boolean maximized = (flags & SDL.SDL_WINDOW_MAXIMIZED) != 0;
-                    boolean minimized = (flags & SDL.SDL_WINDOW_MINIMIZED) != 0;
-                    if(ForkQoL.needsBorderlessRectReapply(dw, dh, targetBorderlessRect, maximized, minimized)
-                        && (now - lastBorderlessReapplyMs >= 120L)){
-                        lastBorderlessReapplyMs = now;
-                        applyWindowsBorderlessRect(window, flags, targetBorderlessRect);
-                        SDL.SDL_GL_GetDrawableSize(window, drawableSizeScratch);
-                        dw = drawableSizeScratch[0];
-                        dh = drawableSizeScratch[1];
-                        forceSync = true;
-                    }
-                }
-            }
-
-            if(dw <= 0 || dh <= 0) return;
-
-            int curLogicalW = gfx.getWidth();
-            int curLogicalH = gfx.getHeight();
-            int curBackW = gfx.getBackBufferWidth();
-            int curBackH = gfx.getBackBufferHeight();
-            int[] activeBorderlessTarget = windowsBorderlessFullscreen ? targetBorderlessRect : null;
-            int[] desiredLogical = ForkQoL.computeSyncedLogicalSize(
-                dw, dh, curLogicalW, curLogicalH, curBackW, curBackH, activeBorderlessTarget
-            );
-            if(desiredLogical == null) return;
-
-            boolean gfxOutOfSync = forceSync
-                || curBackW != dw
-                || curBackH != dh
-                || curLogicalW != desiredLogical[0]
-                || curLogicalH != desiredLogical[1];
-
-            if(gfxOutOfSync){
-                invokeSdlGraphicsUpdateSize(gfx, desiredLogical[0], desiredLogical[1]);
-                resize(gfx.getWidth(), gfx.getHeight());
-            }else if(clientLoaded && Core.scene != null
-                && (Math.round(Core.scene.getWidth()) != curLogicalW || Math.round(Core.scene.getHeight()) != curLogicalH)){
-                resize(curLogicalW, curLogicalH);
-            }
-        }catch(Throwable ignored){
-        }
+        return borderlessHelper.isFullscreen() || super.isFullscreen();
     }
 
     @Override
     public boolean setFullscreen(boolean fullscreen){
-        if(!OS.isWindows || !(Core.app instanceof SdlApplication sdl)){
-            return super.setFullscreen(fullscreen);
-        }
-        long window = sdl.getWindow();
-        if(window == 0L){
-            return super.setFullscreen(fullscreen);
-        }
-
-        try{
-            SDL.SDL_SetHint("SDL_VIDEO_MINIMIZE_ON_FOCUS_LOSS", "0");
-            SDL.SDL_SetHint("SDL_IME_SHOW_UI", "1");
-
-            int flags = SDL.SDL_GetWindowFlags(window);
-            int displayIdx = Math.max(0, SDL.SDL_GetWindowDisplayIndex(window));
-
-            if(fullscreen){
-                if(!windowsBorderlessFullscreen){
-                    savedWindowWasMaximized = (flags & SDL.SDL_WINDOW_MAXIMIZED) != 0;
-                }
-
-                int numDisplays = Math.max(1, SDL.SDL_GetNumVideoDisplays());
-                if(displayIdx >= numDisplays) displayIdx = 0;
-                int[][] allBounds = new int[numDisplays][4];
-                boolean targetValid = false;
-                for(int i = 0; i < numDisplays; i++){
-                    int[] b = new int[4];
-                    if(SDL.SDL_GetDisplayBounds(i, b) == 0 && b[2] > 0 && b[3] > 0){
-                        allBounds[i] = b;
-                        if(i == displayIdx) targetValid = true;
-                    }
-                }
-                if(!targetValid){
-                    return super.setFullscreen(true);
-                }
-
-                int[] rect = ForkQoL.computeDwmBorderlessRect(displayIdx, allBounds);
-                if(rect == null){
-                    return super.setFullscreen(true);
-                }
-
-                applyWindowsBorderlessRect(window, flags, rect);
-
-                windowsBorderlessFullscreen = true;
-                targetBorderlessRect = rect;
-                borderlessVerifyUntilMs = Time.millis() + 2500L;
-                lastBorderlessReapplyMs = Time.millis();
-                syncWindowsDrawableViewport(true);
-                return true;
-            }else{
-                if((flags & SDL.SDL_WINDOW_FULLSCREEN) != 0){
-                    SDL.SDL_SetWindowFullscreen(window, 0);
-                }
-                SDL.SDL_SetWindowBordered(window, true);
-
-                int[] usable = new int[4];
-                if(SDL.SDL_GetDisplayUsableBounds(displayIdx, usable) == 0 && usable[2] > 0 && usable[3] > 0){
-                    int rw = Math.max(Math.min(900, usable[2]), Math.round(usable[2] * 0.82f));
-                    int rh = Math.max(Math.min(700, usable[3]), Math.round(usable[3] * 0.82f));
-                    int rx = usable[0] + Math.max(0, (usable[2] - rw) / 2);
-                    int ry = usable[1] + Math.max(0, (usable[3] - rh) / 2);
-                    SDL.SDL_SetWindowSize(window, rw, rh);
-                    SDL.SDL_SetWindowPosition(window, rx, ry);
-                }
-                if(savedWindowWasMaximized){
-                    SDL.SDL_MaximizeWindow(window);
-                }
-
-                windowsBorderlessFullscreen = false;
-                targetBorderlessRect = null;
-                borderlessVerifyUntilMs = 0L;
-                syncWindowsDrawableViewport(true);
-                return true;
-            }
-        }catch(Throwable t){
-            Log.warn("Windows DWM borderless fullscreen fallback: @", t.getMessage());
-            windowsBorderlessFullscreen = false;
-            targetBorderlessRect = null;
-            borderlessVerifyUntilMs = 0L;
-            return super.setFullscreen(fullscreen);
-        }
+        Boolean handled = borderlessHelper.trySetFullscreen(fullscreen, clientLoaded, this::resize);
+        return handled != null ? handled : super.setFullscreen(fullscreen);
     }
 
     @Override
@@ -982,9 +785,7 @@ public class DesktopLauncher extends ClientLauncher{
             long pid = ProcessHandle.current().pid();
             Thread t = new Thread(() -> {
                 try{
-                    // Call Win32 user32.dll FlashWindowEx directly in-process via standard Java 22+ FFM
-                    // (no powershell.exe, no -EncodedCommand, no Add-Type/csc.exe -> zero anti-malware alerts).
-                    tryFlashWindowsTaskbarInProcess(pid);
+                    WindowsNativeBridge.flashTaskbar(pid);
                 }catch(Throwable ignored){
                 }finally{
                     flashingTaskbar.set(false);
@@ -1005,137 +806,6 @@ public class DesktopLauncher extends ClientLauncher{
         }
     }
 
-    /**
-     * Flashes the current process's Windows taskbar button orange until focused using Java 22+ Foreign Function
-     * &amp; Memory API ({@code java.lang.foreign}) in-process with {@code user32.dll}. Safely no-ops on Java 17-21.
-     */
-    private static boolean tryFlashWindowsTaskbarInProcess(long pid){
-        try{
-            Class<?> arenaCls = Class.forName("java.lang.foreign.Arena");
-            Class<?> linkerCls = Class.forName("java.lang.foreign.Linker");
-            Class<?> lookupCls = Class.forName("java.lang.foreign.SymbolLookup");
-            Class<?> descCls = Class.forName("java.lang.foreign.FunctionDescriptor");
-            Class<?> layoutCls = Class.forName("java.lang.foreign.MemoryLayout");
-            Class<?> valLayoutCls = Class.forName("java.lang.foreign.ValueLayout");
-            Class<?> segCls = Class.forName("java.lang.foreign.MemorySegment");
-            Class<?> optCls = Class.forName("java.lang.foreign.Linker$Option");
-
-            Object linker = linkerCls.getMethod("nativeLinker").invoke(null);
-            Object addrLayout = valLayoutCls.getField("ADDRESS").get(null);
-            Object intLayout = valLayoutCls.getField("JAVA_INT").get(null);
-            Object nullSeg = segCls.getField("NULL").get(null);
-            long addrSize = (Long)layoutCls.getMethod("byteSize").invoke(addrLayout);
-
-            java.lang.reflect.Method descOf = descCls.getMethod("of", layoutCls, java.lang.reflect.Array.newInstance(layoutCls, 0).getClass());
-            java.lang.reflect.Method downcall = linkerCls.getMethod("downcallHandle", segCls, descCls, java.lang.reflect.Array.newInstance(optCls, 0).getClass());
-            Object emptyOpts = java.lang.reflect.Array.newInstance(optCls, 0);
-
-            AutoCloseable arena = (AutoCloseable)arenaCls.getMethod("ofConfined").invoke(null);
-            try{
-                Object user32 = lookupCls.getMethod("libraryLookup", String.class, arenaCls).invoke(null, "user32.dll", arena);
-                java.lang.reflect.Method find = lookupCls.getMethod("find", String.class);
-
-                Object fnGetTopWindow = findSymbolHandle(user32, find, "GetTopWindow", linker, downcall, descOf, emptyOpts, addrLayout, layoutCls, addrLayout);
-                Object fnGetWindow = findSymbolHandle(user32, find, "GetWindow", linker, downcall, descOf, emptyOpts, addrLayout, layoutCls, addrLayout, intLayout);
-                Object fnGetWindowPid = findSymbolHandle(user32, find, "GetWindowThreadProcessId", linker, downcall, descOf, emptyOpts, intLayout, layoutCls, addrLayout, addrLayout);
-                Object fnIsVisible = findSymbolHandle(user32, find, "IsWindowVisible", linker, downcall, descOf, emptyOpts, intLayout, layoutCls, addrLayout);
-                Object fnGetForeground = findSymbolHandle(user32, find, "GetForegroundWindow", linker, downcall, descOf, emptyOpts, addrLayout, layoutCls);
-                Object fnFlashWindowEx = findSymbolHandle(user32, find, "FlashWindowEx", linker, downcall, descOf, emptyOpts, intLayout, layoutCls, addrLayout);
-                if(fnGetTopWindow == null || fnGetWindow == null || fnGetWindowPid == null || fnIsVisible == null || fnFlashWindowEx == null){
-                    return false;
-                }
-
-                java.lang.reflect.Method allocate = arenaCls.getMethod("allocate", long.class, long.class);
-                java.lang.reflect.Method segAddr = segCls.getMethod("address");
-                Class<?> ofIntCls = Class.forName("java.lang.foreign.ValueLayout$OfInt");
-                Class<?> addrLayoutCls = Class.forName("java.lang.foreign.AddressLayout");
-                java.lang.reflect.Method segGetInt = segCls.getMethod("get", ofIntCls, long.class);
-                java.lang.reflect.Method segSetInt = segCls.getMethod("set", ofIntCls, long.class, int.class);
-                java.lang.reflect.Method segSetAddr = segCls.getMethod("set", addrLayoutCls, long.class, segCls);
-
-                Object pidBuf = allocate.invoke(arena, 4L, 4L);
-                java.lang.invoke.MethodHandle mhTop = (java.lang.invoke.MethodHandle)fnGetTopWindow;
-                java.lang.invoke.MethodHandle mhGetWin = (java.lang.invoke.MethodHandle)fnGetWindow;
-                java.lang.invoke.MethodHandle mhGetPid = (java.lang.invoke.MethodHandle)fnGetWindowPid;
-                java.lang.invoke.MethodHandle mhVis = (java.lang.invoke.MethodHandle)fnIsVisible;
-                java.lang.invoke.MethodHandle mhFlash = (java.lang.invoke.MethodHandle)fnFlashWindowEx;
-
-                Object targetHwnd = null;
-                Object cur = mhTop.invokeWithArguments(nullSeg);
-                int safety = 0;
-                while(cur != null && ((Long)segAddr.invoke(cur)) != 0L && safety++ < 4096){
-                    int vis = (Integer)mhVis.invokeWithArguments(cur);
-                    if(vis != 0){
-                        Object owner = mhGetWin.invokeWithArguments(cur, 4); // GW_OWNER
-                        if(owner == null || ((Long)segAddr.invoke(owner)) == 0L){
-                            segSetInt.invoke(pidBuf, intLayout, 0L, 0);
-                            mhGetPid.invokeWithArguments(cur, pidBuf);
-                            int winPid = (Integer)segGetInt.invoke(pidBuf, intLayout, 0L);
-                            if(Integer.toUnsignedLong(winPid) == pid){
-                                targetHwnd = cur;
-                                break;
-                            }
-                        }
-                    }
-                    cur = mhGetWin.invokeWithArguments(cur, 2); // GW_HWNDNEXT
-                }
-
-                if(targetHwnd == null) return false;
-
-                if(fnGetForeground != null){
-                    Object fg = ((java.lang.invoke.MethodHandle)fnGetForeground).invokeWithArguments();
-                    if(fg != null && ((Long)segAddr.invoke(fg)).equals(segAddr.invoke(targetHwnd))){
-                        return true; // already in foreground
-                    }
-                }
-
-                // FLASHWINFO layout: 64-bit = 32 bytes (0:cbSize, 8:hwnd, 16:dwFlags, 20:uCount, 24:dwTimeout)
-                // 32-bit = 20 bytes (0:cbSize, 4:hwnd, 8:dwFlags, 12:uCount, 16:dwTimeout)
-                boolean is64 = addrSize >= 8L;
-                int structSize = is64 ? 32 : 20;
-                long offHwnd = is64 ? 8L : 4L;
-                long offFlags = is64 ? 16L : 8L;
-                long offCount = is64 ? 20L : 12L;
-                long offTimeout = is64 ? 24L : 16L;
-
-                Object fwi = allocate.invoke(arena, (long)structSize, addrSize);
-                segSetInt.invoke(fwi, intLayout, 0L, structSize);
-                segSetAddr.invoke(fwi, addrLayout, offHwnd, targetHwnd);
-                segSetInt.invoke(fwi, intLayout, offFlags, 15); // FLASHW_ALL (3) | FLASHW_TIMERNOFG (12)
-                segSetInt.invoke(fwi, intLayout, offCount, 0);
-                segSetInt.invoke(fwi, intLayout, offTimeout, 0);
-                mhFlash.invokeWithArguments(fwi);
-                return true;
-            }finally{
-                arena.close();
-            }
-        }catch(Throwable ignored){
-            return false;
-        }
-    }
-
-    private static @Nullable Object findSymbolHandle(
-        Object lookup,
-        java.lang.reflect.Method findMethod,
-        String symbolName,
-        Object linker,
-        java.lang.reflect.Method downcallMethod,
-        java.lang.reflect.Method descOfMethod,
-        Object emptyOpts,
-        Object retLayout,
-        Class<?> layoutCls,
-        Object... argLayouts
-    ) throws Throwable{
-        Optional<?> sym = (Optional<?>)findMethod.invoke(lookup, symbolName);
-        if(sym == null || sym.isEmpty()) return null;
-        Object argsArr = java.lang.reflect.Array.newInstance(layoutCls, argLayouts.length);
-        for(int i = 0; i < argLayouts.length; i++){
-            java.lang.reflect.Array.set(argsArr, i, argLayouts[i]);
-        }
-        Object desc = descOfMethod.invoke(null, retLayout, argsArr);
-        return downcallMethod.invoke(linker, sym.get(), desc, emptyOpts);
-    }
-
     @Override
     public int getMonitorMaxRefreshRate(){
         int cached = detectedMonitorMaxHz;
@@ -1149,15 +819,12 @@ public class DesktopLauncher extends ClientLauncher{
                     return awtHz;
                 }
             }
-            if(OS.isWindows){
-                Thread t = new Thread(() -> {
-                    int winHz = probeWindowsRefreshRate();
-                    if(winHz >= 30 && winHz <= 1000){
-                        detectedMonitorMaxHz = winHz;
-                    }
-                }, "Monitor-Refresh-Probe");
-                t.setDaemon(true);
-                t.start();
+            if(OS.isWindows && WindowsNativeBridge.isFfmAvailable()){
+                int winHz = WindowsNativeBridge.queryMaxDisplayRefreshRate();
+                if(winHz >= 30 && winHz <= 1000){
+                    detectedMonitorMaxHz = winHz;
+                    return winHz;
+                }
             }
         }
         return ClientLauncher.menuUnlimitedCapFps;
@@ -1179,31 +846,6 @@ public class DesktopLauncher extends ClientLauncher{
         }catch(Throwable ignored){
             return 0;
         }
-    }
-
-    private static int probeWindowsRefreshRate(){
-        try{
-            Process proc = new ProcessBuilder(
-                "powershell", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command",
-                "(Get-CimInstance Win32_VideoController | Measure-Object -Property CurrentRefreshRate -Maximum).Maximum"
-            ).redirectErrorStream(true).start();
-            String out;
-            try(InputStream in = proc.getInputStream()){
-                out = new String(in.readAllBytes(), StandardCharsets.UTF_8).trim();
-            }
-            if(!proc.waitFor(4, TimeUnit.SECONDS)){
-                proc.destroyForcibly();
-                return 0;
-            }
-            for(String line : out.split("\\r?\\n")){
-                String trimmed = line.trim();
-                if(trimmed.matches("\\d{2,3}")){
-                    return Integer.parseInt(trimmed);
-                }
-            }
-        }catch(Throwable ignored){
-        }
-        return 0;
     }
 
     @Override

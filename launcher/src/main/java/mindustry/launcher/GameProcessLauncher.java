@@ -153,6 +153,75 @@ public final class GameProcessLauncher{
         }
     }
 
+    /**
+     * Reads the major Java version of a JRE/JDK directory quickly from its {@code release} file
+     * (zero subprocesses), falling back to {@code java -version} only if absent.
+     */
+    public static int detectJavaMajorFromHome(Path javaHome){
+        if(javaHome == null) return 0;
+        Path releaseFile = javaHome.resolve("release");
+        if(Files.isRegularFile(releaseFile)){
+            try{
+                String text = new String(Files.readAllBytes(releaseFile), java.nio.charset.StandardCharsets.UTF_8);
+                for(String line : text.split("\\r?\\n")){
+                    String trimmed = line.trim();
+                    if(trimmed.startsWith("JAVA_VERSION=")){
+                        int major = parseJavaMajorVersion(trimmed.substring("JAVA_VERSION=".length()));
+                        if(major > 0) return major;
+                    }
+                }
+            }catch(IOException ignored){
+            }
+        }
+        String binName = SteamLocator.isWindows() ? "java.exe" : "java";
+        Path bin = javaHome.resolve("bin").resolve(binName);
+        if(Files.isRegularFile(bin)){
+            return probeJavaMajorVersion(bin.toString());
+        }
+        return 0;
+    }
+
+    /** Detects the major Java version bundled inside a Steam Mindustry folder (typically Java 25). */
+    public static int detectSteamJreMajorVersion(Path steamDir){
+        if(steamDir == null) return 0;
+        int direct = detectJavaMajorFromHome(steamDir.resolve("jre"));
+        if(direct > 0) return direct;
+        return detectJavaMajorFromHome(steamDir.resolve("Mindustry.app").resolve("Contents").resolve("Resources").resolve("jre"));
+    }
+
+    /** Detects the major Java version of a {@code java}/{@code java.exe} binary without spawning if possible. */
+    public static int detectJavaMajorForBinary(Path javaExe){
+        if(javaExe == null) return 0;
+        Path binDir = javaExe.toAbsolutePath().normalize().getParent();
+        if(binDir != null && binDir.getParent() != null){
+            int fromHome = detectJavaMajorFromHome(binDir.getParent());
+            if(fromHome > 0) return fromHome;
+        }
+        return probeJavaMajorVersion(javaExe.toString());
+    }
+
+    /**
+     * Resolves the expected major Java version that will execute the game for the given config
+     * (Steam bundled JRE in Steam Mode; current JVM or best detected 17+ JVM in Standalone Mode).
+     */
+    public static int resolveExpectedGameJavaMajor(LauncherConfig config){
+        Path steamDir = config != null ? SteamLocator.safePath(config.steamDir) : null;
+        if(config != null && config.isSteamMode()){
+            int steamMajor = detectSteamJreMajorVersion(steamDir);
+            if(steamMajor > 0) return steamMajor;
+        }
+        int currentMajor = parseJavaMajorVersion(System.getProperty("java.version"));
+        if(currentMajor >= 17){
+            return currentMajor;
+        }
+        try{
+            Path resolved = resolveJavaExecutable(steamDir);
+            return detectJavaMajorForBinary(resolved);
+        }catch(IOException ignored){
+            return currentMajor;
+        }
+    }
+
     public static Path resolveJavaExecutable(Path steamDir) throws IOException{
         String binName = SteamLocator.isWindows() ? "java.exe" : "java";
 
@@ -250,6 +319,18 @@ public final class GameProcessLauncher{
         String pCoreMask,
         boolean isWindows
     ){
+        return buildProcessBuilder(javaExe, gameJar, config, dataDir, pCoreMask, isWindows, 0);
+    }
+
+    public static ProcessBuilder buildProcessBuilder(
+        Path javaExe,
+        Path gameJar,
+        LauncherConfig config,
+        Path dataDir,
+        String pCoreMask,
+        boolean isWindows,
+        int targetJavaMajor
+    ){
         boolean useSteam = config != null
             && config.isSteamMode()
             && config.steamDir != null
@@ -272,6 +353,9 @@ public final class GameProcessLauncher{
         // Pass P-core affinity via JVM property so DesktopLauncher applies it cleanly in-process.
         cmd.add(javaCmd);
         cmd.add("-XX:+ShowCodeDetailsInExceptionMessages");
+        if(targetJavaMajor >= 22){
+            cmd.add("--enable-native-access=ALL-UNNAMED");
+        }
         cmd.add(errorFlag);
         if(useAffinity){
             cmd.add("-Dmindustry.multicore.affinity=" + pCoreMask.trim());
@@ -302,6 +386,19 @@ public final class GameProcessLauncher{
         boolean isWindows,
         boolean useSteamSaves
     ){
+        return buildNoSteamProcessBuilder(javaExe, gameJar, config, dataDir, pCoreMask, isWindows, useSteamSaves, 0);
+    }
+
+    public static ProcessBuilder buildNoSteamProcessBuilder(
+        Path javaExe,
+        Path gameJar,
+        LauncherConfig config,
+        Path dataDir,
+        String pCoreMask,
+        boolean isWindows,
+        boolean useSteamSaves,
+        int targetJavaMajor
+    ){
         boolean steamSaves = useSteamSaves
             && config != null
             && config.steamDir != null
@@ -322,6 +419,9 @@ public final class GameProcessLauncher{
 
         cmd.add(javaCmd);
         cmd.add("-XX:+ShowCodeDetailsInExceptionMessages");
+        if(targetJavaMajor >= 22){
+            cmd.add("--enable-native-access=ALL-UNNAMED");
+        }
         cmd.add(errorFlag);
         if(useAffinity){
             cmd.add("-Dmindustry.multicore.affinity=" + pCoreMask.trim());
@@ -378,7 +478,8 @@ public final class GameProcessLauncher{
 
         Path runtimeJar = stageRuntimeJar(gameJar, dataDir);
         Path javaExe = resolveJavaExecutable(steamPath);
-        ProcessBuilder pb = buildProcessBuilder(javaExe, runtimeJar, config, dataDir, pCoreMask, SteamLocator.isWindows());
+        int targetMajor = detectJavaMajorForBinary(javaExe);
+        ProcessBuilder pb = buildProcessBuilder(javaExe, runtimeJar, config, dataDir, pCoreMask, SteamLocator.isWindows(), targetMajor);
         return pb.start();
     }
 
@@ -401,7 +502,8 @@ public final class GameProcessLauncher{
 
         Path runtimeJar = stageRuntimeJar(gameJar, dataDir);
         Path javaExe = resolveJavaExecutable(steamPath);
-        ProcessBuilder pb = buildNoSteamProcessBuilder(javaExe, runtimeJar, config, dataDir, pCoreMask, SteamLocator.isWindows(), useSteamSaves);
+        int targetMajor = detectJavaMajorForBinary(javaExe);
+        ProcessBuilder pb = buildNoSteamProcessBuilder(javaExe, runtimeJar, config, dataDir, pCoreMask, SteamLocator.isWindows(), useSteamSaves, targetMajor);
         return pb.start();
     }
 }

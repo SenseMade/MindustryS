@@ -13,7 +13,10 @@ dependencies{
 jar{
     archiveFileName = 'MindustryS-Launcher.jar'
     manifest{
-        attributes 'Main-Class': 'mindustry.launcher.MultiCoreLauncher'
+        attributes(
+            'Main-Class': 'mindustry.launcher.MultiCoreLauncher',
+            'Implementation-Version': (project.findProperty('mdtsVersion') ?: 'dev').toString()
+        )
     }
 }
 
